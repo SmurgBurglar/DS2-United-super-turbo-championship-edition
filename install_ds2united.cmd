@@ -87,11 +87,12 @@ timeout /t 1 /nobreak >nul
 :: ---- build
 echo.
 echo === DS2United.asi
-call build_ds2coop.cmd
+:: 0.226: helpers by their full path (with NoDefaultCurrentDirectoryInExePath set, cmd does not look in the current folder)
+call "%~dp0build_ds2coop.cmd"
 if errorlevel 1 goto failed
 echo.
 echo === DS2UnitedConfig.exe
-call build_configurator.cmd
+call "%~dp0build_configurator.cmd"
 if errorlevel 1 goto failed
 if "%FULL%"=="1" goto markerpatch
 if not exist build\markerpatch-united\dinput8.dll goto markerpatch
@@ -99,7 +100,7 @@ goto ini
 :markerpatch
 echo.
 echo === Marker Patch United edition (dinput8.dll)
-call build_markerpatch_united.cmd
+call "%~dp0build_markerpatch_united.cmd"
 if errorlevel 1 goto failed
 :ini
 echo.
