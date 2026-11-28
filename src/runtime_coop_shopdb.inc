@@ -293,7 +293,6 @@ void DbBuild(uint32_t player, DWORD now) {
             d.sub = items[i].sub;
             DbText(items[i], d.text, sizeof(d.text));
             d.hasIcon = dbIcons && ItemIcon(items[i], player, now, d.icon);
-            if (dbIcons && buffs_curseicons_StoreIcon(static_cast<int>(i), d.icon)) d.hasIcon = true;   // 0.203: the curse icon test
         }
     }
     std::memcpy(items, saved, sizeof(items));
@@ -716,16 +715,32 @@ void DbChapters(uint32_t sm) {
         dbTabsSm = 0;
     }
 }
+// 0.211: the pages open now (opened by action 0x17, closed by 0x02): the break between waves
+// counted the RIG as open only within 2 s of the page's last action, so a RIG left open without
+// pressing anything ended the break (the user: "the break ends with my rig open")
+volatile LONG dbOpenSm[4]{};
+volatile LONG dbOpenSince = 0;
+bool DbPageOpen() {
+    for (const volatile LONG& s : dbOpenSm) if (InterlockedCompareExchange(const_cast<volatile LONG*>(&s), 0, 0)) return true;
+    return false;
+}
+void DbPagesForget() { for (volatile LONG& s : dbOpenSm) InterlockedExchange(&s, 0); }
 void OnDbAction(safetyhook::Context& ctx) {
     InterlockedExchange(&dbPageActionAt, static_cast<LONG>(GetTickCount() | 1));
     uint32_t action = 0;
     if (Read(static_cast<uint32_t>(ctx.esp) + 0x10, &action, 4) && action == 0x17) {
         dbPageOpenedAt = GetTickCount();
         InterlockedCompareExchange(&dbClosedSm, 0, static_cast<LONG>(ctx.ecx));
+        bool have = false;
+        for (volatile LONG& s : dbOpenSm) have = have || s == static_cast<LONG>(ctx.ecx);
+        if (!have)
+            for (volatile LONG& s : dbOpenSm)
+                if (InterlockedCompareExchange(&s, static_cast<LONG>(ctx.ecx), 0) == 0) break;
     }
     if (action == 0x02) {   // the page closing: no relayout of ours may follow
         InterlockedExchange(&dbClosedSm, static_cast<LONG>(ctx.ecx));
         dbRelayoutWanted = false;
+        for (volatile LONG& s : dbOpenSm) InterlockedCompareExchange(&s, 0, static_cast<LONG>(ctx.ecx));
     }
     if (Read(static_cast<uint32_t>(ctx.esp) + 0x10, &action, 4) && action == kActionLoadChapters) {
         __try {
@@ -902,6 +917,20 @@ void OnDbIconInner(safetyhook::Context& ctx) {
     if (!Read(static_cast<uint32_t>(ctx.esi) + kSmSelected, &node, 4) || !Read(node, &entry, 4)) return;
     const int row = DbRowOf(entry);
     if (row < 0) return;
+    // 0.211: the curse icon test at the icon's own spawn (0.203-0.210 put them in when the page was
+    // built, before the package had loaded: the store never got one). The first row keeps its real
+    // item icon (it shows the store's icons work at all); the others take curse icon row-1, the
+    // last of the 14 the control (the game's alert icon). Only the selected row has an icon.
+    {
+        uint32_t test[4]{};
+        static int loggedRow = -1;
+        if (row > 0 && buffs_curseicons_StoreIcon(row - 1, test)) {
+            std::memcpy(reinterpret_cast<void*>(static_cast<uintptr_t>(ctx.esp + 0x10)), test, 16);
+            InterlockedIncrement(&dbIconsSet);
+            if (loggedRow != row) { loggedRow = row; Line("database page: row %d's icon the curse icon test's %08X-%08X", row, test[0], test[3]); }
+            return;
+        }
+    }
     if (row >= dbRowCount || !dbRows[row].hasIcon) {
         // a row of ours without an item icon: no log icon either. The slot's old icon goes (as
         // 0x00B94010 itself lets it go before a new one: 0x0069DF90 on the slot), and a zero GUID

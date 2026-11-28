@@ -4676,7 +4676,14 @@ const char* StoreToggle(char* out, size_t size) {
     return out;
 }
 bool StoreIcon(int row, uint32_t* out) {
-    if (!storeTest || !handle || Status() != 3) return false;
+    if (!storeTest) return false;
+    if (!handle || Status() != 3) {   // 0.211: said once, the store keeps its own icons
+        static DWORD saidAt = 0;
+        const DWORD now = GetTickCount();
+        if (!saidAt || now - saidAt > 10000) { saidAt = now; gate::Event("curse icons: store test on, the package not in (handle %08X status %d)", handle, Status()); }
+        if (!handle) { Request(); askedAt = now; }
+        return false;
+    }
     std::memcpy(out, curse_icons::kEffects[row % 14], 16);
     return true;
 }

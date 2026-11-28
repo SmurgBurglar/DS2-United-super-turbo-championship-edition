@@ -1032,7 +1032,7 @@ namespace buffs { void ShowBox(const char* title, const char* body, const char* 
 namespace chat { void OnPacket(const coop_chat::Packet& p); }   // runtime_coop_chat.inc   // runtime_coop_buffs.inc: the game's tutorial box ([Buffs] TutorialBox)
 namespace statsync { void OnHost(const void* data, size_t size); }   // runtime_coop_statsync.inc: the host's Player Stats
 namespace lobby { bool StrangerAllowed(uint32_t ip); }   // runtime_coop_lobby.inc: a published host takes ticketed addresses only
-namespace shop { extern bool open; extern volatile LONG dbPageActionAt; }
+namespace shop { extern bool open; extern volatile LONG dbPageActionAt; bool DbPageOpen(); void DbPagesForget(); }
 namespace cursepick { void OnPacket(const char* text, size_t size); }   // runtime_coop_cursepick.inc   // runtime_coop_shop.inc: the store panel, the RIG's store page
 namespace survnet {
 constexpr uint32_t kMagic = 0x544E5653;   // 'SVNT'
@@ -1402,7 +1402,10 @@ bool TakeCapsule(CapsuleEvent& out) {
 volatile LONG storeLocalAt = 0, storePartnerAt = 0, storeSent = 0, storeIn = 0;
 bool LocalStoreOpen(DWORD now) {
     const LONG at = InterlockedCompareExchange(&shop::dbPageActionAt, 0, 0);
-    return shop::open || (at && now - static_cast<DWORD>(at) < 2000);
+    // 0.211: an open page counts however long nothing is pressed on it; a page that never said it
+    // closed is forgotten after 3 minutes without an action (the break itself is 40 s)
+    if (shop::DbPageOpen() && at && now - static_cast<DWORD>(at) > 180000) shop::DbPagesForget();
+    return shop::open || shop::DbPageOpen() || (at && now - static_cast<DWORD>(at) < 2000);
 }
 int StoreOpenAgoMs(DWORD now) {
     const LONG a = InterlockedCompareExchange(&storeLocalAt, 0, 0), b = InterlockedCompareExchange(&storePartnerAt, 0, 0);
