@@ -101,7 +101,10 @@ if not errorlevel 1 (
 set "TMPX=%TEMP%\ds2united_unpack_%RANDOM%%RANDOM%"
 echo.
 echo === Unpacking
-powershell -NoProfile -Command "$ErrorActionPreference='Stop'; Expand-Archive -LiteralPath '!ZIP!' -DestinationPath '!TMPX!' -Force"
+:: 0.226: .NET's own ZipFile, not Expand-Archive: started from PowerShell 7, Windows PowerShell inherits
+:: its module path, loads PowerShell 7's Archive module and fails ("Cannot find an overload for
+:: ExtractToDirectory"); the folder is new (a random name), so nothing needs overwriting
+powershell -NoProfile -Command "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory('!ZIP!', '!TMPX!')"
 if errorlevel 1 (
     echo The zip could not be unpacked ^(is the download complete?^).
     goto failed
