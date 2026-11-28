@@ -17,6 +17,7 @@ constexpr Class kClasses[] = {
     {0x1787970, "Tripod", true},            {0x1788330, "WindowTripod", true}, {0x1773CE8, "BossTripod", true},
     {0x1787E28, "TripodProjectile", false}, {0x1774B78, "NicoleBoss", true},
     {0x178D508, "Landmine (Cyst)", false},
+    {0x176EFF8, "Pregnant", false},   // 0.223
 };
 constexpr unsigned kClassCount = sizeof(kClasses) / sizeof(kClasses[0]);
 constexpr DWORD kScanMs = 500, kSampleMs = 2000;

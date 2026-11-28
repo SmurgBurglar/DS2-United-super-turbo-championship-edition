@@ -136,10 +136,10 @@ unsigned AddDirectorActors(uint32_t* objs, unsigned count, unsigned capacity, co
         if (have || !a) continue;
         objs[count++] = a;
         bool told = false;
-        for (unsigned j = 0; j < notInSimCount && !told; ++j) told = notInSim[j] == a;
+        for (unsigned j = 0; j < std::size(notInSim) && !told; ++j) told = notInSim[j] == a;
         if (told) continue;
-        if (notInSimCount < std::size(notInSim)) notInSim[notInSimCount++] = a;
-        InterlockedIncrement(&notInSimTotal);
+        notInSim[notInSimCount++ % std::size(notInSim)] = a;   // 0.223: a ring (full, the same ones were told again and again)
+        if (InterlockedIncrement(&notInSimTotal) > 300) continue;
         uint32_t vt = 0;
         float h[2]{-1.0f, -1.0f};
         Read(a, &vt, 4);

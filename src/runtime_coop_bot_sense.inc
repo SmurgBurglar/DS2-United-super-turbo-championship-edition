@@ -515,6 +515,10 @@ coop_bot::EnemyKind KindOf(uint32_t vtable) {
         {0x178CCA8u, EnemyKind::Stalker},     {0x176D428u, EnemyKind::Brute},       {0x176EAD8u, EnemyKind::Hunter},
         {0x1784410u, EnemyKind::DividerCore}, {0x1784930u, EnemyKind::DividerPart}, {0x1789F90u, EnemyKind::Guardian},
         {0x1773CE8u, EnemyKind::Boss},        {0x1774B78u, EnemyKind::Boss},        {kNestVtableRva, EnemyKind::Nest},
+        // 0.223: the Pregnant (the user: "pregnants are not killed by repellant nor can their limbs be
+        // pulled off"; the log: director family=Pregnant, class 0176EFF8, "(?)"): a slasher of its own
+        // class; Super Kinesis tells it by its skeleton (zone 1 not joint 33: every limb zone a pull)
+        {0x176EFF8u, EnemyKind::Slasher},
     };
     for (const auto& k : kKinds) if (vtable == base + k.rva) return k.kind;
     return EnemyKind::Unknown;
