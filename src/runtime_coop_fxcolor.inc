@@ -330,11 +330,136 @@ void CycleTick(DWORD now) {
     ReleaseSRWLockExclusive(&cycleLock);
 }
 
+// --- 0.210: the effect test's colour (the user: "I want the effects test ones to change") ---
+// The +0x8C tint only exists on some spawned effects; most take their colour from their own
+// records. Every effect buffer's colour fields are written down here as it loads (after the
+// configured colours went in); the effect test finds a test effect's buffer by its GUID in the
+// VFX manager's table ([0x02032C70]: buckets at +0, their count at +4; a node: the buffer, the next;
+// a buffer's GUID pointer at +0x10, LoadInit 0x006A0B66) and sets every field to the chosen colour
+// at the field's own brightness (a grey one too); the colour row back to OWN, another effect or the
+// test off puts the originals back. A field is only written where memory still holds what was
+// written last (a buffer freed with its stream is never touched).
+struct PalSlot { float* at; float original[3]; float last[3]; bool delta; float lo, hi; };
+struct Palette { uint8_t* data; std::vector<PalSlot> slots; };
+std::vector<Palette> palettes;
+SRWLOCK palLock = SRWLOCK_INIT;
+bool palOn = true;
+volatile LONG palBuffers = 0, palFields = 0, palPainted = 0, palStale = 0, palNotFound = 0;
+constexpr uint32_t kVfxManagerRva = 0x1C32C70;
+void PalAdd(Palette& p, float* v, bool delta, float lo, float hi) {
+    if (p.slots.size() >= 512) return;
+    PalSlot s{v, {v[0], v[1], v[2]}, {v[0], v[1], v[2]}, delta, lo, hi};
+    p.slots.push_back(s);
+}
+void PaletteCollect(uint8_t* data) {
+    if (!palOn) return;
+    const unsigned n = data[0x1C];
+    if (!n || n > 63) return;
+    uint32_t offsets[64];
+    for (unsigned i = 0; i < n; ++i) {
+        std::memcpy(&offsets[i], data + 0x40 + 0x24 * i, 4);
+        if (offsets[i] < 0x40 + 0x24 * n || offsets[i] >= 0x10000 || (i && offsets[i] <= offsets[i - 1])) return;
+    }
+    Palette p{data, {}};
+    for (unsigned i = 0; i < n; ++i) {
+        uint8_t* rec = data + offsets[i];
+        uint32_t tag = 0, version = 0;
+        std::memcpy(&tag, rec, 4);
+        std::memcpy(&version, rec + 4, 4);
+        if (tag == kParticleTag) {
+            uint32_t paramsAt = 0, colourAt = 0;
+            std::memcpy(&paramsAt, rec + 0x10, 4);
+            std::memcpy(&colourAt, rec + 0x14, 4);
+            if (version != kParticleVersion || (paramsAt != 0x10 && paramsAt != 0x18) || colourAt - paramsAt != 0x1C0) continue;
+            float* f = reinterpret_cast<float*>(rec + 0x0C + paramsAt + 0x1D0);
+            PalAdd(p, f, true, -255.0f, 255.0f);
+            for (int k = 1; k < 4; ++k) PalAdd(p, f + 4 * k, false, 0.0f, 255.0f);
+            continue;
+        }
+        for (const Kind& k : kKinds) {
+            if (k.tag != tag || version != k.version) continue;
+            for (unsigned f = 0; f < k.count; ++f)
+                PalAdd(p, reinterpret_cast<float*>(rec + 0x0C + k.fields[f].offset), k.fields[f].signedDelta, k.fields[f].signedDelta ? -64.0f : 0.0f, 64.0f);
+            break;
+        }
+    }
+    if (p.slots.empty()) return;
+    const LONG fields = static_cast<LONG>(p.slots.size());
+    AcquireSRWLockExclusive(&palLock);
+    bool replaced = false;
+    for (Palette& q : palettes)
+        if (q.data == data) { q = std::move(p); replaced = true; break; }   // the same buffer loaded again
+    if (!replaced && palettes.size() < 20000) {
+        palettes.push_back(std::move(p));
+        InterlockedIncrement(&palBuffers);
+    }
+    InterlockedExchangeAdd(&palFields, fields);
+    ReleaseSRWLockExclusive(&palLock);
+}
+// The loaded buffer of an effect, by its GUID (null when it is not loaded).
+__declspec(noinline) uint8_t* BufferOf(const uint32_t* guid) {
+    uint32_t mgr = 0, table = 0, n = 0;
+    if (!Read(base + kVfxManagerRva, &mgr, 4) || !mgr || !Read(mgr, &table, 4) || !table || !Read(mgr + 4, &n, 4) || !n || n > (1u << 20)) return nullptr;
+    for (uint32_t b = 0; b < n; ++b) {
+        uint32_t node = 0;
+        if (!Read(table + b * 4, &node, 4)) return nullptr;
+        for (unsigned guard = 0; node && guard < 256; ++guard) {
+            uint32_t data = 0, gp = 0, g[4]{};
+            if (Read(node, &data, 4) && data && Read(data + 0x10, &gp, 4) && gp && Read(gp, g, 16) && std::memcmp(g, guid, 16) == 0)
+                return reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(data));
+            if (!Read(node + 4, &node, 4)) break;
+        }
+    }
+    return nullptr;
+}
+// Paints (rgb) or restores (null) one buffer's fields; the count written.
+unsigned PaintBuffer(uint8_t* data, const float* rgb) {
+    unsigned wrote = 0;
+    AcquireSRWLockExclusive(&palLock);
+    for (Palette& p : palettes) {
+        if (p.data != data) continue;
+        for (PalSlot& s : p.slots) {
+            float now[3]{};
+            if (!Read(reinterpret_cast<uintptr_t>(s.at), now, 12) || std::memcmp(now, s.last, 12) != 0) { InterlockedIncrement(&palStale); continue; }
+            float v[3];
+            if (rgb) {
+                const float level = s.delta ? (s.original[0] + s.original[1] + s.original[2]) / 3.0f : std::max(s.original[0], std::max(s.original[1], s.original[2]));
+                for (int r = 0; r < 3; ++r) v[r] = std::min(s.hi, std::max(s.lo, level * rgb[r]));
+            } else {
+                std::memcpy(v, s.original, 12);
+            }
+            if (WriteBytes(reinterpret_cast<uintptr_t>(s.at), v, 12)) { std::memcpy(s.last, v, 12); ++wrote; }
+        }
+        break;
+    }
+    ReleaseSRWLockExclusive(&palLock);
+    return wrote;
+}
+// The effect test: `guid` in `rgb` (null: its own colours; a null guid: whatever was painted back).
+uint8_t* paintedData = nullptr;
+float paintedRgb[3]{};
+uint32_t paintedGuid[4]{};
+unsigned TestPaint(const uint32_t* guid, const float* rgb) {
+    if (paintedData && (!guid || !rgb || std::memcmp(guid, paintedGuid, 16) != 0 || std::memcmp(rgb, paintedRgb, 12) != 0)) {
+        PaintBuffer(paintedData, nullptr);
+        paintedData = nullptr;
+    }
+    if (!guid || !rgb || paintedData) return 0;
+    uint8_t* data = BufferOf(guid);
+    if (!data) { InterlockedIncrement(&palNotFound); return 0; }
+    const unsigned n = PaintBuffer(data, rgb);
+    paintedData = data;
+    std::memcpy(paintedRgb, rgb, 12);
+    std::memcpy(paintedGuid, guid, 16);
+    InterlockedExchangeAdd(&palPainted, static_cast<LONG>(n));
+    return n;
+}
+
 __declspec(noinline) void Recolour(uint8_t* data) {
     __try {
         const ds2fx::Effect* e = Find(data);
         if (cycleOn) CycleCollect(data, e && (e->group == ds2fx::kStasis || e->group == ds2fx::kLaser));
-        if (!e) return;
+        if (!e) { PaletteCollect(data); return; }
         InterlockedIncrement(&matched[e->group]);
         const LONG slot = InterlockedIncrement(&namedSlots[e->group]) - 1;
         if (slot >= 0 && slot < static_cast<LONG>(kNamesPerGroup)) firstNames[e->group][slot] = e->name;
@@ -357,6 +482,7 @@ __declspec(noinline) void Recolour(uint8_t* data) {
             for (const Kind& k : kKinds)
                 if (k.tag == tag) { Other(*e, rec, k, length); break; }
         }
+        PaletteCollect(data);   // 0.210: after the configured colours
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         InterlockedIncrement(&faults);
     }
@@ -447,6 +573,8 @@ void EarlyInstall(FILE* log, const std::string& ini) {
         cycleSeconds = static_cast<float>(sec < 1 ? 1 : sec > 120 ? 120 : sec);
     }
     if (cycleOn) summary += " rgb_cycle(" + std::to_string(static_cast<int>(cycleSeconds)) + " s)";
+    palOn = GetPrivateProfileIntA("Debug", "EffectTestColours", 1, ini.c_str()) != 0;   // 0.210: the effect test's colour row
+    if (palOn) summary += " effect_test_colours";
     if (summary.empty()) {
         std::fprintf(log, "fx colours: all stock ([Visuals] StasisColor, KinesisColor, LaserColor, WeaponColor, BloodColor)\n");
         return;
@@ -457,6 +585,14 @@ void EarlyInstall(FILE* log, const std::string& ini) {
                  throwTrail ? "too" : "stock ([Visuals] KinesisThrowTrail=0)", ds2fx::kEffectCount);
 }
 void WriteDiagnostics(FILE* log) {
+    if (palOn) {
+        static LONG last = -1;
+        if (palBuffers + palPainted + palNotFound != last) {
+            last = palBuffers + palPainted + palNotFound;
+            std::fprintf(log, "fx colours effect test palette: buffers=%ld fields=%ld painted=%ld stale=%ld not_loaded=%ld\n", palBuffers, palFields, palPainted, palStale,
+                         palNotFound);
+        }
+    }
     if (cycleOn) {
         static LONG last = -1;
         const LONG sum = cycleEffects + cycleDropped * 3;

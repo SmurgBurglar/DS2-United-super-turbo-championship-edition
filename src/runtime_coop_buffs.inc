@@ -4360,6 +4360,14 @@ int LimbBones(uint32_t entity, uint32_t* bones, int max) {
 void Apply(DWORD now) {
     ClearAll();
     const uint32_t* guid = limbglow::cands[pick - 1].guid;
+    // 0.210: the effect's own colours in the chosen one (most effects have no +0x8C tint)
+    const unsigned painted = fxcolor::TestPaint(guid, colour > 0 ? kColours[colour].rgba : nullptr);
+    static uint32_t loggedPaint = 0;
+    if (colour > 0 && (loggedPaint != guid[0] + static_cast<uint32_t>(colour))) {
+        loggedPaint = guid[0] + static_cast<uint32_t>(colour);
+        gate::Event("effect test: %08X-%08X's colours in %s: %u field(s) written%s", guid[0], guid[3], kColours[colour].name, painted,
+                    fxcolor::paintedData ? "" : " (its buffer not found)");
+    }
     unsigned enemies = 0, limbs = 0, markers = 0;
     bool isaac = false;
     uint32_t sim = 0;
@@ -4485,6 +4493,7 @@ const char* Next(char* out, size_t size) {
     ClearAll();
     InterlockedExchange(&limbglow::faults, 0);   // 0.205: each effect counts its own faults
     if (pick) Note("on", limbglow::cands[pick - 1].guid);
+    if (!pick) fxcolor::TestPaint(nullptr, nullptr);   // 0.210: the test off: the effect's own colours back
     if (!pick) { std::snprintf(out, size, "%s", "Effect test OFF"); return out; }
     const limbglow::Candidate& c = limbglow::cands[pick - 1];
     std::snprintf(out, size, "Effect %d of %d: %08X-%08X (%s)", pick, limbglow::candCount, c.guid[0], c.guid[3], c.from);
