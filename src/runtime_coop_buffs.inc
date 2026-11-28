@@ -1556,6 +1556,32 @@ void Install(FILE* log, const std::string& file) {
     hook_site::InstallMid(log, "NPC hit messages (hit message probe)", base + 0xAE0DAF, kHead, sizeof(kHead), OnGate, hook);
 }
 }  // namespace hitmsg
+// 0.220: the Divider's attack variant (crash 8560, 29.11.: 0x00FFCDB5 read through null, ecx a
+// Divider of wave 800). From the image dump: 0x012CB2B0 picks the variant at +0x920 (0 to 3) from
+// what limbs it has, starting at 4, "none"; vt+0x240 (0x012CB380) then gives the variant's record
+// (+0x880 + 0x1C * variant, or +0x928 with +0x94C bit 0) and null for 4. The game's attack state
+// (0x00FFCD10) copies that record without a check. A Divider the mod keeps from splitting can be
+// left with no variant: the first variant's record is given instead of null, and logged.
+namespace dividerguard {
+safetyhook::InlineHook hook;
+constexpr uint32_t kVariantRecordRva = 0xECB380;
+const unsigned char kHead[] = {0x33, 0xC0, 0xF6, 0x81, 0x4C, 0x09, 0x00, 0x00, 0x01};   // xor eax,eax / test byte [ecx+94C],1
+volatile LONG saved = 0;
+uint32_t __fastcall OnVariantRecord(uint32_t self, void*) {
+    const uint32_t record = hook.thiscall<uint32_t>(self);
+    if (record || !self) return record;
+    if (InterlockedIncrement(&saved) <= 20) {
+        int32_t variant = -1;
+        Read(self + 0x920, &variant, 4);
+        gate::Event("divider guard: Divider %08X has no attack variant (+0x920 = %d): its first one given instead of null (the crash at 0x00FFCDB5)", self, variant);
+    }
+    return self + 0x880;
+}
+void Install(FILE* log) {
+    const bool ok = hook_site::Install(log, "divider attack variant (no null record)", base + kVariantRecordRva, kHead, sizeof(kHead), reinterpret_cast<void*>(OnVariantRecord), hook);
+    std::fprintf(log, "divider guard %s\n", ok ? "on" : "OFF (the site does not match this build)");
+}
+}  // namespace dividerguard
 // The game's own tutorials off ([Hud] BlockTutorials in DS2United.ini, 26.11.): every tutorial message's
 // update (0x010CE790, thiscall(message, time, parent, &offset), ret 0Ch, a state machine on +0x64
 // whose states 5 and 6 are "over") is answered with "over" before it shows anything. The mod's own
@@ -1621,6 +1647,7 @@ void Install(FILE* log, const std::string& ini) {
     beacon::Install(file);
     curseicons::cardOn = GetPrivateProfileIntA("Buffs", "CurseIcons", 1, file.c_str()) != 0;   // 0.200: icons under the curse card
     pick::Install(log, file);
+    dividerguard::Install(log);   // 0.220: crash 8560
     bot::EnsureTkAttack(log);   // Super Kinesis's grab after a kill aims at the body (superk::RegrabAim)
     blockTutorials = GetPrivateProfileIntA("Hud", "BlockTutorials", 1, ini.c_str()) != 0;
     if (blockTutorials) {
