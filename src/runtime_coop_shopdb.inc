@@ -729,6 +729,47 @@ bool DbPageOpen() {
     return false;
 }
 void DbPagesForget() { for (volatile LONG& s : dbOpenSm) InterlockedExchange(&s, 0); }
+// 0.217: the RIG menu itself (the user: "break still ends with rig open"; only its Database page was
+// known). From the game's code (the image dump, 29.11.): PlayerUIMainSM is made by its state table's
+// factory (0x010BEE20, 0x6C bytes; its constructor 0x010A1F40 sets the vtable 0x01B756AC at
+// 0x010A1F56) and let go by its deleting destructor (vtable[1], 0x010A2010); +0x50 is its player.
+// Each one made and let go is tracked here; while one of this Isaac's lives, the RIG counts as
+// open. Logged with the time (the first 60), to see that it follows the RIG opening and closing.
+constexpr uint32_t kRigSmCtorAt = 0xCA1F56, kRigSmDtor = 0xCA2010, kRigSmPlayer = 0x50;
+const unsigned char kRigSmCtorHead[] = {0xC7, 0x06, 0xAC, 0x56, 0xB7, 0x01};   // mov dword ptr [esi], 01B756AC
+const unsigned char kRigSmDtorHead[] = {0x56, 0x8B, 0xF1, 0xE8};               // push esi / mov esi,ecx / call
+safetyhook::MidHook rigSmCtorHook, rigSmDtorHook;
+volatile LONG rigSms[8]{};
+volatile LONG rigMade = 0, rigGone = 0, rigLines = 0;
+bool rigHooked = false;
+void OnRigSmCtor(safetyhook::Context& ctx) {
+    const LONG sm = static_cast<LONG>(ctx.esi);
+    for (volatile LONG& s : rigSms) if (InterlockedCompareExchange(&s, sm, 0) == 0) break;
+    InterlockedIncrement(&rigMade);
+    uint32_t player = 0;
+    Read(static_cast<uint32_t>(ctx.esi) + kRigSmPlayer, &player, 4);
+    if (InterlockedIncrement(&rigLines) <= 60) gate::Event("rig: PlayerUIMainSM %08X made for %08X (tick %lu)", static_cast<uint32_t>(sm), player, static_cast<unsigned long>(GetTickCount()));
+}
+void OnRigSmDtor(safetyhook::Context& ctx) {
+    const LONG sm = static_cast<LONG>(ctx.ecx);
+    bool ours = false;
+    for (volatile LONG& s : rigSms) ours = InterlockedCompareExchange(&s, 0, sm) == sm || ours;
+    if (!ours) return;
+    InterlockedIncrement(&rigGone);
+    if (InterlockedIncrement(&rigLines) <= 60) gate::Event("rig: PlayerUIMainSM %08X let go (tick %lu)", static_cast<uint32_t>(sm), static_cast<unsigned long>(GetTickCount()));
+}
+// This Isaac's RIG menu is up (a live PlayerUIMainSM whose player is him).
+bool RigOpen() {
+    if (!rigHooked) return false;
+    const uint32_t me = LocalCampaignPlayer();
+    if (!me) return false;
+    for (const volatile LONG& s : rigSms) {
+        const uint32_t sm = static_cast<uint32_t>(InterlockedCompareExchange(const_cast<volatile LONG*>(&s), 0, 0));
+        uint32_t player = 0, vt = 0;
+        if (sm && Read(sm, &vt, 4) && vt == base + 0x17756AC && Read(sm + kRigSmPlayer, &player, 4) && (player == me || player == me + 0x10)) return true;
+    }
+    return false;
+}
 void OnDbAction(safetyhook::Context& ctx) {
     InterlockedExchange(&dbPageActionAt, static_cast<LONG>(GetTickCount() | 1));
     uint32_t action = 0;
@@ -1073,6 +1114,9 @@ void InstallDb(FILE* log, const std::string& ini) {
     if (!dbWanted && !probe) return;
     // the layout's empty rows: on whenever the store is (the logs' own short chapters gain too)
     if (dbWanted) hook_site::InstallMid(log, "database page empty rows (their text let go once)", base + kEmptyRowRva, kEmptyRowHead, sizeof(kEmptyRowHead), OnDbEmptyRow, dbEmptyRowHook);
+    // 0.217: the RIG menu's state machine, made and let go (the break counts an open RIG)
+    rigHooked = hook_site::InstallMid(log, "rig menu made (PlayerUIMainSM constructor)", base + kRigSmCtorAt, kRigSmCtorHead, sizeof(kRigSmCtorHead), OnRigSmCtor, rigSmCtorHook) &&
+                hook_site::InstallMid(log, "rig menu let go (PlayerUIMainSM destructor)", base + kRigSmDtor, kRigSmDtorHead, sizeof(kRigSmDtorHead), OnRigSmDtor, rigSmDtorHook);
     bool ok = hook_site::InstallMid(log, "database page actions", base + kDbActionRva, kDbActionHead, sizeof(kDbActionHead), OnDbAction, dbActionHook);
     ok = hook_site::InstallMid(log, "database page row text", base + kDbTextRva, kDbTextHead, sizeof(kDbTextHead), OnDbText, dbTextHook) && ok;
     if (dbWanted && ok) {

@@ -2754,13 +2754,59 @@ float ZoneHealthOf(uint32_t entity, uint32_t zone) {
 bool pullLethal = false;    // HitZone: this hit kills (a pack member's tear, 28.11.)
 DWORD lastPullAt = 0;
 alignas(16) unsigned char hitDd[hitmsg::kTemplateBytes];
+// 0.217 (the user: "still no stagger"): the rest of the game's own hit (NPC::HandleMessage from
+// 0x00EE0DC1, read in the image dump 29.11.): the reaction +0x210 unless +0x290 bit 12 (then that bit
+// cleared); then, alive (+0x5C's 0x007E1130 false) and not in a state vt+0x200 / 0x0074D420 refuses,
+// and the hit not flagged +0x54 bit 30: 0x00ECAF60, the hit reaction (its reaction controller
+// +0x310 and the health component's +0x34: the stagger, which the pull never reached); else vt+0x214.
+constexpr uint32_t kNpcDeadRva = 0x3E1130, kNpcBusyRva = 0x34D420, kNpcHitReactRva = 0xACAF60;
+const unsigned char kNpcDeadHead[] = {0x8B, 0x41, 0x0C, 0x85, 0xC0, 0x74, 0x13};
+const unsigned char kNpcBusyHead[] = {0x8B, 0x89, 0x94, 0x01, 0x00, 0x00, 0x32, 0xC0};
+const unsigned char kNpcHitReactHead[] = {0x53, 0x56, 0x8B, 0xF1, 0x57, 0x85, 0xF6, 0x74, 0x11};
+int hitReactOk = -1;   // the three functions as this build has them (checked once)
+volatile LONG hitReacts = 0, hitReactOther = 0;
+bool HitReactOk() {
+    if (hitReactOk < 0) {
+        unsigned char a[sizeof(kNpcDeadHead)]{}, b[sizeof(kNpcBusyHead)]{}, c[sizeof(kNpcHitReactHead)]{};
+        hitReactOk = Read(base + kNpcDeadRva, a, sizeof(a)) && !std::memcmp(a, kNpcDeadHead, sizeof(a)) && Read(base + kNpcBusyRva, b, sizeof(b)) &&
+                             !std::memcmp(b, kNpcBusyHead, sizeof(b)) && Read(base + kNpcHitReactRva, c, sizeof(c)) && !std::memcmp(c, kNpcHitReactHead, sizeof(c))
+                         ? 1
+                         : 0;
+        gate::Event("super kinesis: the game's hit reaction (0x00ECAF60) %s", hitReactOk ? "found: a pull ends as a gun hit does" : "does NOT match this build: pulls stay without it");
+    }
+    return hitReactOk == 1;
+}
 __declspec(noinline) int CallHit(uint32_t npc, uint32_t component, uint32_t dd) {
     __try {
         uint32_t nv = 0, cv = 0, fTake = 0, fGate = 0, fReact = 0;
         if (!Read(npc, &nv, 4) || !Read(component, &cv, 4) || !Read(nv + 0x20C, &fTake, 4) || !Read(cv + 0x2C, &fGate, 4) || !Read(nv + 0x210, &fReact, 4)) return -1;
         if (!reinterpret_cast<bool(__thiscall*)(uint32_t, uint32_t)>(fTake)(npc, dd)) return 0;
         if (!reinterpret_cast<bool(__thiscall*)(uint32_t, uint32_t)>(fGate)(component, dd)) return 0;
-        reinterpret_cast<void(__thiscall*)(uint32_t, uint32_t)>(fReact)(npc, dd);
+        uint16_t flags290 = 0;
+        Read(npc + 0x290, &flags290, 2);
+        if (HitReactOk() && (flags290 & 0x1000)) {
+            flags290 = static_cast<uint16_t>(flags290 & 0xEFFF);
+            WriteBytes(npc + 0x290, &flags290, 2);
+        } else {
+            reinterpret_cast<void(__thiscall*)(uint32_t, uint32_t)>(fReact)(npc, dd);
+        }
+        if (HitReactOk()) {
+            uint32_t f200 = 0, f214 = 0, ddFlags = 0;
+            Read(nv + 0x200, &f200, 4);
+            Read(nv + 0x214, &f214, 4);
+            Read(dd + 0x54, &ddFlags, 4);
+            const bool dead = reinterpret_cast<bool(__thiscall*)(uint32_t)>(base + kNpcDeadRva)(npc + 0x5C);
+            bool other = dead;
+            if (!other && f200 && reinterpret_cast<bool(__thiscall*)(uint32_t)>(f200)(npc)) other = reinterpret_cast<bool(__thiscall*)(uint32_t)>(base + kNpcBusyRva)(npc);
+            if (!other && (ddFlags & 0x40000000u)) other = true;
+            if (!other) {
+                reinterpret_cast<void(__thiscall*)(uint32_t, uint32_t)>(base + kNpcHitReactRva)(npc, dd);
+                InterlockedIncrement(&hitReacts);
+            } else if (f214) {
+                reinterpret_cast<void(__thiscall*)(uint32_t, uint32_t)>(f214)(npc, dd);
+                InterlockedIncrement(&hitReactOther);
+            }
+        }
         return 1;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return -2;
@@ -5005,7 +5051,7 @@ void WriteDiagnostics(FILE* log) {
         if (sum != last) {
             last = sum;
             std::fprintf(log, "hide leaves=%ld rejoins=%ld lists_cleared=%ld faults=%ld | endless_mag restores=%ld | super kinesis on living enemies: presses=%ld arms_cut=%ld staggered=%ld regrabs=%ld bodies_taken=%ld other_taken=%ld killed=%ld no_target=%ld sac_joints_cut=%ld faults=%ld paused_ms_kept=%ld (pull %d, kill small %d, %.0f m)\n",
-                         hide::leaves, hide::rejoins, hide::listsCleared, hide::faults, clipRestores, superk::presses, superk::armsCut, superk::staggered, superk::regrabs, superk::regrabTaken, superk::regrabOther, superk::killed, superk::missed, superk::sacJointCuts, superk::faults, pausedMsKept, superk::pull ? 1 : 0, superk::killSmall ? 1 : 0, superk::range);
+                         hide::leaves, hide::rejoins, hide::listsCleared, hide::faults, clipRestores, superk::presses, superk::armsCut, superk::staggered + superk::hitReacts, superk::regrabs, superk::regrabTaken, superk::regrabOther, superk::killed, superk::missed, superk::sacJointCuts, superk::faults, pausedMsKept, superk::pull ? 1 : 0, superk::killSmall ? 1 : 0, superk::range);
         }
     }
     {
