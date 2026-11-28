@@ -4448,6 +4448,7 @@ void LoadBad() {
 }
 bool IsBad(const uint32_t* g) {
     if (g[0] == 0x17B1A102u && g[3] == 0x8F0D0EB7u) return true;   // 28.11.: crashed the game on Isaac (0x006F4669)
+    if (g[0] == 0x92350E2Au && g[3] == 0x9A4CBD11u) return true;   // 0.209: effect 14 (settings +534), crashed the game 28.11.
     for (unsigned i = 0; i < badCount; ++i) if (bad[i][0] == g[0] && bad[i][1] == g[3]) return true;
     return false;
 }
