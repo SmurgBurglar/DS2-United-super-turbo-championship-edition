@@ -1419,8 +1419,12 @@ bool LocalStoreOpen(DWORD now) {
 int StoreOpenAgoMs(DWORD now) {
     const LONG a = InterlockedCompareExchange(&storeLocalAt, 0, 0), b = InterlockedCompareExchange(&storePartnerAt, 0, 0);
     DWORD best = 0xFFFFFFFFu;
-    if (a) best = std::min(best, now - static_cast<DWORD>(a));
-    if (b) best = std::min(best, now - static_cast<DWORD>(b));
+    // 0.219: a time stamped as now | 1 is 1 ms past an even now: "now - at" went round to 4 billion,
+    // the store counted as never open, and the director ended the break with the RIG open (0.218
+    // log: "rig 1" all through the break, "store open -1 ms ago"). A stamp at or past now is 0 ms ago.
+    auto ago = [&](LONG at) { const LONG d = static_cast<LONG>(now - static_cast<DWORD>(at)); return d > 0 ? static_cast<DWORD>(d) : 0u; };
+    if (a) best = std::min(best, ago(a));
+    if (b) best = std::min(best, ago(b));
     return best == 0xFFFFFFFFu ? -1 : static_cast<int>(std::min<DWORD>(best, 0x7FFFFFFF));
 }
 void Tick(DWORD now) {
