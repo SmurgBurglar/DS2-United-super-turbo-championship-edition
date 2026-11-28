@@ -704,7 +704,7 @@ namespace DS2CoopConfig
                 "Opens and closes the terminal.", v => v <= 0 || v > 255 ? 86 : v));
             add(C(Survival, "Shop", "Scale", 100, 50, 250, "Terminal size (%)",
                 "Size of the supply terminal's panel and text. Larger helps on big screens."));
-            add(B(Survival, "Shop", "DuringWaves", 0, "Shop during waves",
+            add(B(Survival, "Shop", "DuringWaves", 1, "Shop during waves",
                 "Off: the terminal opens only before the first wave and between waves."));
             add(B(Survival, "Respawn", "Enabled", 0, "Respawn on multiplayer maps",
                 "Isaac comes back at a spawn point instead of the level restarting. When every player is down, the run starts over from wave 1. Experimental."));

@@ -1251,7 +1251,7 @@ bool Install(FILE* log, const std::string& ini) {
     key = GetPrivateProfileIntA("Shop", "Key", 'V', ini.c_str());
     if (key <= 0 || key > 255) key = 'V';
     campaignAllowed = GetPrivateProfileIntA("Shop", "Campaign", 0, ini.c_str()) != 0;
-    duringWaves = GetPrivateProfileIntA("Shop", "DuringWaves", 0, ini.c_str()) != 0;
+    duringWaves = GetPrivateProfileIntA("Shop", "DuringWaves", 1, ini.c_str()) != 0;
     escapeCloses = GetPrivateProfileIntA("Shop", "EscapeCloses", 1, ini.c_str()) != 0;
     notices = GetPrivateProfileIntA("Shop", "Notices", 1, ini.c_str()) != 0;
     requestStreams = GetPrivateProfileIntA("Shop", "RequestGunStreams", 1, ini.c_str()) != 0;

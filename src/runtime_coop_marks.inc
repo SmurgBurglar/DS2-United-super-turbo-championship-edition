@@ -55,6 +55,62 @@ const char* KindText(coop_bot::EnemyKind k) {
     const unsigned i = static_cast<unsigned>(k);
     return i < sizeof(kNames) / sizeof(kNames[0]) ? kNames[i] : "?";
 }
+// 0.214: enemies the mod does not know (the user: "many enemies are not marked with show all enemies
+// and won't be affected by SK, how can they be documented?"): every object of a class the mod has no
+// kind for, within 30 m, with health, is noted while "show all enemies" runs: its class, how many,
+// its health and whether it moves (props stand still), in plugins\DS2UnknownEnemies.txt and once
+// per class in the log. A class that moves with health is an enemy for bot_sense's table.
+struct UnknownClass { uint32_t vt; uint32_t object; float first[3]; float moved; float health; unsigned seen; DWORD at; };
+UnknownClass unknownClasses[64]{};
+unsigned unknownCount = 0;
+uint32_t noHealthClasses[256]{};
+unsigned noHealthCount = 0;
+bool unknownChanged = false;
+std::string unknownFile;   // plugins\DS2UnknownEnemies.txt
+DWORD unknownWrittenAt = 0;
+void NoteUnknown(uint32_t object, uint32_t vt, const float* pos, const float* self) {
+    const float dx = pos[0] - self[0], dy = pos[1] - self[1], dz = pos[2] - self[2];
+    if (dx * dx + dy * dy + dz * dz > 30.0f * 30.0f) return;
+    for (unsigned i = 0; i < noHealthCount; ++i) if (noHealthClasses[i] == vt) return;
+    UnknownClass* c = nullptr;
+    for (unsigned i = 0; i < unknownCount && !c; ++i) if (unknownClasses[i].vt == vt) c = &unknownClasses[i];
+    if (c) {
+        ++c->seen;
+        if (c->object == object) {
+            const float mx = pos[0] - c->first[0], my = pos[1] - c->first[1], mz = pos[2] - c->first[2];
+            const float m = std::sqrt(mx * mx + my * my + mz * mz);
+            if (m > c->moved + 0.5f) { c->moved = m; unknownChanged = true; }
+        }
+        return;
+    }
+    const uint32_t hc = hits::FindHealthComponent(object);
+    float health = 0.0f;
+    if (!hc || !Read(hc + hits::kHealthCurrent, &health, 4) || !(health > 0.0f)) {
+        if (noHealthCount < std::size(noHealthClasses)) noHealthClasses[noHealthCount++] = vt;
+        return;
+    }
+    if (unknownCount >= std::size(unknownClasses)) return;
+    c = &unknownClasses[unknownCount++];
+    *c = UnknownClass{vt, object, {pos[0], pos[1], pos[2]}, 0.0f, health, 1, GetTickCount()};
+    unknownChanged = true;
+    gate::Event("unknown enemy?: class %08X (object %08X) with health %.0f at %.1f %.1f %.1f, %.1f m away: not a kind the mod knows (no mark, no Super Kinesis)",
+                vt - static_cast<uint32_t>(base), object, health, pos[0], pos[1], pos[2], std::sqrt(dx * dx + dy * dy + dz * dz));
+}
+void WriteUnknown() {
+    if (!unknownChanged || unknownFile.empty() || GetTickCount() - unknownWrittenAt < 5000) return;
+    unknownChanged = false;
+    unknownWrittenAt = GetTickCount();
+    FILE* f = _fsopen(unknownFile.c_str(), "w", _SH_DENYWR);
+    if (!f) return;
+    std::fprintf(f, "DS2 United: objects with health of classes the mod has no enemy kind for (seen while \"show all enemies\" ran).\n"
+                    "moved > 1 m: almost surely an enemy. Send this file with DS2United.log.\n\n");
+    for (unsigned i = 0; i < unknownCount; ++i) {
+        const UnknownClass& c = unknownClasses[i];
+        std::fprintf(f, "class %08X  health %.0f  moved %.1f m  seen %u  %s\n", c.vt - static_cast<uint32_t>(base), c.health, c.moved, c.seen,
+                     c.moved > 1.0f ? "MOVES (an enemy)" : "stood still (a prop?)");
+    }
+    std::fclose(f);
+}
 void ScanAll(const float* self) {
     uint32_t sim = 0;
     unsigned kept = 0, total = 0;
@@ -68,7 +124,22 @@ void ScanAll(const float* self) {
                 if (Read(node + 0x40, &object, 4) && object && Read(object, &vtable, 4)) {
                     const auto kind = bot_sense::KindOf(vtable);
                     float pos[3]{}, health = 0.0f;
+                    if (kind == coop_bot::EnemyKind::Unknown && !IsPlayerOrNecroEntity(object) && Read(object + 0xC0, pos, 12) && std::isfinite(pos[0]) &&
+                        std::isfinite(pos[1]) && std::isfinite(pos[2]))
+                        NoteUnknown(object, vtable, pos, self);
                     const uint32_t hc = kind != coop_bot::EnemyKind::Unknown && !IsPlayerOrNecroEntity(object) ? hits::FindHealthComponent(object) : 0;
+                    // 0.214: a known kind whose health is not found is unmarked (and out of Super Kinesis) too: once per class
+                    if (kind != coop_bot::EnemyKind::Unknown && !IsPlayerOrNecroEntity(object) && !hc) {
+                        static uint32_t told[32]{};
+                        static unsigned toldCount = 0;
+                        bool fresh = true;
+                        for (unsigned i = 0; i < toldCount && fresh; ++i) fresh = told[i] != vtable;
+                        if (fresh && toldCount < std::size(told)) {
+                            told[toldCount++] = vtable;
+                            gate::Event("unknown enemy?: a %s (class %08X, object %08X) has no health component the mod finds: no mark, no Super Kinesis", KindText(kind),
+                                        vtable - static_cast<uint32_t>(base), object);
+                        }
+                    }
                     if (hc && Read(hc + hits::kHealthCurrent, &health, 4) && health > 0.0f && Read(object + 0xC0, pos, 12) && std::isfinite(pos[0]) &&
                         std::isfinite(pos[1]) && std::isfinite(pos[2])) {
                         ++total;
@@ -88,6 +159,7 @@ void ScanAll(const float* self) {
             }
         }
     }
+    WriteUnknown();
     std::memcpy(allSeen, found, sizeof(found));
     allCount = kept;
     allTotal = total;
@@ -357,6 +429,10 @@ void Tick(DWORD now) {
 }
 
 void Install(FILE* log, const std::string& ini) {
+    {
+        const size_t slash = ini.find_last_of("\\/");
+        unknownFile = (slash == std::string::npos ? std::string() : ini.substr(0, slash + 1)) + "DS2UnknownEnemies.txt";   // 0.214
+    }
     enabled = GetPrivateProfileIntA("Marks", "Enabled", 1, ini.c_str()) != 0;
     zoneWanted = GetPrivateProfileIntA("Marks", "Zone", 1, ini.c_str()) != 0;
     capsulesWanted = GetPrivateProfileIntA("Marks", "Capsules", 1, ini.c_str()) != 0;

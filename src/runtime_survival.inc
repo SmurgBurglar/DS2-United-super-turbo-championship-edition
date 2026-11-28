@@ -6385,6 +6385,9 @@ void TickInner(uint32_t now) {
     const uint32_t heldFor = held && admin::holdTickAt ? now - admin::holdTickAt : 0;
     admin::holdTickAt = held ? now : 0;
     if (heldFor) { run.armedAt += heldFor; run.waveAt += heldFor; run.pauseUntil += heldFor; run.lastSpawnAt += heldFor; }
+    // 0.214: in a break its start moves on too (the user: "with director hold on ... the break still
+    // ends after 20 s"): the early end counts from the break's start, which the hold left behind
+    if (heldFor && run.state == State::Intermission) run.stateAt += heldFor;
     switch (run.state) {
     case State::Arming: {
         const char* why = nullptr;
@@ -6484,7 +6487,7 @@ void TickInner(uint32_t now) {
         // 0.189: nobody shopping: the break ends early (the user). From BreakNoticeSeconds a notice
         // while nobody has the store open; from BreakEarlySeconds the next wave once nobody had it
         // open for BreakIdleSeconds straight (the RIG's store page or the store panel, any player)
-        if (cfg.breakEarly && survivalBreak && remaining) {
+        if (cfg.breakEarly && survivalBreak && remaining && !held) {   // 0.214: never while the host holds the director
             const uint32_t since = now - run.stateAt;
             const int ago = storeOpenAgoMs ? storeOpenAgoMs() : -1;
             const uint32_t idle = ago < 0 || static_cast<uint32_t>(ago) > since ? since : static_cast<uint32_t>(ago);

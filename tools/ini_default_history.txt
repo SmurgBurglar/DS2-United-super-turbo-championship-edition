@@ -19,6 +19,7 @@ BerserkMeleeSpeedPercent = 125
 RigDatabaseIconPlace = 250, 340, 360
 RigDatabaseIconRaise = 20
 RigObjectives = 1
+DuringWaves = 0
 
 [Bot]
 Enabled = 1
