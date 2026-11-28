@@ -140,6 +140,14 @@ bool panelKey[256]{};
 bool swallowed[256]{};
 volatile LONG swallowedKeys = 0;
 bool GameSees() { return !InterlockedCompareExchange(&panelHolds, 0, 0) && InputFocused(); }
+// 28.11.: while only the debug menu (2) or the server browser (4) is open, the sticks still reach
+// the game (Isaac walks, the camera turns); their buttons and triggers stay the panel's, and the
+// panels no longer read the left stick as the d-pad then ([Debug] MenuSticks)
+bool menuSticks = true;
+bool SticksThrough() {
+    const LONG holds = InterlockedCompareExchange(&panelHolds, 0, 0);
+    return menuSticks && holds && !(holds & ~6L) && InputFocused();
+}
 using KeyFn = SHORT(WINAPI*)(int);
 using PadFn = DWORD(WINAPI*)(DWORD, void*);
 using GetCursorFn = BOOL(WINAPI*)(LPPOINT);
@@ -160,22 +168,267 @@ bool Hidden(int vk) {
     swallowed[vk] = false;
     return false;
 }
+// Berserk (runtime_coop_buffs.inc): no aiming, so the attack button swings instead of firing.
+bool AimMuted(int vk) {
+    if (vk != VK_RBUTTON || !buffs::AimBlocked()) return false;
+    InterlockedIncrement(&buffs::aimMuted);
+    return true;
+}
 SHORT WINAPI GateAsyncKey(int vk) {
-    if (GameSees() && !Hidden(vk)) return realAsyncKey(vk);
+    if (GameSees() && !Hidden(vk) && !AimMuted(vk)) return realAsyncKey(vk);
     InterlockedIncrement(&keysMuted);
     return 0;
 }
 SHORT WINAPI GateKeyState(int vk) {
-    if (GameSees() && !Hidden(vk)) return realKeyState(vk);
+    if (GameSees() && !Hidden(vk) && !AimMuted(vk)) return realKeyState(vk);
     InterlockedIncrement(&keysMuted);
     return 0;
 }
+// The controller and the panels (the debug menu, the server browser). Held X opens the server
+// browser, held Y the debug menu, whenever the panels may open (padhold::Want: not while the game
+// plays, not in the settings screens; debugmenu::PadAllowed). The holds are timed from the pad
+// itself (Pad(): what the game read, or read here when the game reads no pad, as on the title
+// screen), so they work wherever the panels tick. Every pad state the game reads passes Filter
+// first: a watched X or Y is hidden from the game while down and given back as a short tap when
+// let go before the hold time; after a panel closes the buttons still down stay hidden until let go.
+namespace padhold {
+constexpr WORD kUp = 0x0001, kDown = 0x0002, kLeft = 0x0004, kRight = 0x0008, kStart = 0x0010, kBack = 0x0020;
+constexpr WORD kLb = 0x0100, kRb = 0x0200, kA = 0x1000, kB = 0x2000, kX = 0x4000, kY = 0x8000;
+constexpr WORD kBrowserButton = kX, kDebugButton = kY;
+DWORD holdMs = 700;
+volatile LONG want = 0;    // the buttons that open a panel now
+volatile LONG holdsFired = 0, tapsGiven = 0, swallowedPolls = 0, ownReads = 0;
+struct Slot {
+    WORD raw = 0;
+    short lx = 0, ly = 0;
+    DWORD at = 0;          // when the game (or Pad) last read it
+    bool down[2]{}, watched[2]{};
+    DWORD downAt[2]{}, tapUntil[2]{};
+    bool swallow = false;
+    DWORD retryAt = 0;     // not connected: asked again then
+    WORD gadgetDpad = 0;   // d-pad directions pressed with the gadget modifier: hidden until let go
+    WORD zoneHeld = 0;     // d-pad left/right taken for the Super Kinesis zone (ZonePlay)
+};
+Slot slots[4];
+const WORD kWatched[2] = {kBrowserButton, kDebugButton};
+void Want(WORD bits, bool on) {
+    if (on) InterlockedOr(&want, bits);
+    else InterlockedAnd(&want, ~static_cast<LONG>(bits));
+}
+// A panel closed: what is down now stays from the game until let go.
+void SwallowHeld() { for (Slot& s : slots) s.swallow = true; }
+void Keep(Slot& s, const char* st, DWORD now) {
+    std::memcpy(&s.raw, st + 4, 2);
+    std::memcpy(&s.lx, st + 8, 2);
+    std::memcpy(&s.ly, st + 10, 2);
+    s.at = now ? now : 1;
+}
+// Gadgets on the d-pad ([Gadgets] PadGadgets, 26.11.): while the modifier ([Gadgets] PadModifier,
+// A) is held in play, the d-pad is the gadgets' (up the turret, left the stasis mine, right the heal
+// field) and the game never sees it, so no gun changes; a direction pressed with the modifier
+// stays hidden until it is let go, even when the modifier goes first. The modifier itself still
+// reaches the game (A runs). "In play" is the gadgets' tick saying so within the last 0.25 s.
+bool gadgetPad = true;
+WORD gadgetModifier = kA;
+volatile LONG gadgetPlayAt = 0, gadgetPresses = 0;
+void GadgetPlay() { InterlockedExchange(&gadgetPlayAt, static_cast<LONG>(GetTickCount() | 1)); }
+// The debug menu's Super Kinesis zone ([27.11. (13)): while a zone is set and Isaac plays, d-pad
+// left and right step it; the game never sees them then (no gun change). Presses are counted.
+volatile LONG zonePlayAt = 0, zoneLeftPresses = 0, zoneRightPresses = 0;
+void ZonePlay() { InterlockedExchange(&zonePlayAt, static_cast<LONG>(GetTickCount() | 1)); }
+bool ZonePlayNow() {
+    const DWORD at = static_cast<DWORD>(InterlockedCompareExchange(&zonePlayAt, 0, 0));
+    return at && GetTickCount() - at < 250;
+}
+bool GadgetPlayNow() {
+    const DWORD at = static_cast<DWORD>(InterlockedCompareExchange(&gadgetPlayAt, 0, 0));
+    return at && GetTickCount() - at < 250;
+}
+// The d-pad directions held for the gadgets now (any controller).
+WORD GadgetPad() {
+    const DWORD now = GetTickCount();
+    WORD b = 0;
+    for (const Slot& s : slots)
+        if (s.at && now - s.at < 300) b = static_cast<WORD>(b | s.gadgetDpad);
+    return b;
+}
+// The modifier held now on a controller (any), and whether its left stick is at rest (not running).
+bool GadgetModifier(bool& stickIdle) {
+    const DWORD now = GetTickCount();
+    bool down = false;
+    stickIdle = false;
+    for (const Slot& s : slots) {
+        if (!s.at || now - s.at >= 300 || !(s.raw & gadgetModifier)) continue;
+        down = true;
+        if (s.lx > -9000 && s.lx < 9000 && s.ly > -9000 && s.ly < 9000) stickIdle = true;
+    }
+    return down;
+}
+void Filter(DWORD user, void* state) {
+    if (user > 3 || !state) return;
+    char* st = static_cast<char*>(state);
+    WORD& b = *reinterpret_cast<WORD*>(st + 4);
+    Slot& s = slots[user];
+    const DWORD now = GetTickCount();
+    Keep(s, st, now);
+    const LONG wanted = InterlockedCompareExchange(&want, 0, 0);
+    for (int i = 0; i < 2; ++i) {
+        const WORD bit = kWatched[i];
+        const bool held = (b & bit) != 0;
+        if (held && !s.down[i]) { s.down[i] = true; s.downAt[i] = now; s.watched[i] = (wanted & bit) != 0; }
+        if (held && s.watched[i]) {
+            b = static_cast<WORD>(b & ~bit);
+        } else if (!held && s.down[i]) {
+            s.down[i] = false;
+            if (s.watched[i] && now - s.downAt[i] < holdMs) { s.tapUntil[i] = now + 120; InterlockedIncrement(&tapsGiven); }
+        }
+        if (s.tapUntil[i]) {
+            if (static_cast<LONG>(now - s.tapUntil[i]) < 0) b = static_cast<WORD>(b | bit);
+            else s.tapUntil[i] = 0;
+        }
+    }
+    {
+        const WORD dpad = static_cast<WORD>(b & (kUp | kDown | kLeft | kRight));
+        const bool mod = gadgetPad && (b & gadgetModifier) && GadgetPlayNow();
+        const WORD before = s.gadgetDpad;
+        s.gadgetDpad = static_cast<WORD>((s.gadgetDpad & dpad) | (mod ? dpad : 0));
+        if (s.gadgetDpad & ~before) InterlockedIncrement(&gadgetPresses);
+        b = static_cast<WORD>(b & ~s.gadgetDpad);
+    }
+    if (ZonePlayNow() && static_cast<BYTE>(st[6]) > 30) {   // while aiming (the left trigger)
+        const WORD lr = static_cast<WORD>(b & (kLeft | kRight));
+        const WORD fresh = static_cast<WORD>(lr & ~s.zoneHeld);
+        if (fresh & kLeft) InterlockedIncrement(&zoneLeftPresses);
+        if (fresh & kRight) InterlockedIncrement(&zoneRightPresses);
+        s.zoneHeld = lr;
+        b = static_cast<WORD>(b & ~lr);
+    } else {
+        s.zoneHeld = 0;
+    }
+    if (s.swallow) {
+        if (s.raw || static_cast<BYTE>(st[6]) > 30 || static_cast<BYTE>(st[7]) > 30) { std::memset(st + 4, 0, 12); InterlockedIncrement(&swallowedPolls); }
+        else s.swallow = false;
+    }
+}
+PadFn ownPad = nullptr;   // XInputGetState itself, when the game's slot was not taken
+// The controllers' buttons (the left stick as the d-pad): what the game read in the last 200 ms,
+// else read here (a missing pad asked again every 2 s: that call is slow).
+WORD Pad() {
+    const DWORD now = GetTickCount();
+    PadFn fn = realPad;
+    if (!fn) {
+        static bool looked = false;
+        if (!looked) {
+            looked = true;
+            HMODULE x = GetModuleHandleA("xinput1_3.dll");
+            if (!x) x = LoadLibraryA("xinput1_3.dll");
+            if (x) ownPad = reinterpret_cast<PadFn>(GetProcAddress(x, "XInputGetState"));
+        }
+        fn = ownPad;
+    }
+    WORD b = 0;
+    for (DWORD i = 0; i < 4; ++i) {
+        Slot& s = slots[i];
+        if (!s.at || now - s.at > 200) {
+            if (!fn || static_cast<LONG>(now - s.retryAt) < 0) continue;
+            unsigned char st[16]{};
+            if (fn(i, st) != ERROR_SUCCESS) { s.retryAt = now + 2000; s.at = 0; continue; }
+            InterlockedIncrement(&ownReads);
+            Keep(s, reinterpret_cast<const char*>(st), now);
+        }
+        b = static_cast<WORD>(b | s.raw);
+        if (SticksThrough()) continue;   // the sticks are the game's now
+        if (s.ly > 16000) b |= kUp;
+        if (s.ly < -16000) b |= kDown;
+        if (s.lx < -16000) b |= kLeft;
+        if (s.lx > 16000) b |= kRight;
+    }
+    return b;
+}
+// A panel's button held for the hold time while `allowed` (from its press on): true once per hold.
+struct Hold {
+    bool down = false, fired = false, okAtPress = false;
+    DWORD at = 0;
+    bool Fired(WORD bit, bool allowed) {
+        const DWORD now = GetTickCount();
+        if (!(Pad() & bit)) { down = false; return false; }
+        if (!down) { down = true; fired = false; at = now; okAtPress = allowed; }
+        if (fired || !okAtPress || !allowed || now - at < holdMs) return false;
+        fired = true;
+        InterlockedIncrement(&holdsFired);
+        return true;
+    }
+};
+
+// The game's Flash screens (the UI dispatcher, runtime_coop_buffs.inc OnUiCall): the one shown
+// last is the top. The settings screens ([Debug] PadBlockScreens) keep the panels shut.
+struct Screen { uint32_t id; uint32_t seq; };
+Screen open[16]{};
+uint32_t seq = 0;
+volatile LONG topId = 0;
+uint32_t blocked[32]{};
+int blockedCount = 0;
+uint32_t Id(const char* s4) { uint32_t v = 0; std::memcpy(&v, s4, 4); return v; }
+void NoteScreen(const char* name, const char* screen) {
+    if (!screen[0] || screen[0] == '_') return;
+    const uint32_t id = Id(screen);
+    const bool show = !std::strcmp(name, "OpenScreen") || !std::strcmp(name, "ShowMenu") || !std::strcmp(name, "ShowPressStartButton") ||
+                      !std::strcmp(name, "ShowInfo");
+    const bool hide = !std::strcmp(name, "CloseScreen") || !std::strcmp(name, "HideMenu") || !std::strcmp(name, "OnCloseScreen") ||
+                      !std::strcmp(name, "HidePressStartButton");
+    if (!show && !hide) return;
+    int at = -1, freeAt = -1, oldest = 0;
+    for (int i = 0; i < 16; ++i) {
+        if (open[i].id == id) at = i;
+        if (!open[i].id && freeAt < 0) freeAt = i;
+        if (open[i].seq < open[oldest].seq) oldest = i;
+    }
+    if (show) {
+        if (at < 0) at = freeAt >= 0 ? freeAt : oldest;
+        open[at] = Screen{id, ++seq};
+    } else if (at >= 0) {
+        open[at] = Screen{};
+    }
+    int top = -1;
+    for (int i = 0; i < 16; ++i) if (open[i].id && (top < 0 || open[i].seq > open[top].seq)) top = i;
+    InterlockedExchange(&topId, top < 0 ? 0 : static_cast<LONG>(open[top].id));
+}
+// The top screen as text ("" for none).
+void TopName(char out[5]) {
+    const uint32_t id = static_cast<uint32_t>(InterlockedCompareExchange(&topId, 0, 0));
+    std::memcpy(out, &id, 4);
+    out[4] = 0;
+}
+bool TopIs(const char* s4) { return static_cast<uint32_t>(InterlockedCompareExchange(&topId, 0, 0)) == Id(s4); }
+bool TopBlocked() {
+    const uint32_t id = static_cast<uint32_t>(InterlockedCompareExchange(&topId, 0, 0));
+    for (int i = 0; i < blockedCount; ++i) if (blocked[i] == id) return true;
+    return false;
+}
+// "PC05,PC06,SP01": the settings screens.
+void SetBlocked(const char* list) {
+    blockedCount = 0;
+    for (const char* p = list; *p && blockedCount < 32;) {
+        while (*p == ',' || *p == ' ') ++p;
+        char id[5]{};
+        int n = 0;
+        while (*p && *p != ',' && *p != ' ') { if (n < 4) id[n++] = *p; ++p; }
+        if (n == 4) blocked[blockedCount++] = Id(id);
+    }
+}
+}  // namespace padhold
 // Still connected, so the game keeps its pad; only the buttons and sticks go quiet.
 DWORD WINAPI GatePad(DWORD user, void* state) {
     const DWORD result = realPad(user, state);
-    if (result == ERROR_SUCCESS && state && (!GameSees() || camtools::PadTaken())) {
+    if (result == ERROR_SUCCESS && state) padhold::Filter(user, state);
+    if (result == ERROR_SUCCESS && state && !camtools::PadTaken() && SticksThrough()) {
+        std::memset(static_cast<char*>(state) + 4, 0, 4);   // the buttons and triggers only: the sticks go through
+        InterlockedIncrement(&padsMuted);
+    } else if (result == ERROR_SUCCESS && state && (!GameSees() || camtools::PadTaken())) {
         std::memset(static_cast<char*>(state) + 4, 0, 12);   // XINPUT_STATE.Gamepad
         InterlockedIncrement(&padsMuted);
+    } else if (result == ERROR_SUCCESS && state && buffs::AimBlocked() && survival_buffs::MuteAimPad(state)) {
+        InterlockedIncrement(&buffs::aimMuted);   // Berserk: the left trigger aims
     }
     return result;
 }
@@ -239,14 +492,21 @@ constexpr DiGuid kGuidSysKeyboard{0x6F1D2B61, 0xD5A0, 0x11CF, {0xBF, 0xC7, 0x44,
 constexpr DiGuid kGuidSysMouse{0x6F1D2B60, 0xD5A0, 0x11CF, {0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00}};
 safetyhook::InlineHook diStateHooks[2], diDataHooks[2];
 volatile LONG diStateCalls = 0, diStateMuted = 0, diDataCalls = 0, diDataMuted = 0;
+// The device that answers GetDeviceState with a mouse state (16 or 20 bytes): its buffered
+// events are the mouse's. Keyboard and mouse share these functions and the event size, and a
+// keyboard event at offset 13 is the '=' key, not the right button.
+void* volatile mouseDevice = nullptr;
 template <int N>
 HRESULT __stdcall OnDiState(void* self, DWORD size, void* data) {
     const HRESULT hr = diStateHooks[N].stdcall<HRESULT>(self, size, data);
     InterlockedIncrement(&diStateCalls);
+    if (hr >= 0 && (size == 16 || size == 20)) mouseDevice = self;
     // keyboard (256 bytes) and mouse (DIMOUSESTATE 16, DIMOUSESTATE2 20); a joystick's POV would read "up" at zero
     if (hr >= 0 && data && (size == 256 || size == 16 || size == 20) && !GameSees()) {
         std::memset(data, 0, size);
         InterlockedIncrement(&diStateMuted);
+    } else if (hr >= 0 && data && buffs::AimBlocked() && survival_buffs::MuteAimMouse(data, size)) {
+        InterlockedIncrement(&buffs::aimMuted);   // Berserk: the right button aims
     }
     return hr;
 }
@@ -257,6 +517,9 @@ HRESULT __stdcall OnDiData(void* self, DWORD objectSize, void* items, DWORD* cou
     if (hr >= 0 && items && count && *count && !GameSees()) {   // taken from the buffer and dropped
         *count = 0;
         InterlockedIncrement(&diDataMuted);
+    } else if (hr >= 0 && items && count && *count && self && self == mouseDevice && buffs::AimBlocked()) {
+        // Berserk: the mouse's right button events read "up"
+        if (survival_buffs::MuteAimEvents(items, objectSize, *count)) InterlockedIncrement(&buffs::aimMuted);
     }
     return hr;
 }
@@ -313,7 +576,8 @@ void InstallDirectInputGate(FILE* log) {
 void InstallInputGate(FILE* log, const std::string& ini, bool fullSpeed) {
     focusInputOnly = GetPrivateProfileIntA("Coop", "FocusInputOnly", fullSpeed ? 1 : 0, ini.c_str()) != 0;
     // The supply terminal and the debug menu take the input through the same slots.
-    const bool panels = GetPrivateProfileIntA("Shop", "Enabled", 0, ini.c_str()) != 0 || GetPrivateProfileIntA("Debug", "Enabled", 1, ini.c_str()) != 0;
+    const bool panels = GetPrivateProfileIntA("Shop", "Enabled", 0, ini.c_str()) != 0 || GetPrivateProfileIntA("Debug", "Enabled", 1, ini.c_str()) != 0 ||
+                        GetPrivateProfileIntA("Gadgets", "PadGadgets", 1, ini.c_str()) != 0;   // held A + d-pad: the gadgets (padhold::Filter)
     if (!focusInputOnly && !panels) {
         std::fprintf(log, "coop_focus input gate off (FocusInputOnly=0, no panel): the copy in the background reads input too\n");
         return;
@@ -413,6 +677,12 @@ void WriteDiagnostics(FILE* log) {
                  InterlockedCompareExchange(&padsMuted, 0, 0), InterlockedCompareExchange(&cursorMuted, 0, 0), InterlockedCompareExchange(&aimMuted, 0, 0),
                  InterlockedCompareExchange(&swallowedKeys, 0, 0), InterlockedCompareExchange(&diStateMuted, 0, 0), InterlockedCompareExchange(&diStateCalls, 0, 0),
                  InterlockedCompareExchange(&diDataMuted, 0, 0), InterlockedCompareExchange(&diDataCalls, 0, 0));
+    char top[5];
+    padhold::TopName(top);
+    std::fprintf(log, "coop_focus pad holds fired=%ld taps_given=%ld swallowed_polls=%ld own_reads=%ld top_screen=%s (hold %lu ms)\n",
+                 InterlockedCompareExchange(&padhold::holdsFired, 0, 0), InterlockedCompareExchange(&padhold::tapsGiven, 0, 0),
+                 InterlockedCompareExchange(&padhold::swallowedPolls, 0, 0), InterlockedCompareExchange(&padhold::ownReads, 0, 0), top[0] ? top : "none",
+                 static_cast<unsigned long>(padhold::holdMs));
     for (auto& b : buckets) b = Bucket{};
 }
 }  // namespace focusrate

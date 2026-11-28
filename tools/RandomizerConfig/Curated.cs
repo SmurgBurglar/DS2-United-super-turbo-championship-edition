@@ -14,6 +14,7 @@ namespace DS2CoopConfig
         public const string Coop = "Co-op";
         public const string Bots = "Bots";
         public const string Survival = "Survival";
+        public const string Curses = "Curses & Power-ups";
         public const string Multiplayer = "Multiplayer";
         public const string Extras = "Look & Extras";
 
@@ -387,8 +388,8 @@ namespace DS2CoopConfig
             add(B(Coop, "Marks", "Enabled", 1, "Waypoints on screen",
                 "The Hold the Zone zone and the Mercenaries time capsules as markers on the screen with their distance, at the edge with an arrow when out of view."));
             add(T(Coop, "Nameplate", "Name", "", "Your name",
-                "The name partners see over your head, printable ASCII, 20 characters at most. Empty: PLAYER 1, PLAYER 2 and so on by seat.",
-                v => Validators.PlainText(v, 20)));
+                "The name partners see over your head, printable ASCII, 8 characters at most (a longer one, a Steam name too, is cut off). Empty: your Steam profile name on the Steam game, else PLAYER 1, PLAYER 2 and so on by seat (EA App players: type your name here).",
+                v => Validators.PlainText(v, 8)));
             add(T(Extras, "Visuals", "RigColor", "stock", "RIG colour",
                 "The health bar on the back of your suit, any suit: stock, red, orange, yellow, lime, green, blue, purple, pink, white or gray. Only on your screen. Read at the start of the game.",
                 SuitColor)
@@ -403,6 +404,11 @@ namespace DS2CoopConfig
                 SuitColor));
             add(B(Extras, "Visuals", "KinesisThrowTrail", 0, "Kinesis colour on thrown objects",
                 "Also colours the trail of objects you throw. Enemy blades share that trail and take the colour too."));
+            add(B(Extras, "Visuals", "RigHealthDarken", 1, "RIG health: darker, not yellow/red",
+                "The RIG's health bar keeps its colour and grows darker as your health goes, instead of turning yellow and red."));
+            add(B(Extras, "Visuals", "RgbCycle", 0, "Rainbow holograms",
+                "The RIG menu, tutorial boxes, air timer, store message, ammo counter, laser and stasis cycle through the rainbow."));
+            add(C(Extras, "Visuals", "RgbCycleSeconds", 6, 1, 120, "Rainbow: seconds per cycle", "How long the colours take to go once round."));
             add(T(Extras, "Visuals", "LaserColor", "stock", "Aiming laser colour",
                 "The aiming laser of every gun. The red laser of an empty clip stays.",
                 SuitColor));
@@ -434,6 +440,12 @@ namespace DS2CoopConfig
                 .Under("Manual setup")
                 .Warn(WhenCoopHalfOff(null, "Nothing on this page works")));
 
+            add(B(Coop, "Chat", "Enabled", 1, "Text chat",
+                "The chat key opens a line at the lower left; typing goes to it, not to the game. Enter sends to everybody, Esc cancels.")
+                .Under("Chat"));
+            add(Key(Coop, "Chat", "Key", 89, "Chat key", "The key that opens the chat line (Y by default).", null));
+            add(C(Coop, "Chat", "ShowSeconds", 10, 2, 120, "Chat lines stay (s)", "How long a chat line stays on screen before it fades."));
+
             // ---- Look & Extras
             add(B(Extras, "Menu", "RedInGameMenus", 1, "Red in-game menus",
                 "The pause menu, settings, popups, RIG holograms and loading screens in red. Off: the game's own blue. Needs the red copies in the randomizer folder; a missing copy keeps its part blue.")
@@ -459,6 +471,8 @@ namespace DS2CoopConfig
                 "A field that heals you and the bots standing in it for a few seconds, then recharges."));
             add(Key(Extras, "Gadgets", "HealFieldKey", 104, "Heal field key",
                 "Puts the heal field down.", v => v < 0 || v > 255 ? 0 : v));
+            add(B(Extras, "Gadgets", "PadGadgets", 1, "Gadgets on the d-pad (hold A)",
+                "Controller: hold A and press the d-pad to place gadgets: up = turret, left = stasis mine, right = heal field. The d-pad does not change guns while A is held."));
             add(B(Extras, "Gadgets", "Story", 1, "Turret and gadgets in the story",
                 "Off: the turret, the stasis mine and the heal field only work in the game modes, and the campaign plays as shipped."));
             add(B(Extras, "Voices", "Enabled", 1, "Voice packs",
@@ -470,6 +484,27 @@ namespace DS2CoopConfig
                 "Each line also shows as text."));
             add(B(Extras, "Voices", "MuteIsaac", 1, "Mute Isaac's own voice",
                 "Isaac's pain and effort sounds are muted while a pack speaks for him. The breathing stays."));
+            add(C(Extras, "Regen", "Mode", 0, 0, 2, "Ubermorph: limb regrowth",
+                "0 = the game's rule, 1 = never (what you cut off stays off), 2 = at once (it regrows as soon as anything is cut off)."));
+            add(C(Extras, "Regen", "DelaySeconds", 0, 0, 600, "Ubermorph: regrowth delay (s)",
+                "No regrowth until this long after the last cut. 0 = none."));
+            add(C(Extras, "Coop", "FadeBlockingAlpha", 25, 0, 95, "Players in the camera's way: opacity (%)",
+                "A partner or bot between your camera and your Isaac fades to this opacity on your screen."));
+            add(B(Extras, "Voip", "Enabled", 1, "Proximity voice chat",
+                "Talk to your partners in co-op: you hear them from where their Isaac stands, quieter with distance and muffled behind walls. Use a headset.")
+                .Under("Voice chat"));
+            add(C(Extras, "Voip", "Mode", 1, 0, 2, "Voice chat: how you talk",
+                "0 = listen only (your microphone stays closed), 1 = voice activation, 2 = push to talk."));
+            add(C(Extras, "Voip", "TalkKey", 84, 1, 254, "Voice chat: push-to-talk key",
+                "The key's Windows virtual-key code: 84 = T, 86 = V, 20 = Caps Lock, 18 = Alt."));
+            add(C(Extras, "Voip", "Threshold", 700, 50, 10000, "Voice chat: activation level",
+                "How loud you must be to be sent. Raise it if room noise gets through, lower it if your first words are cut."));
+            add(C(Extras, "Voip", "MicGain", 100, 10, 800, "Voice chat: microphone level (%)",
+                "Makes your voice louder or quieter for your partners."));
+            add(C(Extras, "Voip", "Volume", 100, 0, 300, "Voice chat: partners' volume (%)",
+                "On top of the game's own voice slider."));
+            add(C(Extras, "Voip", "Range", 40, 0, 300, "Voice chat: range (m)",
+                "Partners further away than this are not heard. 0 = everyone everywhere."));
             add(B(Extras, "Dementia", "Enabled", 0, "Dementia",
                 "A sanity meter: fighting alone fills it, staying with a partner or bot drains it. Its stages bring hallucinations only you see and hear. Experimental.")
                 .Under("Dementia"));
@@ -477,6 +512,8 @@ namespace DS2CoopConfig
                 "survival = the game modes only, all = story co-op too.", DementiaModes));
             add(B(Extras, "Dementia", "Flashes", 1, "Blackouts and white flashes",
                 "Off is gentler on the eyes: no full blackouts and no white flashes."));
+            add(B(Extras, "Dementia", "MarkerText", 1, "Marker script",
+                "As your mind goes, the game's text starts flickering into the Markers' script: a few letters at first, half of them at the last stage."));
             add(C(Extras, "Dementia", "Pace", 100, 25, 400, "Hallucination pace (%)",
                 "How often hallucinations come. 200 = twice as often."));
             add(C(Extras, "Difficulty", "Pick", 1, 0, 2, "Ask for the difficulty",
@@ -491,6 +528,12 @@ namespace DS2CoopConfig
                 .Under("Debug menu"));
             add(Key(Extras, "Debug", "Key", 45, "Debug menu key",
                 "Opens and closes the debug menu. 45 = Insert.", v => v < 0 || v > 255 ? 0 : v));
+            add(B(Extras, "Debug", "PadHold", 1, "Hold Y opens the debug menu",
+                "On a controller, holding Y opens and closes the debug menu: on the title screen, in the menus, the pause menu and at loading screens, not in play or in the settings. B closes, LB/RB change the tab, the d-pad picks, A uses. A short press still reaches the game."));
+            add(C(Extras, "Debug", "PadHoldMs", 700, 200, 3000, "Controller hold time (ms)",
+                "How long Y (the debug menu) or X (the server browser) must be held."));
+            add(B(Extras, "Browser", "PadHold", 1, "Hold X opens the server browser",
+                "On a controller, holding X opens and closes the server browser: on the title screen, in the menus, the pause menu and at loading screens, not in play or in the settings. B closes, LB/RB change the tab, X refreshes. Passwords and names still need the keyboard."));
 
             // ---- Bots
             add(B(Bots, "Bot", "Enabled", 0, "Companion bots",
@@ -581,14 +624,22 @@ namespace DS2CoopConfig
                 "For one player; every further player adds more (Escalation, Expert page). Capped at 10 while the larger pathfinding memory is off.")
                 .Warn(m => m.Int("Survival.MaxAlive") > 10 && m.Int("DS2Randomizer.NavPowerPoolKiB") <= 576
                     ? "Capped at 10: Pathfinding memory (Loading page) is at the retail 576 KiB or less. Set it to 4608." : null));
-            add(C(Survival, "Survival", "PauseSeconds", 20, 0, 600, "Break between waves (s)",
+            add(C(Survival, "Survival", "PauseSeconds", 40, 0, 600, "Break between waves (s)",
                 "The pause between two waves."));
+            add(B(Survival, "Survival", "BreakEndsEarly", 1, "Break ends early while nobody shops", "From the notice time a message says the break will end; from the early time the next wave starts once no player had the store open (the RIG's store page or the store panel) for the idle time."));
+            add(C(Survival, "Survival", "BreakNoticeSeconds", 15, 0, 600, "Break: notice after (s)", "When the 'break ends early' message shows if nobody has the store open."));
+            add(C(Survival, "Survival", "BreakEarlySeconds", 20, 0, 600, "Break: may end after (s)", "The earliest the break ends while nobody shops."));
+            add(C(Survival, "Survival", "BreakIdleSeconds", 5, 1, 120, "Break: nobody shopping for (s)", "How long nobody must have had the store open."));
             add(B(Survival, "Survival", "VentSpawns", 1, "Enemies from vents",
                 "Enemies may also crawl out of the map's vents.")
                 .Warn(m => m.On("Survival.VentSpawns") && !m.On("DS2Randomizer.VentRebinding")
                     ? "Without Vent rebinding (Enemies & Families page) every survival enemy comes on foot. Turn it on." : null));
+            add(B(Survival, "Escalation", "Enabled", 0, "Escalation",
+                "On: from FromWave on every wave gets harder (speed, health, enhanced enemies, shorter breaks, prices). Off: every wave stays as hard as the first."));
             add(C(Survival, "Escalation", "FromWave", 11, 1, 1000, "Escalation from wave",
                 "From this wave on every wave gets harder: tougher, faster and more enhanced enemies, shorter breaks and smaller rewards. Wave 10 is the boss wave."));
+            add(B(Survival, "Escalation", "AllEnhanced", 0, "Only enhanced enemies",
+                "Every enemy that has an enhanced variant comes as one, from the first wave on, instead of the regular ones."));
             add(B(Survival, "Menu", "Enabled", 0, "Survival in the main menu",
                 "Multiplayer in the main menu becomes survival: it opens the map picker without the EA login, and host co-op and join co-op play it online.")
                 .Under("Main menu and modes")
@@ -667,7 +718,9 @@ namespace DS2CoopConfig
             add(C(Survival, "Cleanup", "MaxPickups", 40, 5, 400, "Items on the map",
                 "How many drops may lie around before the oldest fade away.")
                 .Adjust(v => v < 5 || v > 400 ? 40 : v));
-            add(B(Survival, "Hud", "Enabled", 1, "Status line",
+            add(B(Survival, "Hud", "BlockTutorials", 1, "Block the game's tutorials",
+                "On: the game's own tutorial messages (\"Hold [Run]\" and the like) never show. The mod's boxes for waves and power-ups still do."));
+            add(B(Survival, "Hud", "Enabled", 0, "Status line",
                 "Wave, enemies left and the break's countdown as one small line at the top of the screen, instead of RIG notices."));
             add(C(Survival, "Hud", "Scale", 75, 40, 200, "Status line size (%)",
                 "Text size of the status line."));
@@ -677,6 +730,114 @@ namespace DS2CoopConfig
             add(T(Survival, "Hud", "FlashColor", "", "Event line colour",
                 "The short event line under the status line, with the same choices. Empty: the status line's colour.",
                 v => HudColor(v, true)));
+
+            add(C(Survival, "Survival", "SupplyEveryWaves", 5, 1, 100, "Supplies every (waves)",
+                "Supplies (ammo, med packs, credits) drop after every this many survival waves: 5 = after waves 5, 10, 15. 1 = after every wave. Mercenaries, Objective and Hold the Zone keep their own."));
+            add(B(Survival, "Survival", "SupplyPattern", 1, "Supplies on 5s, supply drop and node on 0s", "Waves ending in 5: the supplies. Waves ending in 0: a supply drop (ammo per gun, medium med pack, stasis pack) with a power node and a large med pack. Other waves: the supply pack. Off: Supplies every (waves)."));
+            add(B(Survival, "Survival", "SupplyPack", 1, "Supply pack on the other waves", "Every survival wave without the full supplies drops a smaller supply pack at each player: ammo for every gun carried and two med packs."));
+            add(C(Survival, "Survival", "SupplyPackAmmoPerGun", 2, 0, 10, "Supply pack: ammo per gun", "Ammo pickups for every gun the player carries."));
+            add(C(Survival, "Survival", "SupplyPackMedMedium", 1, 0, 10, "Supply pack: medium med packs", "Medium med packs in the pack."));
+            add(C(Survival, "Survival", "SupplyPackMedSmall", 1, 0, 10, "Supply pack: small med packs", "Small med packs in the pack."));
+
+            // ---- Curses & Power-ups (DS2Survival.ini [Curses], [Buffs], [Poison])
+            add(B(Curses, "Curses", "Enabled", 1, "Cursed waves",
+                "Some survival waves bring a hardship for that wave only, named when the wave starts. The host's settings decide; partners should keep the same ones.")
+                .Under("Curses"));
+            add(C(Curses, "Curses", "FromWave", 5, 1, 1000, "First cursed wave", "The first wave that can be cursed."));
+            add(B(Curses, "Curses", "Schedule", 1, "Curses by the decade", "A wave has (wave / 10) curses, one more on waves ending in 3, 6 and 8: waves 3, 6, 8 one curse, from 10 one every wave, 13, 16, 18 two, from 20 two every wave, and so on. Off: one curse from 'First cursed wave', then every few waves."));
+            add(C(Curses, "Curses", "EveryWaves", 5, 1, 1000, "Then every (waves)", "5: waves 5, 10, 15 ... 1: every wave from the first cursed one."));
+            add(B(Curses, "Curses", "Levels", 1, "Curse levels", "A curse acts on a share of the enemies: 15% its first time, then 20, 25, 30%; from its 5th time it stays on in every wave at 5%, 5% more each time it comes again (50% at most). Hunted: one Ubermorph per level. Off: whole-wave curses."));
+            add(C(Curses, "Curses", "LevelBasePercent", 15, 1, 100, "Curse level 1 (% of enemies)", "The share of the wave's enemies a curse takes its first time."));
+            add(C(Curses, "Curses", "LevelStepPercent", 5, 0, 100, "Each further level (+%)", "How much more each later time."));
+            add(C(Curses, "Curses", "PermanentFromLevel", 5, 2, 100, "Permanent from level", "From this many times a curse stays on in every wave."));
+            add(C(Curses, "Curses", "PermanentStartPercent", 5, 1, 100, "Permanent: start (%)", "Its share when it becomes permanent."));
+            add(C(Curses, "Curses", "PermanentStepPercent", 5, 0, 100, "Permanent: each time again (+%)", "How much more each time it comes again."));
+            add(C(Curses, "Curses", "PermanentCapPercent", 50, 1, 100, "Permanent: at most (%)", "The highest share a permanent curse reaches."));
+            add(C(Curses, "Curses", "HuntersCap", 6, 1, 20, "Hunted: Ubermorphs at most", "Hunted brings one Ubermorph per level, at most this many."));
+            add(C(Curses, "Curses", "Frail", 1, 0, 100, "Frail (weight)", "How often this curse comes against the others. 0 = never. The players take more damage."));
+            add(C(Curses, "Curses", "ThickSkin", 1, 0, 100, "Thick Skin (weight)", "How often this curse comes against the others. 0 = never. The enemies take less damage."));
+            add(C(Curses, "Curses", "Drought", 1, 0, 100, "Drought (weight)", "How often this curse comes against the others. 0 = never. No power-ups drop."));
+            add(C(Curses, "Curses", "Poverty", 1, 0, 100, "Poverty (weight)", "How often this curse comes against the others. 0 = never. The store costs more."));
+            add(C(Curses, "Curses", "StasisJam", 1, 0, 100, "Stasis Jam (weight)", "How often this curse comes against the others. 0 = never. Stasis barely holds."));
+            add(C(Curses, "Curses", "Horde", 1, 0, 100, "Horde (weight)", "How often this curse comes against the others. 0 = never. More enemies come."));
+            add(C(Curses, "Curses", "Phantom", 1, 0, 100, "Phantom (weight)", "How often this curse comes against the others. 0 = never. The enemies flicker in and out of sight."));
+            add(C(Curses, "Curses", "Twitchy", 1, 0, 100, "Twitchy (weight)", "How often this curse comes against the others. 0 = never. Enemies burst into sudden speed."));
+            add(C(Curses, "Curses", "PlayTime", 1, 0, 100, "Play Time! (weight)", "How often this curse comes against the others. 0 = never. Only packs, and more of them."));
+            add(C(Curses, "Curses", "Pop", 1, 0, 100, "POP! (weight)", "How often this curse comes against the others. 0 = never. Only exploders and crawlers."));
+            add(C(Curses, "Curses", "Hunted", 1, 0, 100, "Hunted (weight)", "How often this curse comes against the others. 0 = never. The Ubermorph only comes in a Hunted wave."));
+            add(C(Curses, "Curses", "Miasma", 0, 0, 100, "Miasma (weight)", "How often this curse comes against the others. 0 = never. Some enemies carry a poison cloud that hurts you near them."));
+            add(C(Curses, "Curses", "MiasmaPercent", 10, 0, 100, "Miasma: poisonous enemies (%)", "How many of the wave's enemies carry the poison cloud."));
+            add(C(Curses, "Curses", "Regeneration", 1, 0, 100, "Regeneration (weight)", "How often this curse comes against the others. 0 = never. Some enemies will not stay down and regrow their limbs."));
+            add(C(Curses, "Curses", "RegenerationPercent", 10, 0, 100, "Regeneration: enemies that come back (%)", "How many of the wave's enemies regrow instead of dying."));
+            add(C(Curses, "Curses", "RegenerationLives", 2, 1, 10, "Regeneration: times they come back", "How many times such an enemy regrows before it dies for good."));
+            add(C(Curses, "Curses", "FrailDamage", 200, 100, 1000, "Frail: damage taken (%)", "200 = twice the damage."));
+            add(C(Curses, "Curses", "ThickSkinDamage", 50, 5, 100, "Thick Skin: damage dealt (%)", "50 = half the damage."));
+            add(C(Curses, "Curses", "PovertyPrices", 200, 100, 1000, "Poverty: prices (%)", "200 = twice the price."));
+            add(C(Curses, "Curses", "StasisJamPercent", 25, 0, 100, "Stasis Jam: stasis length (%)", "25 = a quarter as long."));
+            add(C(Curses, "Curses", "HordeExtra", 50, 0, 300, "Horde: extra enemies (%)", "50 = half as many again."));
+            add(C(Curses, "Curses", "PlayTimePercent", 200, 100, 500, "Play Time!: packs (%)", "Packs in percent of the wave's normal count. 200 = twice."));
+            add(C(Curses, "Curses", "PopSpeedPercent", 150, 50, 300, "POP!: enemy speed (%)", "How fast the exploders and crawlers of a POP! wave move, in percent of their own speed. 150 = half again as fast."));
+            add(C(Curses, "Curses", "PopCrawlerPercent", 300, 0, 1000, "POP!: crawlers (%)", "Crawlers in percent of the half of the wave they would be. 300 = three times as many."));
+            add(C(Curses, "Curses", "TwitchySpeed", 250, 110, 1000, "Twitchy: burst speed (%)", "An enemy's speed in a burst. 250 = two and a half times.").Under("Twitchy"));
+            add(C(Curses, "Curses", "TwitchySpeedSpread", 20, 0, 90, "Twitchy: speed spread (%)", "Each burst's speed varies this much either way. 0 = always the same."));
+            add(C(Curses, "Curses", "TwitchyBurstMinMs", 250, 50, 10000, "Twitchy: burst at least (ms)", "The shortest burst."));
+            add(C(Curses, "Curses", "TwitchyBurstMaxMs", 1100, 50, 10000, "Twitchy: burst at most (ms)", "The longest burst."));
+            add(C(Curses, "Curses", "TwitchyGapMinMs", 1800, 50, 60000, "Twitchy: pause at least (ms)", "The shortest pause before an enemy's next burst."));
+            add(C(Curses, "Curses", "TwitchyGapMaxMs", 6000, 50, 60000, "Twitchy: pause at most (ms)", "The longest pause before an enemy's next burst."));
+            add(C(Curses, "Curses", "TwitchyQuickChance", 25, 0, 100, "Twitchy: quick repeat (%)", "The chance that the next burst comes soon instead of after the pause."));
+            add(C(Curses, "Curses", "TwitchyQuickMinMs", 500, 50, 60000, "Twitchy: quick repeat at least (ms)", "How soon a quick repeat comes, at least."));
+            add(C(Curses, "Curses", "TwitchyQuickMaxMs", 1200, 50, 60000, "Twitchy: quick repeat at most (ms)", "How soon a quick repeat comes, at most."));
+            add(C(Curses, "Curses", "TwitchyFirstMinMs", 800, 50, 60000, "Twitchy: first burst at least (ms)", "A new enemy's first burst, at the earliest."));
+            add(C(Curses, "Curses", "TwitchyFirstMaxMs", 4500, 50, 60000, "Twitchy: first burst at most (ms)", "A new enemy's first burst, at the latest."));
+            add(C(Curses, "Curses", "TwitchyCalmMeters", 3, 0, 30, "Twitchy: weaker within (m)", "An enemy is weaker while a player is this close. 0 = never."));
+            add(C(Curses, "Curses", "TwitchyNearPercent", 40, 0, 100, "Twitchy: strength up close (%)", "Close to a player its bursts keep this share of their extra speed and come less often. 0 = normal up close, 100 = full."));
+            add(C(Curses, "Curses", "TwitchyCalmAfterHitMs", 2000, 0, 30000, "Twitchy: calm after a hit (ms)", "An enemy moves normally this long after it is hit. 0 = never."));
+            add(B(Curses, "Curses", "PhantomFade", 1, "Phantom: fade instead of blink", "The enemies fade in and out smoothly and stay hittable. Off: they blink out of sight."));
+            add(C(Curses, "Curses", "PhantomFadeLow", 6, 0, 90, "Phantom: faintest (%)", "How see-through the enemies get at their faintest."));
+            add(C(Curses, "Curses", "PhantomNearPercent", 40, 0, 100, "Phantom: strength up close (%)", "Within 3 m of you an enemy is gone for shorter and seen for longer. 0 = solid up close, 100 = full. Exploders and crawlers never phase; a hit makes an enemy solid for 2 s.").Under("Phantom"));
+            add(B(Curses, "Buffs", "Enabled", 1, "Power-ups",
+                "A player's kill may leave a power-up where the enemy fell; walk into its beacon to take it.")
+                .Under("Power-ups"));
+            add(C(Curses, "Buffs", "DropChance", 3, 0, 100, "Drop chance per kill (%)", "The chance that a kill leaves a power-up."));
+            add(C(Curses, "Buffs", "DurationSeconds", 30, 1, 600, "Power-up length (s)", "How long Double Points, Berserk and Super Kinesis last."));
+            add(C(Curses, "Buffs", "EndlessMag", 2, 0, 100, "Endless Mag (weight)", "How often this power-up drops against the others. 0 = never. Your mag does not go down while it runs; an empty one gets a shot."));
+            add(B(Curses, "Buffs", "BeaconMarker", 1, "Power-up beacon: the menu Marker", "Each power-up drop shows the main menu's Marker, see-through and glowing in the power-up's colour (needs randomizer\\ds2coop_marker.str). Off: the drawn beacons."));
+            add(C(Curses, "Buffs", "BeaconMarkerAlpha", 45, 5, 100, "Beacon Marker: opacity %", "How solid the Marker beacon is."));
+            add(C(Curses, "Buffs", "BeaconMarkerScale", 100, 10, 400, "Beacon Marker: size %", "Its size against the menu's Marker (visual only)."));
+            add(C(Curses, "Buffs", "BeaconMarkerLiftCm", 0, -300, 300, "Beacon Marker: lift (cm)", "Raised or lowered over the drop."));
+            add(B(Curses, "Buffs", "CurseIcons", 1, "Curse icons on the wave card", "A cursed wave's card shows its curses' icons under it (needs randomizer\\ds2coop_curse_icons.str)."));
+            add(C(Curses, "Buffs", "SuperStasis", 2, 0, 100, "Super Stasis (weight)", "How often this power-up drops against the others. 0 = never. Every enemy is frozen in stasis, nothing spawns and the store opens."));
+            add(C(Curses, "Buffs", "SuperStasisSeconds", 20, 3, 120, "Super Stasis: seconds", "How long the enemies stay frozen (and the store stays open)."));
+            add(C(Curses, "Buffs", "DoublePoints", 3, 0, 100, "Double Points (weight)", "How often this power-up drops against the others. 0 = never. Kills pay twice."));
+            add(C(Curses, "Buffs", "Invulnerable", 0, 0, 100, "Invulnerable (weight)", "How often this power-up drops against the others. 0 = never. Nothing can hurt the players."));
+            add(C(Curses, "Buffs", "Berserk", 2, 0, 100, "Berserk (weight)", "How often this power-up drops against the others. 0 = never. Melee hits much harder."));
+            add(C(Curses, "Buffs", "HandCannon", 2, 0, 100, "Hand Cannon (weight)", "How often this power-up drops against the others. 0 = never. One shot, one kill."));
+            add(C(Curses, "Buffs", "SuperKinesis", 2, 0, 100, "Super Kinesis (weight)", "How often this power-up drops against the others. 0 = never. Kinesis throws hit much harder."));
+            add(C(Curses, "Buffs", "Chaos", 2, 0, 100, "Chaos (weight)", "How often this power-up drops against the others. 0 = never. The enemies hunt each other instead of the players."));
+            add(C(Curses, "Buffs", "SeeNoEvil", 2, 0, 100, "See No Evil (weight)", "How often this power-up drops against the others. 0 = never. The enemies cannot see the players while it runs."));
+            add(C(Curses, "Buffs", "MarkerSkin", 1, 0, 2, "Marker script on Isaac", "While a power-up runs, Marker glyphs crawl over Isaac in its colour. 0 = off, 2 = always."));
+            add(B(Curses, "Buffs", "ChaosBrawl", 1, "Chaos: enemies land their blows", "Under Chaos an enemy next to the enemy it targets hurts it about once a second (without this they only posture)."));
+            add(C(Curses, "Buffs", "SuperKinesisTearPercent", 100, 0, 1000, "Super Kinesis: tear damage (% of limb health)", "A limb torn off by Super Kinesis hurts the enemy by this share of that limb's own health, so tougher limbs hurt more. Never the last point of health."));
+            add(C(Curses, "Buffs", "BerserkMeleeSpeedPercent", 300, 50, 600, "Berserk: melee speed (%)", "Isaac's swings and stomps play this fast while Berserk runs. 100 = normal."));
+            add(C(Curses, "Buffs", "BerserkKillHealPercent", 25, 0, 100, "Berserk: heal per melee kill (%)", "Each melee kill under Berserk gives back this much health. 25 = a small med pack, 0 = none."));
+            add(C(Curses, "Buffs", "BerserkMeleeDamage", 8, 1, 20, "Berserk: melee damage (x)", "How many times the melee damage under Berserk."));
+            add(C(Curses, "Buffs", "BerserkKillSeconds", 2, 0, 30, "Berserk: seconds per melee kill", "Each melee kill under Berserk adds this many seconds. 0 = none."));
+            add(C(Curses, "Buffs", "SuperKinesisDamage", 8, 1, 20, "Super Kinesis: damage (x)", "How many times the damage of a kinesis throw under Super Kinesis."));
+            add(C(Curses, "Buffs", "PreferBlades", 1, 0, 1, "Kinesis: blades first", "1 = kinesis grabs blades and spikes before boxes and canisters in the same aim. 0 = the game's own choice."));
+            add(C(Curses, "Buffs", "PreferBladeDamage", 40, 1, 500, "Kinesis: blade threshold", "An object counts as a blade when its kinesis launch damage is at least this much."));
+            add(B(Curses, "Buffs", "SuperKinesisGrabLiving", 1, "Super Kinesis: grab crawlers, packs and exploders", "Under Super Kinesis, kinesis kills crawlers, pack members and exploders and pulls the body in: a crawler or exploder is a bomb to throw."));
+            add(C(Curses, "Buffs", "MeleeDropBoost", 3, 1, 20, "Melee kill drop boost (x)", "A melee kill drops a power-up this many times as often (not a berserker's)."));
+            add(B(Curses, "Buffs", "NameCard", 1, "Power-up name card", "A power-up taken shows its name and what it does on a tutorial card."));
+            add(C(Curses, "Buffs", "AirTimerFlashSeconds", 5, 0, 60, "Timer box: flash for the last (s)", "The power-up and break timer box flashes its last seconds, faster toward zero. 0 = no flash."));
+            add(T(Curses, "Buffs", "AirTimerFlashColours", "FFFFFF", "Timer box: flash colours",
+                "The colours it flashes through besides its own, as hex RGB, comma separated: FFFFFF white, FF3030 red, 30FF60 green, 3080FF blue, FFD23A yellow, A06CFF purple.",
+                v => System.Text.RegularExpressions.Regex.IsMatch(v.Trim(), @"^([0-9A-Fa-f]{6})(\s*,\s*[0-9A-Fa-f]{6}){0,7}$") ? null : "Up to 8 colours as six hex digits each, comma separated (FFFFFF,FF3030)."));
+            add(B(Curses, "Poison", "Enabled", 0, "Poison enemies",
+                "Some enemies of a survival wave carry a poison cloud: standing close to a living one costs health (never below 1).")
+                .Under("Poison enemies"));
+            add(C(Curses, "Poison", "Percent", 10, 0, 100, "Poison enemies (%)", "How many of the enemies are poisonous."));
+            add(C(Curses, "Poison", "Meters", 3, 1, 20, "Poison reach (m)", "How close to a poisonous enemy hurts."));
+            add(C(Curses, "Poison", "DamagePerSecond", 5, 0, 100, "Poison damage per second", "Health lost each second inside the cloud."));
 
             // ---- Multiplayer
             add(B(Multiplayer, "Necro", "Enabled", 0, "Necromorph players",

@@ -102,6 +102,51 @@ std::vector<uint16_t> BuildLut(const Choice& c) {
     }
     return lut;
 }
+// [Visuals] RigHealthDarken (26.11.): the RIG's health bar keeps one colour (RigColor, or the stock
+// teal) and grows darker as the health goes, instead of the game's teal, yellow below 50 % and red
+// below 25 %. The bar is drawn from healthbargradient_c, which the game reads by the health: each
+// of its colours says where on the gradient it sits (teal full, yellow half, red low), so its hue
+// gives the brightness: 100 % at teal, about 55 % at yellow, 20 % at red, smoothly between.
+bool healthDarken = false;
+const Choice kStockTeal = {"teal", 185.0f, 1.0f, 1.0f};
+float HealthLevelOfHue(float h) {   // 0..360 -> how much health that colour stands for
+    if (h >= 300.0f) h -= 360.0f;   // magenta-red counts as red
+    if (h <= 0.0f) return 0.2f;
+    if (h <= 60.0f) return 0.2f + h / 60.0f * 0.35f;
+    if (h <= 180.0f) return 0.55f + (h - 60.0f) / 120.0f * 0.45f;
+    return 1.0f;
+}
+std::vector<uint16_t> BuildHealthLut(const Choice& c) {
+    std::vector<uint16_t> lut(65536);
+    for (uint32_t v = 0; v < 65536; ++v) {
+        float r, g, b;
+        Rgb565(static_cast<uint16_t>(v), r, g, b);
+        const float mx = std::max(r, std::max(g, b)), mn = std::min(r, std::min(g, b)), d = mx - mn;
+        const float s = mx > 0.0f ? d / mx : 0.0f;
+        if (s < 0.05f || mx <= 0.0f) { lut[v] = static_cast<uint16_t>(v); continue; }   // greys stay
+        float h = 0.0f;
+        if (mx == r) h = 60.0f * std::fmod((g - b) / d, 6.0f);
+        else if (mx == g) h = 60.0f * ((b - r) / d + 2.0f);
+        else h = 60.0f * ((r - g) / d + 4.0f);
+        if (h < 0.0f) h += 360.0f;
+        const float level = HealthLevelOfHue(h);
+        float nh = c.hue, ns = std::min(1.0f, s * c.saturation), nv = std::min(1.0f, mx * c.value * level);
+        if (c.hue < 0.0f) { nh = 0.0f; ns = 0.0f; }
+        const float hh = nh / 60.0f, f = hh - std::floor(hh);
+        const float p = nv * (1 - ns), qv = nv * (1 - ns * f), t = nv * (1 - ns * (1 - f));
+        float nr, ng, nb;
+        switch (static_cast<int>(std::floor(hh)) % 6) {
+            case 0: nr = nv; ng = t; nb = p; break;
+            case 1: nr = qv; ng = nv; nb = p; break;
+            case 2: nr = p; ng = nv; nb = t; break;
+            case 3: nr = p; ng = qv; nb = nv; break;
+            case 4: nr = t; ng = p; nb = nv; break;
+            default: nr = nv; ng = p; nb = qv; break;
+        }
+        lut[v] = To565(nr, ng, nb);
+    }
+    return lut;
+}
 // DXT1 blocks through the endpoint table; the block keeps its mode (tools/recolor_frontend_scene.py shift_blocks)
 void ShiftBlocks(uint8_t* data, uint32_t size, const std::vector<uint16_t>& lut) {
     for (uint32_t o = 0; o + 8 <= size; o += 8) {
@@ -138,8 +183,74 @@ void ShiftBlocks5(uint8_t* data, uint32_t size, const std::vector<uint16_t>& lut
     }
 }
 
+// The texture probe ([Visuals] TextureProbe, 27.11.: the start of an animated texture on Isaac):
+// every upload of 128 KB or more goes to plugins\DS2TextureProbe.log with the time, the texture
+// object, its size (with what that size fits: DXT1/DXT5, square, with mips) and the CRC of its first
+// 4 KB, so Isaac's suit textures can be told apart (they arrive together when his suit's stream
+// loads: change suits once in a run). 3000 lines at most.
+bool textureProbe = false;
+std::string probePath;
+volatile LONG probeLines = 0;
+const char* SizeGuess(int size) {
+    struct Fit { int bytes; const char* what; };
+    static const Fit kFits[] = {{174776, "256 DXT5 or 512 DXT1 (mips)"}, {699064, "1024 DXT1 / 512 DXT5 (mips)"}, {1398128, "1024 DXT5 (mips)"},
+                                {2796200, "2048 DXT1 (mips)"}, {5592400, "2048 DXT5 (mips)"}, {524288, "1024 DXT1 or 512 DXT5, no mips"},
+                                {1048576, "1024 DXT5 / 2048x1024 DXT1, no mips"}, {349528, "512 DXT5 / 1024x512 DXT1 (mips)"}};
+    for (const Fit& f : kFits) if (f.bytes == size) return f.what;
+    return "";
+}
+void ProbeUpload(int texture, int size, const uint8_t* data) {
+    if (!textureProbe || size < 131072 || probePath.empty() || InterlockedIncrement(&probeLines) > 3000) return;
+    uint32_t crc = 0;
+    if (!TexModHash(data, 4096, crc)) return;
+    if (FILE* f = std::fopen(probePath.c_str(), "a")) {
+        std::fprintf(f, "%10lu texture %08X size %d crc4k %08X %s\n", static_cast<unsigned long>(GetTickCount()), static_cast<unsigned>(texture), size, crc, SizeGuess(size));
+        std::fclose(f);
+    }
+}
+// 0.204: the texture dump (the debug menu's TEST tab): while on, every small texture the game uploads
+// (64 bytes to 350 KB: icons, up to 256x256 with mips) is saved once to plugins\texdump\ as
+// <TexMod hash of the whole upload>_<size>.bin, the bytes as uploaded (every mip level), so the
+// icons the game draws (the RIG store's, opened while it is on) can be found and repainted.
+volatile bool dumpOn = false;
+std::string dumpDir;
+uint32_t dumped[4096]{};
+volatile LONG dumpCount = 0;
+void DumpUpload(int size, const uint8_t* data) {
+    if (!dumpOn || size < 64 || size > 360000 || dumpDir.empty() || InterlockedCompareExchange(&dumpCount, 0, 0) >= 4000) return;
+    uint32_t crc = 0;
+    if (!TexModHash(data, static_cast<uint32_t>(size), crc)) return;
+    const unsigned n = static_cast<unsigned>(InterlockedCompareExchange(&dumpCount, 0, 0));
+    for (unsigned i = 0; i < n && i < 4096; ++i) if (dumped[i] == crc) return;
+    const LONG at = InterlockedIncrement(&dumpCount) - 1;
+    if (at < 4096) dumped[at] = crc;
+    char path[600];
+    std::snprintf(path, sizeof(path), "%s\\%08X_%d.bin", dumpDir.c_str(), crc, size);
+    if (FILE* f = std::fopen(path, "wb")) {
+        std::vector<uint8_t> copy(static_cast<size_t>(size));
+        if (CopyIn(copy.data(), data, static_cast<uint32_t>(size))) std::fwrite(copy.data(), 1, copy.size(), f);
+        std::fclose(f);
+    }
+}
+const char* DumpToggle(char* out, size_t size) {
+    dumpOn = !dumpOn;
+    if (dumpOn) CreateDirectoryA(dumpDir.c_str(), nullptr);
+    std::snprintf(out, size, dumpOn ? "Texture dump ON: plugins\\texdump (open the RIG store now)" : "Texture dump OFF: %ld textures saved", InterlockedCompareExchange(&dumpCount, 0, 0));
+    gate::Event("texture dump: %s (%ld saved)", dumpOn ? "on" : "off", InterlockedCompareExchange(&dumpCount, 0, 0));
+    return out;
+}
+// A line of its own in the probe file (a suit change from runtime_coop_uniform.inc).
+void ProbeNote(const char* text, uint32_t player) {
+    if (!textureProbe || probePath.empty()) return;
+    if (FILE* f = std::fopen(probePath.c_str(), "a")) {
+        std::fprintf(f, "%10lu ---- %s (player %08X) ----\n", static_cast<unsigned long>(GetTickCount()), text, player);
+        std::fclose(f);
+    }
+}
 int __cdecl OnUpload(int texture, int size, const uint8_t* data, int flag) {
     InterlockedIncrement(&uploads);
+    if (data && size > 0) ProbeUpload(texture, size, data);
+    if (data && size > 0 && dumpOn) DumpUpload(size, data);
     if (data && size > 0) {
         uint32_t hashed[2] = {0, 0}, hashes[2] = {0, 0};
         for (size_t i = 0; i < kTargetCount; ++i) {
@@ -203,18 +314,34 @@ void EarlyInstall(FILE* log, const std::string& ini) {
     rigChoice = Pick(rig);
     visorChoice = Pick(visor);
     bloodChoice = Pick(blood);
-    if (!rigChoice && !visorChoice && !bloodChoice) {
+    healthDarken = GetPrivateProfileIntA("Visuals", "RigHealthDarken", 1, ini.c_str()) != 0;
+    textureProbe = GetPrivateProfileIntA("Visuals", "TextureProbe", 1, ini.c_str()) != 0;
+    {
+        const size_t slash = ini.find_last_of("\\/");
+        dumpDir = (slash == std::string::npos ? std::string() : ini.substr(0, slash + 1)) + "texdump";   // 0.204: the texture dump
+    }
+    if (textureProbe) {
+        const size_t slash = ini.find_last_of("\\/");
+        probePath = (slash == std::string::npos ? std::string() : ini.substr(0, slash + 1)) + "DS2TextureProbe.log";
+        if (FILE* f = std::fopen(probePath.c_str(), "w")) {
+            std::fprintf(f, "DS2 United texture probe: every texture upload of 128 KB or more (tick, texture object, bytes, CRC of the first 4 KB).\n"
+                            "To find Isaac's suit: change suits once in a run (the store or a bench) and note roughly when.\n\n");
+            std::fclose(f);
+        }
+    }
+    if (!rigChoice && !visorChoice && !bloodChoice && !healthDarken && !textureProbe) {
         std::fprintf(log, "rig/visor colours: stock (RigColor=%s VisorColor=%s BloodColor=%s)\n", rig, visor, blood);
         return;
     }
     BuildCrc();
-    if (rigChoice) rigLut = BuildLut(*rigChoice);
+    if (healthDarken) rigLut = BuildHealthLut(rigChoice ? *rigChoice : kStockTeal);
+    else if (rigChoice) rigLut = BuildLut(*rigChoice);
     if (visorChoice) visorLut = BuildLut(*visorChoice);
     if (bloodChoice) bloodLut = BuildLut(*bloodChoice);
     installed = hook_site::Install(log, "rig/visor colours TX_ReplaceTextureContents", base + kUploadRva, kUploadBytes, sizeof(kUploadBytes),
                                    reinterpret_cast<void*>(OnUpload), uploadHook);
-    std::fprintf(log, "rig/visor colours %s: RIG %s, visor %s, blood textures %s (%u listed)\n", installed ? "on" : "NOT installed",
-                 rigChoice ? rigChoice->name : "stock", visorChoice ? visorChoice->name : "stock", bloodChoice ? bloodChoice->name : "stock",
+    std::fprintf(log, "rig/visor colours %s: RIG %s%s, visor %s, blood textures %s (%u listed)\n", installed ? "on" : "NOT installed",
+                 rigChoice ? rigChoice->name : "stock", healthDarken ? " (darker with less health, no yellow or red)" : "", visorChoice ? visorChoice->name : "stock", bloodChoice ? bloodChoice->name : "stock",
                  ds2fx::kBloodTextureCount);
 }
 void WriteDiagnostics(FILE* log) {

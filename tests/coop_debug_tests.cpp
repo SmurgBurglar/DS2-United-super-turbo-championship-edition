@@ -62,7 +62,7 @@ void Jumps() {
 void Cursoring() {
     Cursor c;
     StepTab(c, -1);
-    assert(c.tab == kHost);
+    assert(c.tab == kTest);
     StepTab(c, 1);
     assert(c.tab == kLevels);
     StepRow(c, -1, 5);
@@ -79,10 +79,19 @@ void Cursoring() {
     Fit(c, 4, 10);
     assert(c.row[kLevels] == 3 && c.top[kLevels] == 0);
     assert(CheatIsToggle(kGodMode) && !CheatIsToggle(kFullHealth) && std::strcmp(TabName(kSuits), "SUITS") == 0);
+    // the power-up rows: each names its buff (survival_buffs.h numbers), the others none
+    assert(CheatBuff(kPowerMaxAmmo) == 1 && CheatBuff(kPowerNuke) == 2 && CheatBuff(kPowerDoublePoints) == 3 && CheatBuff(kPowerInvulnerable) == 4 &&
+           CheatBuff(kPowerHandCannon) == 6 && CheatBuff(kPowerBerserk) == 5 && CheatBuff(kPowerSuperKinesis) == 7);
+    for (int c = 0; c < kCheatCount; ++c) {
+        assert(std::strcmp(CheatName(c), "?") != 0);
+        assert((CheatBuff(c) != 0) == (std::strncmp(CheatName(c), "Power-up: ", 10) == 0));
+        assert(!CheatBuff(c) || !CheatIsToggle(c));
+    }
 }
 
 void HostTab() {
     assert(std::strcmp(TabName(kHost), "HOST") == 0);
+    assert(std::strcmp(TabName(kTest), "TEST") == 0);
     for (int r = 0; r < kHostRowCount; ++r) assert(std::strcmp(HostRowName(r), "?") != 0);
     assert(HostRowIsDirector(kStartRun) && HostRowIsDirector(kRestartRun) && !HostRowIsDirector(kKillAll));
     assert(HostRowIsEveryone(kHealAll) && HostRowIsEveryone(kGodAll) && !HostRowIsEveryone(kRestartCheckpoint));
@@ -99,6 +108,11 @@ void HostTab() {
     assert(v.family == 0);
     StepHostValue(v, kSpawnEnemy, 1, 0);         // no kinds known yet: unchanged
     assert(v.family == 0);
+    StepHostValue(v, kSpawnCount, -5, 14);
+    assert(v.count == 1);
+    StepHostValue(v, kSpawnCount, 20, 14);
+    assert(v.count == 10);
+    assert(SpawnFamily(SpawnValue(13, 4)) == 13 && SpawnCount(SpawnValue(13, 4)) == 4 && SpawnCount(SpawnValue(2, 99)) == 10 && SpawnCount(5) == 1);
     StepHostValue(v, kMaxAlive, -1, 14);
     assert(v.maxAlive == 0);
     StepHostValue(v, kMaxAlive, 50, 14);

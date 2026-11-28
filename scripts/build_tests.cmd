@@ -68,6 +68,10 @@ cl /nologo /W4 /WX /EHsc /std:c++17 /MT tests\more_enemies_tests.cpp /Fobuild\mo
 if %errorlevel% neq 0 exit /b 1
 build\more_enemies_tests.exe
 if %errorlevel% neq 0 exit /b 1
+cl /nologo /W4 /WX /EHsc /std:c++17 /MT tests\stats_tests.cpp /Fobuild\stats_tests.obj /Febuild\stats_tests.exe
+if %errorlevel% neq 0 exit /b 1
+build\stats_tests.exe
+if %errorlevel% neq 0 exit /b 1
 cl /nologo /W4 /WX /EHsc /std:c++17 /MT tests\coop_dementia_tests.cpp /Fobuild\coop_dementia_tests.obj /Febuild\coop_dementia_tests.exe
 if %errorlevel% neq 0 exit /b 1
 build\coop_dementia_tests.exe

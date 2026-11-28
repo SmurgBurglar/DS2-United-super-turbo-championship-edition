@@ -919,6 +919,9 @@ char startWhy[96] = "";
 constexpr DWORD kStartLoadMs = 6000;
 bool startWaitLogged = false;
 float startSpot[3]{};
+extern int fallMoves;   // below: the fall guard
+extern bool steady;
+extern DWORD steadySince;
 // Where a player may not stand (user, 16.10.: the crypt's lift has no navigation, so an Isaac
 // on it was out of every enemy's reach): pushed back to where he last stood outside, like an
 // invisible wall; the director's points there do not count as inside either.
@@ -1051,21 +1054,58 @@ void PlaceAtStart(const Arena& a, uint32_t local, DWORD now) {
     std::memcpy(startSpot, spot, sizeof(startSpot));
     startPlacedAt = now;
     startChecked = placed > 0 ? local : 0;
+    fallMoves = 0; steady = false; steadySince = 0;
     if (curtainUp) curtainLiftAt = now + 1500;   // the kit's suit streams in meanwhile
     mpmap::Event("arena %s start: Isaac %08X (machine %u) from (%.2f %.2f %.2f) onto spot %d of %u (%.2f %.2f %.2f), %s, rooms loaded after %lu ms, %lu ms after he "
                  "appeared, facing (%.2f %.2f): %s", a.name, local, machineIndex, was[0], was[1], was[2], pick + 1, a.spotCount, spot[0], spot[1], spot[2], startWhy,
                  static_cast<unsigned long>(now - startPickedAt), static_cast<unsigned long>(now - startWantedAt), matrix[8], matrix[10],
                  placed == 2 ? "entity+cmc" : placed == 1 ? "entity only (no cmc found)" : "FAULT");
 }
+// 28.11.: the fall guard (the user, arena_ch08: placed on spot 1 at -22.0, 1 s later at -26.9 and 3 s
+// later 43.7 m under it: the floor's collision was not in yet). For 15 s after the start, a drop of
+// more than 1.5 m under the spot puts him back on it (every 0.3 s while the floor is missing, 40 times
+// at most); the curtain stays down meanwhile.
+// 0.163's guard (28.11.: arena_ch08 placed him on spot 1 before its floor was in): for 15 s after the
+// start, a drop of more than 1.5 m under the spot puts him back on it (every 0.3 s, 40 times at most).
+// 0.170's every-tick hold was taken back with the other loading changes (28.11. (2)).
+volatile LONG fallBacks = 0;
+int fallMoves = 0;
+DWORD fallAt = 0, steadySince = 0;
+bool steady = false;   // unused since 0.171 (kept for the resets)
+bool fallGuardOn = true;   // [Arena] StartFallGuard
+void FallGuard(uint32_t local, DWORD now) {
+    if (!fallGuardOn || !startChecked || startChecked != local || now - startPlacedAt > 15000 || now - fallAt < 300) return;
+    float at[3]{};
+    if (!Read(local + mpmap::kPlayerPos, at, sizeof(at)) || !(at[1] < startSpot[1] - 1.5f) || fallMoves >= 40) return;
+    alignas(16) float matrix[16]{};
+    if (!Read(local + 0xD0, matrix, sizeof(matrix))) return;
+    matrix[12] = startSpot[0];
+    matrix[13] = startSpot[1] + 0.2f;
+    matrix[14] = startSpot[2];
+    matrix[15] = 1.0f;
+    const int placed = mpmap::PlaceRaw(local, matrix);
+    fallAt = now;
+    ++fallMoves;
+    InterlockedIncrement(&fallBacks);
+    if (curtainUp) curtainLiftAt = now + 1500;
+    if (fallMoves <= 10 || fallMoves == 40)
+        mpmap::Event("arena fall guard: Isaac %08X fell to %.2f (spot %.2f) %lu ms after the start: back on the spot (%d): %s", local, at[1], startSpot[1],
+                     static_cast<unsigned long>(now - startPlacedAt), fallMoves, placed == 2 ? "entity+cmc" : placed == 1 ? "entity only" : "FAULT");
+}
 void CheckStart(uint32_t local, DWORD now) {
-    if (!startChecked || now - startPlacedAt < 3000) return;
+    FallGuard(local, now);
+    if (!startChecked || now - startPlacedAt < 15000) return;
     float at[3]{};
     const bool read = startChecked == local && Read(local + mpmap::kPlayerPos, at, sizeof(at));
     const float dx = at[0] - startSpot[0], dy = at[1] - startSpot[1], dz = at[2] - startSpot[2];
     if (!read) mpmap::Event("arena start check: Isaac %08X is gone or no longer the local Isaac", startChecked);
     else mpmap::Event("arena start check: Isaac %08X now at (%.2f %.2f %.2f), %.1f m from his start spot 3 s after the placement", local, at[0], at[1], at[2],
                       std::sqrt(dx * dx + dy * dy + dz * dz));
+    if (fallMoves) mpmap::Event("arena fall guard: %d move(s) back onto the start spot", fallMoves);
     startChecked = 0;
+    fallMoves = 0;
+    steady = false;
+    steadySince = 0;
 }
 
 // --- the player's kit ---
@@ -1309,6 +1349,7 @@ NativeResult NativeArrival(const Arena& a, uint32_t local, DWORD now) {
     std::memcpy(startSpot, nativeSpotPos, sizeof(startSpot));
     startPlacedAt = now;
     startChecked = local;
+    fallMoves = 0; steady = false; steadySince = 0;
     startWanted = 0;
     startTarget = -1;
     const int set = coop_arena::SetForPoint(a, nativeSpotPos);
@@ -1563,6 +1604,7 @@ int Spots(float* out, int max) {
 
 void Install(FILE* log, const std::string& ini) {
     enabled = GetPrivateProfileIntA("Arena", "Arenas", 1, ini.c_str()) != 0;
+    fallGuardOn = GetPrivateProfileIntA("Arena", "StartFallGuard", 1, ini.c_str()) != 0;
     modesOn = GetPrivateProfileIntA("Arena", "Modes", 1, ini.c_str()) != 0;
     outfit = GetPrivateProfileIntA("Arena", "Kit", 1, ini.c_str()) != 0;
     startCurtain = GetPrivateProfileIntA("Arena", "StartCurtain", 1, ini.c_str()) != 0;

@@ -10,6 +10,7 @@
 // Each chromatic colour of a listed effect is turned about the grey axis onto the chosen hue,
 // so a particle's start, minimum, maximum and delta stay consistent. Blood records (red band)
 // take BloodColor, the blood textures go through rigcolor's texture hook.
+namespace overlay { void ShowNote(const char* text, DWORD ms); }   // runtime_coop_overlay.inc: the step's colour name
 namespace fxcolor {
 constexpr uint32_t kPatchInitRva = 0x2DA2C0;
 // sub esp,0x10 / push ebx / push ebp / xor ebx,ebx / push esi / push edi / mov edi,[esp+0x24] / and [edi+0x38],...
@@ -153,9 +154,186 @@ void Other(const ds2fx::Effect& e, uint8_t* rec, const Kind& kind, uint32_t leng
     Count(x, e, static_cast<LONG>(kind.count));
 }
 
+// --- the RGB cycle ([Visuals] RgbCycle, 26.11.) ---
+// Every colour of an effect in the holograms' blue band (hue 160..235: the RIG menu, the tutorial
+// boxes, the store message, the ammo counter, the air meter's box, the laser, stasis) and every
+// colour of the listed stasis and laser effects is remembered as it loads (its address in the
+// buffer the engine keeps using, its original); a tick turns them all around the grey axis by a
+// hue that goes once round every RgbCycleSeconds. A colour is only written again where memory
+// still holds what was written last (a buffer freed with its stream is never touched again).
+struct CycleSlot { float* at; float original[3]; float last[3]; float lo, hi; int effect; float baseHue; };
+std::vector<CycleSlot> cycle;
+SRWLOCK cycleLock = SRWLOCK_INIT;
+bool cycleOn = false, cycleSteps = true;
+// RgbCycleMode 2 (identify, 27.11. (5)): every effect not yet written down alternates between a pair of
+// named colours of its own (12 hues, 132 pairs, given out in load order), once a second; the pairs
+// go to plugins\DS2HologramColours.txt ("name: RED / CYAN"). An effect named in [Visuals]
+// RgbDocumented (its name as that file writes it, comma separated) is never touched again.
+int cycleMode = 2;
+std::string colourFile;
+std::vector<std::string> documented;
+int nextEffectId = 0, collectingEffect = -1;
+float collectingHue = 190.0f;
+struct NamedHue { const char* name; float hue; };
+const NamedHue kPairHues[12] = {{"RED", 0.0f}, {"ORANGE", 30.0f}, {"YELLOW", 60.0f}, {"LIME", 90.0f}, {"GREEN", 120.0f}, {"TEAL", 160.0f},
+                                {"CYAN", 190.0f}, {"SKY", 210.0f}, {"BLUE", 240.0f}, {"PURPLE", 275.0f}, {"MAGENTA", 300.0f}, {"PINK", 330.0f}};
+void PairOf(int id, int& a, int& b) {
+    const int p = id % 132;
+    a = p % 12;
+    b = (a + 1 + p / 12) % 12;
+}
+float cycleSeconds = 6.0f;
+volatile LONG cycleSlots = 0, cycleDropped = 0, cycleWrites = 0, cycleEffects = 0, cycleNameLines = 0;
+bool HoloBand(float angle) { return angle >= 160.0f && angle <= 235.0f; }
+void CycleAdd(float* v, float lo, float hi) {
+    if (cycle.size() >= 60000) return;
+    CycleSlot c{v, {v[0], v[1], v[2]}, {v[0], v[1], v[2]}, lo, hi, collectingEffect, collectingHue};
+    cycle.push_back(c);
+    InterlockedIncrement(&cycleSlots);
+}
+// One effect buffer, before the patch: its coloured records (holograms' band, or a listed stasis /
+// laser effect whatever its hue) remembered. `forced`: every chromatic colour of it.
+void CycleCollect(uint8_t* data, bool forced) {
+    const unsigned n = data[0x1C];
+    if (!n || n > 63) return;
+    char effectName[17]{};
+    for (int i = 0; i < 16; ++i) effectName[i] = data[i] >= 32 && data[i] < 127 && data[i] != ',' ? static_cast<char>(data[i]) : '.';
+    for (const std::string& d : documented) if (d == effectName) return;   // written down: left as the game has it
+    collectingEffect = nextEffectId;
+    collectingHue = 190.0f;
+    uint32_t offsets[64];
+    for (unsigned i = 0; i < n; ++i) {
+        std::memcpy(&offsets[i], data + 0x40 + 0x24 * i, 4);
+        if (offsets[i] < 0x40 + 0x24 * n || offsets[i] >= 0x10000 || (i && offsets[i] <= offsets[i - 1])) return;
+    }
+    bool any = false;
+    AcquireSRWLockExclusive(&cycleLock);
+    for (unsigned i = 0; i < n; ++i) {
+        uint8_t* rec = data + offsets[i];
+        uint32_t tag = 0, version = 0;
+        std::memcpy(&tag, rec, 4);
+        std::memcpy(&version, rec + 4, 4);
+        if (tag == kParticleTag) {
+            uint32_t paramsAt = 0, colourAt = 0;
+            std::memcpy(&paramsAt, rec + 0x10, 4);
+            std::memcpy(&colourAt, rec + 0x14, 4);
+            if (version != kParticleVersion || (paramsAt != 0x10 && paramsAt != 0x18) || colourAt - paramsAt != 0x1C0) continue;
+            float* f = reinterpret_cast<float*>(rec + 0x0C + paramsAt + 0x1D0);
+            const float* ref = !Grey(f[12], f[13], f[14]) ? f + 12 : !Grey(f[8], f[9], f[10]) ? f + 8 : !Grey(f[4], f[5], f[6]) ? f + 4 : nullptr;
+            if (!ref || !(forced || HoloBand(HueAngle(ref[0], ref[1], ref[2])))) continue;
+            collectingHue = HueAngle(ref[0], ref[1], ref[2]);
+            CycleAdd(f, -255.0f, 255.0f);
+            for (int k = 1; k < 4; ++k) CycleAdd(f + 4 * k, 0.0f, 255.0f);
+            any = true;
+            continue;
+        }
+        for (const Kind& k : kKinds) {
+            if (k.tag != tag || version != k.version) continue;
+            float* main = reinterpret_cast<float*>(rec + 0x0C + k.fields[0].offset);
+            if (Grey(main[0], main[1], main[2]) || !(forced || HoloBand(HueAngle(main[0], main[1], main[2])))) break;
+            collectingHue = HueAngle(main[0], main[1], main[2]);
+            for (unsigned f = 0; f < k.count; ++f) CycleAdd(reinterpret_cast<float*>(rec + 0x0C + k.fields[f].offset), k.fields[f].signedDelta ? -64.0f : 0.0f, 64.0f);
+            any = true;
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&cycleLock);
+    if (any) {
+        InterlockedIncrement(&cycleEffects);
+        const int id = nextEffectId++;
+        int a = 0, b = 0;
+        PairOf(id, a, b);
+        if (InterlockedIncrement(&cycleNameLines) <= 150)
+            gate::Event("fxcolor: rgb cycle takes effect %s (%s / %s)", effectName, kPairHues[a].name, kPairHues[b].name);
+        if (cycleMode == 2 && !colourFile.empty())
+            if (FILE* f = std::fopen(colourFile.c_str(), "a")) { std::fprintf(f, "%s: %s / %s\n", effectName, kPairHues[a].name, kPairHues[b].name); std::fclose(f); }
+    }
+}
+// Game thread: every colour turned by the hue of now.
+void CycleTick(DWORD now) {
+    if (!cycleOn || cycle.empty()) return;
+    static DWORD at = 0;
+    if (now - at < 40) return;
+    at = now;
+    // 27.11. (4) (user: "alternate between colours so we can document them"): by default the colours
+    // step through named hues, each held RgbCycleSeconds, the name shown on screen and logged, so what
+    // changes colour can be written down; [Visuals] RgbCycleMode=0 goes round smoothly as before
+    float t = 0.0f;
+    if (cycleMode == 2) {   // identify: each effect its own pair, flipped once a second
+        static int lastPhase = -1;
+        const int phase = static_cast<int>((now / 1000u) & 1u);
+        AcquireSRWLockExclusive(&cycleLock);
+        for (size_t i = 0; i < cycle.size();) {
+            CycleSlot& s = cycle[i];
+            float now3[3]{};
+            if (!Read(reinterpret_cast<uintptr_t>(s.at), now3, 12) || std::memcmp(now3, s.last, 12) != 0) {   // freed, reused or changed: let go
+                s = cycle.back();
+                cycle.pop_back();
+                InterlockedIncrement(&cycleDropped);
+                continue;
+            }
+            if (phase != lastPhase || (s.last[0] == s.original[0] && s.last[1] == s.original[1] && s.last[2] == s.original[2])) {
+                int a = 0, b = 0;
+                PairOf(s.effect < 0 ? 0 : s.effect, a, b);
+                const float target = kPairHues[phase ? b : a].hue;
+                const float tt = (target - s.baseHue) / 57.29578f;
+                const float c = std::cos(tt), sn = std::sin(tt), k = (1.0f - c) / 3.0f, q = sn / 1.7320508f;
+                const float m[9] = {c + k, k - q, k + q, k + q, c + k, k - q, k - q, k + q, c + k};
+                float nv[3];
+                for (int r = 0; r < 3; ++r) nv[r] = std::min(s.hi, std::max(s.lo, m[r * 3] * s.original[0] + m[r * 3 + 1] * s.original[1] + m[r * 3 + 2] * s.original[2]));
+                if (WriteBytes(reinterpret_cast<uintptr_t>(s.at), nv, 12)) { std::memcpy(s.last, nv, 12); InterlockedIncrement(&cycleWrites); }
+            }
+            ++i;
+        }
+        lastPhase = phase;
+        InterlockedExchange(&cycleSlots, static_cast<LONG>(cycle.size()));
+        ReleaseSRWLockExclusive(&cycleLock);
+        return;
+    }
+    if (cycleSteps) {
+        static const struct { const char* name; float hue; } kSteps[] = {{"RED", 0.0f}, {"ORANGE", 30.0f}, {"YELLOW", 60.0f}, {"GREEN", 120.0f},
+                                                                         {"BLUE", 240.0f}, {"PURPLE", 280.0f}, {"PINK", 320.0f}, {"CYAN (the game's own)", -1.0f}};
+        const unsigned n = static_cast<unsigned>(sizeof(kSteps) / sizeof(kSteps[0]));
+        const unsigned step = static_cast<unsigned>(now / static_cast<DWORD>(cycleSeconds * 1000.0f)) % n;
+        // rotate the holograms' cyan (about 190 deg) onto the step's hue; the last step: no turn
+        t = kSteps[step].hue < 0.0f ? 0.0f : (kSteps[step].hue - 190.0f) / 57.29578f;
+        static unsigned shown = ~0u;
+        if (step != shown) {
+            shown = step;
+            char text[64];
+            std::snprintf(text, sizeof(text), "HOLOGRAM COLOUR: %s", kSteps[step].name);
+            overlay::ShowNote(text, static_cast<DWORD>(cycleSeconds * 1000.0f));
+            gate::Event("fxcolor: holograms now %s", kSteps[step].name);
+        }
+    } else {
+        const float period = cycleSeconds * 1000.0f;
+        t = static_cast<float>(now % static_cast<DWORD>(period)) / period * 6.2831853f;
+    }
+    const float c = std::cos(t), sn = std::sin(t), k = (1.0f - c) / 3.0f, q = sn / 1.7320508f;
+    const float m[9] = {c + k, k - q, k + q, k + q, c + k, k - q, k - q, k + q, c + k};
+    AcquireSRWLockExclusive(&cycleLock);
+    for (size_t i = 0; i < cycle.size();) {
+        CycleSlot& s = cycle[i];
+        float now3[3]{};
+        if (!Read(reinterpret_cast<uintptr_t>(s.at), now3, 12) || std::memcmp(now3, s.last, 12) != 0) {   // freed, reused or changed: let go
+            s = cycle.back();
+            cycle.pop_back();
+            InterlockedIncrement(&cycleDropped);
+            continue;
+        }
+        float n[3];
+        for (int r = 0; r < 3; ++r) n[r] = std::min(s.hi, std::max(s.lo, m[r * 3] * s.original[0] + m[r * 3 + 1] * s.original[1] + m[r * 3 + 2] * s.original[2]));
+        if (WriteBytes(reinterpret_cast<uintptr_t>(s.at), n, 12)) { std::memcpy(s.last, n, 12); InterlockedIncrement(&cycleWrites); }
+        ++i;
+    }
+    InterlockedExchange(&cycleSlots, static_cast<LONG>(cycle.size()));
+    ReleaseSRWLockExclusive(&cycleLock);
+}
+
 __declspec(noinline) void Recolour(uint8_t* data) {
     __try {
         const ds2fx::Effect* e = Find(data);
+        if (cycleOn) CycleCollect(data, e && (e->group == ds2fx::kStasis || e->group == ds2fx::kLaser));
         if (!e) return;
         InterlockedIncrement(&matched[e->group]);
         const LONG slot = InterlockedIncrement(&namedSlots[e->group]) - 1;
@@ -235,6 +413,40 @@ void EarlyInstall(FILE* log, const std::string& ini) {
         if (c) summary += std::string(" ") + ds2fx::kGroupNames[k.group] + "=" + c->name;
     }
     xforms[ds2fx::kKinesisThrow] = xforms[ds2fx::kKinesis];
+    cycleOn = GetPrivateProfileIntA("Visuals", "RgbCycle", 0, ini.c_str()) != 0;   // 0.186: off by default (the user: "disable rgb")
+    cycleMode = static_cast<int>(GetPrivateProfileIntA("Visuals", "RgbCycleMode", 2, ini.c_str()));
+    cycleSteps = cycleMode == 1;
+    {
+        const size_t slash = ini.find_last_of("\\/");
+        colourFile = (slash == std::string::npos ? std::string() : ini.substr(0, slash + 1)) + "DS2HologramColours.txt";
+        if (cycleOn && cycleMode == 2)
+            if (FILE* f = std::fopen(colourFile.c_str(), "w")) {
+                std::fprintf(f, "DS2 United: each hologram effect not yet documented blinks between these two colours (once a second).\n"
+                                "Write down what each one is; then put its name (left of the colon) into [Visuals] RgbDocumented in DS2United.ini,\n"
+                                "comma separated, and it keeps the game's colour from the next start.\n\n");
+                std::fclose(f);
+            }
+        char text[4096]{};
+        GetPrivateProfileStringA("Visuals", "RgbDocumented", "", text, sizeof(text), ini.c_str());
+        std::string cur;
+        for (const char* c = text;; ++c) {
+            if (*c == ',' || !*c) {
+                while (!cur.empty() && cur.back() == ' ') cur.pop_back();
+                size_t st = 0;
+                while (st < cur.size() && cur[st] == ' ') ++st;
+                if (st < cur.size()) documented.push_back(cur.substr(st, 16));
+                cur.clear();
+                if (!*c) break;
+            } else {
+                cur += *c;
+            }
+        }
+    }
+    {
+        const int sec = static_cast<int>(GetPrivateProfileIntA("Visuals", "RgbCycleSeconds", 6, ini.c_str()));
+        cycleSeconds = static_cast<float>(sec < 1 ? 1 : sec > 120 ? 120 : sec);
+    }
+    if (cycleOn) summary += " rgb_cycle(" + std::to_string(static_cast<int>(cycleSeconds)) + " s)";
     if (summary.empty()) {
         std::fprintf(log, "fx colours: all stock ([Visuals] StasisColor, KinesisColor, LaserColor, WeaponColor, BloodColor)\n");
         return;
@@ -245,6 +457,14 @@ void EarlyInstall(FILE* log, const std::string& ini) {
                  throwTrail ? "too" : "stock ([Visuals] KinesisThrowTrail=0)", ds2fx::kEffectCount);
 }
 void WriteDiagnostics(FILE* log) {
+    if (cycleOn) {
+        static LONG last = -1;
+        const LONG sum = cycleEffects + cycleDropped * 3;
+        if (sum != last) {
+            last = sum;
+            std::fprintf(log, "fx colours rgb cycle: effects=%ld colours=%ld dropped=%ld writes=%ld\n", cycleEffects, cycleSlots, cycleDropped, cycleWrites);
+        }
+    }
     if (!installed) return;
     static LONG last = -1;
     LONG sum = InterlockedCompareExchange(&faults, 0, 0) * 7 + InterlockedCompareExchange(&badTables, 0, 0) * 5 +

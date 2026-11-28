@@ -15,6 +15,7 @@
 // clients and spawns the same pickup there, or registers it with the
 // session (PickupItem is a multiplayer class: packUpdate, NetCreate,
 // CreateItemOnRemotePickup).
+namespace escalation { bool PovertyRefuses(uint32_t npc); }   // runtime_coop_escalation.inc (0.191: Poverty's share leaves no loot)
 namespace drops {
 bool enabled = false, installed = false;
 constexpr uint32_t kDropItemRva = 0xCB44E0;
@@ -64,6 +65,10 @@ uint32_t ComponentOf(uint32_t entity, uint32_t typeRva) {
 }
 int __fastcall OnDropItem(void* self, void*, int arg) {
     InterlockedIncrement(&calls);
+    {   // 0.191: Poverty: its share of the enemies leave no loot (no credits, no ammo)
+        uint32_t owner = 0;
+        if (Read(reinterpret_cast<uintptr_t>(self) + kDropOwner, &owner, 4) && escalation::PovertyRefuses(owner)) return 0;
+    }
     {   // a Dementia phantom leaves nothing behind
         uint32_t owner = 0;
         if (phantom::Any() && Read(reinterpret_cast<uintptr_t>(self) + kDropOwner, &owner, 4) && phantom::Is(owner)) {

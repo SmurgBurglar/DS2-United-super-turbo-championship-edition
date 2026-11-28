@@ -26,6 +26,13 @@ struct RewardQueue {
 };
 
 constexpr uint32_t kRewardMagic = 0x31525753u; // SWR1
+// A wave's reward event without the supplies ([Survival] SupplyEveryWaves): the wave number with
+// this bit, so the partners still count the wave (the lives) and drop nothing.
+constexpr uint32_t kNoSupplies = 0x40000000u;
+// 0.189: a wave ending in 0 ([Survival] SupplyPattern=1): the supply drop with a power node and a
+// large med pack instead of the wave's supplies (every partner drops its own).
+constexpr uint32_t kTenDrop = 0x20000000u;
+constexpr uint32_t kWaveFlags = kNoSupplies | kTenDrop;
 enum class RewardKind : uint32_t { Hello = 1, Grant, Ack };
 struct RewardWire {
     uint32_t magic = kRewardMagic;

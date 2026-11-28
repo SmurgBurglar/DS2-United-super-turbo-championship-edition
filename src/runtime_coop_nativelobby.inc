@@ -23,7 +23,7 @@
 // arena code (coop_lobby::ArenaCode), MP02 shows its map list entry (the arena's label).
 namespace loadout { bool LobbyTabsOpen(LONG mode); }   // runtime_coop_loadout.inc: the weapon and suit tabs, Versus and Mercenaries
 namespace nativelobby {
-bool enabled = false, installed = false;
+bool enabled = false, installed = false, browseWanted = false;
 int minPlayers = 2;
 int32_t countdownMs = 0, startNowMs = 3000;   // countdownMs 0: only the host starts
 
@@ -87,9 +87,10 @@ size_t Hex(const char* hex, unsigned char* out, size_t cap) {
 }
 
 // --- state ---
-enum class Side { None, Host, Join };
+enum class Side { None, Host, Join, Browse };   // Browse: the server browser on the lobby screen ([Browser] Native)
 volatile LONG armed = 0;
 Side side = Side::None;
+uint32_t browseFrom = 0;   // the screen the browser was opened on: it goes back there
 int mapIndex = -1;               // coop_mpmap::kMapTable, or an arena code (coop_lobby::ArenaCode)
 char mapName[64] = "";
 DWORD armedAt = 0, lastOpenTry = 0;
@@ -200,7 +201,7 @@ __declspec(noinline) void FillScreen(uintptr_t s) {
             n.name = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(names[i]));
             n.remote = r.machine != v.local;
             n.muted = n.speaking = n.headset = 0;
-            n.level = static_cast<int32_t>(coop_mpnative::LevelForXp(r.xp));
+            n.level = side == Side::Browse ? static_cast<int32_t>(r.xp) : static_cast<int32_t>(coop_mpnative::LevelForXp(r.xp));   // browse: the players in it
             n.signal = coop_lobby::SignalBars(r.pingMs, r.pingMs != 0, host);
         }
         for (unsigned i = 0; i < coop_lobby::kRows; ++i) {
@@ -322,8 +323,21 @@ int __fastcall OnMp02Command(void* self, void*, uint32_t id, int type, int x) {
 }
 // Select on the list is empty on PC; the host's starts the match now (A, Enter), not
 // the select a click on a player row injects.
+void (*browseJoin)(int index) = nullptr;   // runtime_coop_browser.inc: join the listed game in this row
 bool __fastcall OnMp02Select(void* self, void*, int index) {
     InterlockedIncrement(&selects);
+    if (Armed() && side == Side::Browse) {
+        int active = index;
+        const uint32_t block = Ptr(base + kFrontendBlock);
+        __try {   // the highlighted row (select carries the list's own index)
+            if (block) active = reinterpret_cast<int(__thiscall*)(void*)>(base + kActiveIndex)(reinterpret_cast<void*>(static_cast<uintptr_t>(block + kMp02Offset + 0x5C)));
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            InterlockedIncrement(&faults);
+        }
+        Line("browse: select row %d (index %d)", active, index);
+        if (browseJoin && active >= 0) browseJoin(active);
+        return true;
+    }
     if (Armed() && side == Side::Host) {
         if (rowClickAt && GetTickCount() - rowClickAt < kRowClickSelectMs) {
             InterlockedIncrement(&selectsAfterRowClick);
@@ -504,8 +518,44 @@ bool Open(Side who, int index, uint32_t entry, DWORD now) {
     return true;
 }
 
+// The server browser on the game's own lobby screen ([Browser] Native, 27.11., first version): MP00 with
+// its list (MP02) showing the directory's games, eight at most: the name with players/max, the level
+// column the players in it, select joins (browseJoin), quit goes back where it came from.
+bool OpenBrowse(DWORD now) {
+    if (Armed()) return false;
+    if (const char* why = Refusal()) { Line("browse open REFUSED: %s", why); return false; }
+    const unsigned char zero = 0;
+    WriteBytes(base + kEndOfMatch, &zero, 1);   // pre-game: MP02, not the MP19 results
+    side = Side::Browse;
+    mapIndex = -1;
+    std::snprintf(mapName, sizeof(mapName), "%s", "SERVER BROWSER");
+    countdown = -1;
+    countdownAt = now;
+    startNow = false;
+    helpLogged = false;
+    watched = false;
+    InterlockedExchange(&leaveRequested, 0);
+    armedAt = now;
+    shownVersion = ~0u;
+    browseFrom = CurrentScreen();
+    InterlockedExchange(&armed, 1);
+    if (!menu::PushScreen(kMp00Hash)) {
+        InterlockedExchange(&armed, 0);
+        side = Side::None;
+        Line("browse open: push FAILED");
+        return false;
+    }
+    Line("browse: the server browser opened on the lobby screen (from screen %08X)", browseFrom);
+    return true;
+}
+bool Browsing() { return Armed() && side == Side::Browse; }
+void CloseBrowse() { if (Browsing()) InterlockedExchange(&leaveRequested, 1); }
+// The browser's games as the lobby rows (on the game tick).
+void SetBrowseRows(const coop_lobby::Row (&rows)[coop_lobby::kRows], unsigned count, DWORD now) {
+    if (Browsing()) SetView(rows, count, 0xFF, false, now);
+}
 // From the map picker's select (runtime_coop_menu.inc): a co-op host goes to the lobby screen.
-bool HostWants() { return installed && lobby::role == lobby::Role::Host && lobby::mode == lobby::Mode::Survival && !Armed(); }
+bool HostWants() { return installed && enabled && lobby::role == lobby::Role::Host && lobby::mode == lobby::Mode::Survival && !Armed(); }
 bool OpenFromPicker(uint32_t entry, const char* map) {
     if (coop_arena::IsArenaName(map)) {
         const int arenaIndex = coop_arena::ArenaIndex(map);
@@ -551,7 +601,9 @@ void TryPop(DWORD now) {
     if (before != kMp00Hash) { Line("pop skipped: the current screen is %08X, not the lobby", before); return; }
     uint32_t screen = 0;
     __try {
-        screen = reinterpret_cast<uint32_t(__thiscall*)(void*, uint32_t)>(base + kPopToScreen)(reinterpret_cast<void*>(static_cast<uintptr_t>(director)), menu::kFe03Hash);
+        const uint32_t target = browseFrom ? browseFrom : menu::kFe03Hash;
+        browseFrom = 0;
+        screen = reinterpret_cast<uint32_t(__thiscall*)(void*, uint32_t)>(base + kPopToScreen)(reinterpret_cast<void*>(static_cast<uintptr_t>(director)), target);
         if (screen) reinterpret_cast<void(__thiscall*)(void*, uint32_t)>(base + kStartTransition)(reinterpret_cast<void*>(static_cast<uintptr_t>(director)), screen);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         InterlockedIncrement(&faults);
@@ -563,6 +615,12 @@ void TryPop(DWORD now) {
 void Leave(DWORD now) {
     if (!Armed()) return;
     const Side was = side;
+    if (was == Side::Browse) {
+        Disarm("the server browser closed");
+        StopNativeLobby();
+        RequestPop(now);
+        return;
+    }
     Disarm(was == Side::Host ? "the host left the lobby screen" : "the joiner left the lobby");
     // a host keeps its lobby open (its joiners go back to waiting); a joiner says goodbye
     if (was == Side::Join) lobby::Stop();
@@ -716,10 +774,10 @@ void Tick(DWORD now) {
     if (!installed) return;
     if (InterlockedExchange(&leaveRequested, 0)) Leave(now);
     if (popPending) TryPop(now);
-    CheckLaunch(now);   // before the list is built, so the joiners never see a gap
-    if (lobby::role == lobby::Role::Host && lobby::mode == lobby::Mode::Survival) HostTick(now);
+    if (side != Side::Browse) CheckLaunch(now);   // before the list is built, so the joiners never see a gap
+    if (enabled && lobby::role == lobby::Role::Host && lobby::mode == lobby::Mode::Survival) HostTick(now);
     else lobby::stateOutReady = false;
-    if (lobby::role == lobby::Role::Join || side == Side::Join) JoinTick(now);
+    if (enabled && (lobby::role == lobby::Role::Join || side == Side::Join)) JoinTick(now);
     if (!Armed()) return;
     WriteCountdown();
     Watch(now);
@@ -742,7 +800,10 @@ void Install(FILE* log, const std::string& ini) {
     if (launch > 10) launch = 10;
     startNowMs = launch * 1000;
     launchButton = GetPrivateProfileIntA("NativeLobby", "LaunchButton", 1, ini.c_str()) != 0;
-    if (!enabled) { std::fprintf(log, "native lobby off ([NativeLobby] Enabled=0)\n"); return; }
+    // the server browser on the lobby screen ([Browser] Native) needs the same screen hooks; the
+    // lobby's own flows (the host's, a joiner's) stay with [NativeLobby] Enabled
+    browseWanted = GetPrivateProfileIntA("Browser", "Native", 1, ini.c_str()) != 0;
+    if (!enabled && !browseWanted) { std::fprintf(log, "native lobby off ([NativeLobby] Enabled=0)\n"); return; }
     if (!menu::installed) { std::fprintf(log, "native lobby off: needs the menu ([Menu] Enabled=1)\n"); return; }
     bool sigsOk = true;
     for (const Sig& s : kSigs) {
@@ -791,7 +852,7 @@ void Install(FILE* log, const std::string& ini) {
     if (countdownMs > 0) std::fprintf(log, "native lobby auto start: %d s once %d player(s) are in\n", countdownMs / 1000, minPlayers);
 }
 void WriteDiagnostics(FILE* log) {
-    if (!enabled) return;
+    if (!enabled && !browseWanted) return;
     static LONG last = -1;
     const LONG sum = InterlockedCompareExchange(&opens, 0, 0) * 7 + InterlockedCompareExchange(&openRefusals, 0, 0) * 11 + InterlockedCompareExchange(&rebuilds, 0, 0) +
                      InterlockedCompareExchange(&tabRefusals, 0, 0) * 13 + InterlockedCompareExchange(&inputSwallowed, 0, 0) * 17 +

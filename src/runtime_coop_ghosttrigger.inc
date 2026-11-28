@@ -257,6 +257,7 @@ void LiftTick(DWORD now) {
 int __cdecl OnSendTo(void* message, void* target, int force) {
     uint32_t hash = 0, source = 0;
     if (message && target && Read(reinterpret_cast<uintptr_t>(message), &hash, 4) && hash) {
+        buffs::probe::Message(hash, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(target)));   // [Buffs] AirProbe (off: returns at once)
         uint32_t vtable = 0;
         Read(reinterpret_cast<uintptr_t>(target), &vtable, 4);
         gate::NoteRecentMessage(hash, vtable, true);

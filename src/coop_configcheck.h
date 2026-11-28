@@ -65,6 +65,7 @@ inline bool Personal(const std::string& section, const std::string& key) {
         {"marks", "scale"}, {"zone", "ringeffect"}, {"zone", "ringtint"}, {"ds2randomizer", "installdelayms"},
         {"ds2randomizer", "seed"},   // a client plays the host's seed (seed sync)
         {"voices", "pack"}, {"voices", "volume"}, {"voices", "subtitles"},
+        {"coop", "fadeblockingplayers"}, {"coop", "faderadius"},   // what this screen shows
     };
     for (const auto& k : kKeys) if (section == k[0] && key == k[1]) return true;
     // key bindings, logs and probes
@@ -137,8 +138,9 @@ inline int Severity(const std::string& section, const std::string& key) {
     }
     // read on every machine: each one divides its own hits on objective props and times its own holds
     if (section == "objective" && (key == "prophealthfactor" || key == "holdperplayerpercent")) return 1;
+    // [PlayerStats] and its gun tables: the host's copy is sent to the partners (runtime_coop_statsync.inc)
     static const char* const kHostSections[] = {"bot1", "bot2", "bot3", "moreenemies", "watchdogfamilies", "watchdogtimers", "mercenaries", "objective",
-                                                "versusslashers", "versusskins"};
+                                                "versusslashers", "versusskins", "playerstats", "weaponclip", "weapondamage", "weaponreload", "weaponfirerate"};
     for (const char* s : kHostSections) if (section == s) return 0;
     if (section.compare(0, 4, "wave") == 0) return 0;
     if (section == "bot") return 0;   // the two that matter on a client are above

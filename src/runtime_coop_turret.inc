@@ -1086,7 +1086,8 @@ void TickInner() {
     simKnown = now != 0;
     mag.Advance(dt, cfg);
 
-    const bool down = key && necro::GameWindowFocused() && !shop::HoldsKey(key, coop_shop::Guard::Turret) && (GetAsyncKeyState(key) & 0x8000) != 0;
+    const bool down = (focusrate::padhold::GadgetPad() & focusrate::padhold::kUp) ||   // held A + d-pad up ([Gadgets] PadGadgets)
+                      (key && necro::GameWindowFocused() && !shop::HoldsKey(key, coop_shop::Guard::Turret) && (GetAsyncKeyState(key) & 0x8000) != 0);
     if (keyEdge.Pressed(down)) {
         InterlockedIncrement(&presses);
         if (!t.on && !progress::GadgetAllowed("Turret", "TURRET")) return;   // [Unlocks]

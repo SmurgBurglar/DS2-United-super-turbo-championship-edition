@@ -60,11 +60,60 @@ volatile LONG titleLookups = 0;
 // The release notice, once per game start: when the main menu first shows its title, or at
 // the start when no main menu hook can tell.
 volatile LONG releaseNoticeShown = 0;
+DWORD releaseNoticeAt = 0;   // when it went up (the browser's update notice waits for it)
+std::string noticeIni;   // Install: the keys the notice names are read from it
+int helpKey = VK_F1;     // [Menu] HelpKey: the how to play page (ShowHowTo, below)
+void KeyName(int vk, char* out, size_t size);
+// "KEYS: ` or hold X: server browser. Hold Y: debug menu. F1: controls." with the keys
+// as set; a key or a controller hold that is off is left out.
+void NoticeKeys(char* out, size_t size) {
+    out[0] = 0;
+    char browserKey[32] = "", help[32] = "";
+    const bool browserOn = !noticeIni.empty() && GetPrivateProfileIntA("Browser", "Enabled", 1, noticeIni.c_str()) != 0;
+    const int bk = browserOn ? static_cast<int>(GetPrivateProfileIntA("Browser", "Key", 0xC0, noticeIni.c_str())) : 0;
+    if (bk > 0 && bk <= 255) KeyName(bk, browserKey, sizeof(browserKey));
+    const bool browserPad = browserKey[0] && GetPrivateProfileIntA("Browser", "PadHold", 1, noticeIni.c_str()) != 0;
+    const bool debugPad = !noticeIni.empty() && GetPrivateProfileIntA("Debug", "Enabled", 1, noticeIni.c_str()) != 0 &&
+                          GetPrivateProfileIntA("Debug", "PadHold", 1, noticeIni.c_str()) != 0;
+    if (helpKey > 0) KeyName(helpKey, help, sizeof(help));
+    size_t used = 0;
+    auto add = [&](const char* fmt, const char* a) {
+        if (used >= size) return;
+        const int n = std::snprintf(out + used, size - used, fmt, used ? " " : "KEYS: ", a);
+        if (n > 0) used += static_cast<size_t>(n);
+    };
+    if (browserKey[0]) add(browserPad ? "%s%s or hold X on a controller: server browser." : "%s%s: server browser.", browserKey);
+    if (debugPad) add("%s%sHold Y: debug menu.", "");
+    if (help[0]) add("%s%s: controls.", help);
+}
+// Whether this game runs the version the last one ran (plugins\\DS2UnitedLastRun.txt): the release
+// notice says so (26.11.: "not updated since your last game"), then the file takes this version.
+std::string updateNote;
+void NoteLastRun(const std::string& ini) {
+    const size_t slash = ini.find_last_of("\\/");
+    const std::string file = (slash == std::string::npos ? std::string() : ini.substr(0, slash + 1)) + "DS2UnitedLastRun.txt";
+    char last[64] = "";
+    if (FILE* f = std::fopen(file.c_str(), "r")) {
+        if (!std::fgets(last, sizeof(last), f)) last[0] = 0;
+        std::fclose(f);
+    }
+    for (char* c = last; *c; ++c) if (*c == '\r' || *c == '\n') { *c = 0; break; }
+    if (!last[0]) updateNote = "";
+    else if (std::strcmp(last, DS2UNITED_VERSION) == 0) updateNote = "NOT UPDATED since your last game. ";
+    else updateNote = std::string("Updated from ") + last + " to " DS2UNITED_VERSION ". ";
+    if (FILE* f = std::fopen(file.c_str(), "w")) {
+        std::fprintf(f, "%s\n", DS2UNITED_VERSION);
+        std::fclose(f);
+    }
+}
 void ReleaseNotice(DWORD ms) {
     if (InterlockedExchange(&releaseNoticeShown, 1)) return;
-    overlay::ShowNotice("DEAD SPACE 2 UNITED " DS2UNITED_VERSION ": A HIGHLY EXPERIMENTAL RELEASE",
-                        "Expect crashes and bugs. Back up your saves before you play.",
-                        "F1 shows the keys. Problems: send the logs from the plugins folder to the Dead Space Modding Discord.", ms);
+    releaseNoticeAt = GetTickCount();
+    char keys[160], line[300];
+    NoticeKeys(keys, sizeof(keys));
+    std::snprintf(line, sizeof(line), "%s%sProblems: send the logs from the plugins folder to the Dead Space Modding Discord.", keys, keys[0] ? " " : "");
+    const std::string first = updateNote + "Expect crashes and bugs. Back up your saves before you play.";
+    overlay::ShowNotice("DEAD SPACE 2 UNITED " DS2UNITED_VERSION ": A HIGHLY EXPERIMENTAL RELEASE", first.c_str(), line, ms);
 }
 const char* __fastcall FormatMenuText(void* locale, void*, uint32_t hash) {
     if (hash == kTextMainMenuTitle) {
@@ -298,6 +347,11 @@ void ShowHowTo() {
         add("\x03" "Camera\x02 %s/%s flying speed, %s/%s game speed, %s/%s tilt; pad buttons in [CameraTools].", camUp, camDown, timeUp, timeDown, tiltL, tiltR);
     }
     if (IniKey("Debug", "Enabled", 1)) add("\x03" "Debug menu\x02 %s.", debug);
+    if (IniKey("Browser", "Enabled", 1) && IniKey("Browser", "Key", 0xC0) > 0) {
+        char browserKey[40];
+        KeyMark(IniKey("Browser", "Key", 0xC0), browserKey, sizeof(browserKey));
+        add("\x03" "Server browser\x02 %s: online games, invite codes, publish your own game.", browserKey);
+    }
     add("\x03" "Co-op\x02 host co-op opens a lobby; friends pick join co-op with your address set in DS2UnitedConfig.exe.");
     if (IniKey("Coop", "BugReport", 1)) add("\x03" "Bug report\x02 %s saves the logs, a screenshot and a dump into one folder for a report.", bug);
     add("%s shows or hides this page at any time. Every key can be changed in DS2UnitedConfig.exe.", help);
@@ -307,7 +361,6 @@ void ShowHowTo() {
 }
 // [Menu] HelpKey shows the how to play page in a level too. Only the window in front
 // reacts, so two copies on one PC do not both open it.
-int helpKey = VK_F1;
 bool helpWasDown = false;
 volatile LONG helpPresses = 0;
 void PollHelpKey() {
@@ -329,7 +382,7 @@ void ShowAbout() {
     tm local{};
     char when[32] = "?";
     if (localtime_s(&local, &stamp) == 0) std::strftime(when, sizeof(when), "%d.%m.%Y %H:%M", &local);
-    char l[8][200];
+    char l[9][200];
     std::snprintf(l[0], 200, "Dead Space 2 United " DS2UNITED_VERSION ", a fan made mod: co-op story, survival game modes, bots and the enemy randomizer.");
     std::snprintf(l[1], 200, "This build: %08X from %s. Everybody in a session needs the same one.", build, when);
     std::snprintf(l[2], 200, "A highly experimental release: expect crashes and bugs, and back up your saves.");
@@ -338,9 +391,10 @@ void ShowAbout() {
     std::snprintf(l[5], 200, "The keys: the how to play page here, or its key in the game (F1 unless changed).");
     std::snprintf(l[6], 200, "Settings: DS2UnitedConfig.exe in the game folder.");
     std::snprintf(l[7], 200, "Logs for bug reports: plugins\\DS2United.log, DS2Randomizer.log, DS2Bots.log.");
-    const char* lines[8];
-    for (int i = 0; i < 8; ++i) lines[i] = l[i];
-    PageEvent("about", overlay::ShowPage("ABOUT", lines, 8, kPageMs));
+    std::snprintf(l[8], 200, "Power-up Marker model: thingiverse.com/thing:3497406, CC BY 4.0 (simplified and recoloured).");
+    const char* lines[9];
+    for (int i = 0; i < 9; ++i) lines[i] = l[i];
+    PageEvent("about", overlay::ShowPage("ABOUT", lines, 9, kPageMs));
 }
 // One press reaches the select several times (17.10.: three calls within 300 ms):
 // the decision is logged and shown once per press.
@@ -746,6 +800,9 @@ bool SetLabel(FILE* log, const char* name, uint32_t rva, uint32_t expectRva, con
 }
 
 void Install(FILE* log, const std::string& ini) {
+    noticeIni = ini;
+    NoteLastRun(ini);
+    std::fprintf(log, "menu: version %s; %s\n", DS2UNITED_VERSION, updateNote.empty() ? "first run noted" : updateNote.c_str());
     enabled = GetPrivateProfileIntA("Menu", "Enabled", 0, ini.c_str()) != 0;
     // the hint cards need the overlay in the menus too
     overlay::hintsOn = GetPrivateProfileIntA("Notice", "OverlayHints", 1, ini.c_str()) != 0;

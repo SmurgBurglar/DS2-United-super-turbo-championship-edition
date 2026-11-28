@@ -1,0 +1,59 @@
+# Dead Space 2 United: automatic updates (0.206). Run by the scheduled task that
+# tools\install_auto_update.cmd makes (every 10 minutes); safe to run by hand too.
+#
+# When the update branch on GitHub has a new commit and Dead Space 2 is not running, it downloads
+# that branch as a zip and runs update_ds2united.cmd on it with "merge" (your DS2United.ini kept,
+# new settings added), "nolaunch" (the game is not started) and "keepzip" (it removes the zip
+# itself). The commit it installed is kept in %LOCALAPPDATA%\DS2United\auto_update.txt; a log of
+# every run in auto_update.log next to it. Nothing happens while the game, or an update, runs.
+param(
+    [string]$Repo = "SmurgBurglar/DS2-United-super-turbo-championship-edition",
+    [string]$Branch = "auto-update"
+)
+$ErrorActionPreference = "Stop"
+$state = Join-Path $env:LOCALAPPDATA "DS2United"
+New-Item -ItemType Directory -Force -Path $state | Out-Null
+$shaFile = Join-Path $state "auto_update.txt"
+$logFile = Join-Path $state "auto_update.log"
+function Log([string]$text) { Add-Content -Path $logFile -Value ("{0:yyyy-MM-dd HH:mm:ss} {1}" -f (Get-Date), $text) }
+
+# the game, or an update already running: nothing now
+if (Get-Process -Name "deadspace2" -ErrorAction SilentlyContinue) { exit 0 }
+$mutex = New-Object System.Threading.Mutex($false, "Global\DS2UnitedAutoUpdate")
+if (-not $mutex.WaitOne(0)) { exit 0 }
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $headers = @{ "User-Agent" = "ds2united-auto-update"; "Accept" = "application/vnd.github+json" }
+    try {
+        $commit = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/$Repo/commits/$Branch" -TimeoutSec 30
+    } catch {
+        Log "could not ask GitHub for the newest commit: $($_.Exception.Message)"
+        exit 0
+    }
+    $sha = $commit.sha
+    $have = if (Test-Path $shaFile) { (Get-Content $shaFile -Raw).Trim() } else { "" }
+    if ($sha -eq $have) { exit 0 }
+    Log "new commit $sha on $Repo/$Branch ($($commit.commit.message.Split("`n")[0])); installed: $(if ($have) { $have } else { 'none' })"
+
+    $zip = Join-Path $env:TEMP ("DS2-United-main-auto-" + $sha.Substring(0, 8) + ".zip")
+    Invoke-WebRequest -Headers @{ "User-Agent" = "ds2united-auto-update" } -Uri "https://github.com/$Repo/archive/$sha.zip" -OutFile $zip -TimeoutSec 300
+    if (Get-Process -Name "deadspace2" -ErrorAction SilentlyContinue) { Log "the game started meanwhile: next time"; Remove-Item $zip -Force; exit 0 }
+
+    # the updater next to this script's folder (tools\..), the source folder
+    $updater = Join-Path (Split-Path -Parent $PSScriptRoot) "update_ds2united.cmd"
+    if (-not (Test-Path $updater)) { Log "no update_ds2united.cmd at $updater"; exit 1 }
+    # straight through in this run: no pause at the end (NOPAUSE), no second console window
+    # (DS2U_WINDOWED: the updater would start itself again and this wait would end at once)
+    $env:NOPAUSE = "1"
+    $env:DS2U_WINDOWED = "1"
+    $p = Start-Process -FilePath $env:ComSpec -ArgumentList "/c", "`"`"$updater`" `"$zip`" merge nolaunch keepzip`"" -Wait -PassThru -WindowStyle Minimized
+    Remove-Item $zip -Force -ErrorAction SilentlyContinue
+    if ($p.ExitCode -eq 0) {
+        Set-Content -Path $shaFile -Value $sha
+        Log "installed $sha"
+    } else {
+        Log "the updater ended with $($p.ExitCode): tried again next time"
+    }
+} finally {
+    $mutex.ReleaseMutex()
+}

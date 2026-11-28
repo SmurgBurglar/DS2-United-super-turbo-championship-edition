@@ -141,7 +141,7 @@ uint32_t ParseColor(const char* text, uint32_t alpha, bool& known) {
 }
 
 void Install(FILE* log, const std::string& ini) {
-    enabled = GetPrivateProfileIntA("Hud", "Enabled", 1, ini.c_str()) != 0;
+    enabled = GetPrivateProfileIntA("Hud", "Enabled", 0, ini.c_str()) != 0;
     char color[32]{}, flash[32]{};
     GetPrivateProfileStringA("Hud", "Color", "stock", color, sizeof(color), ini.c_str());
     GetPrivateProfileStringA("Hud", "FlashColor", "", flash, sizeof(flash), ini.c_str());

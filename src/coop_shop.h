@@ -194,6 +194,8 @@ struct Item {
     char label[48] = "";
     char detail[72] = "";
     char reason[20] = "";      // why not, instead of the price
+    bool freeNode = false;     // paid with a power node (a drop): FREE instead of the price
+    uint32_t listPrice = 0;    // with freeNode: the price it would have cost (shown struck through)
 };
 enum class Verdict : uint8_t { Ok, Unavailable, TooPoor };
 inline Verdict Check(const Item& item, int64_t credits) {
@@ -484,6 +486,7 @@ struct Row {
     char label[48];
     char right[24];
     uint8_t style;
+    char struck[16];   // a price paid by a power node: drawn faded and struck through, left of FREE
 };
 struct View {
     char title[24];
@@ -513,11 +516,18 @@ inline void BuildRows(const Item* items, int count, int selected, int top, int v
         const Item& it = items[i];
         std::snprintf(r.label, sizeof(r.label), "%s", it.label);
         const Verdict verdict = Check(it, credits);
+        r.struck[0] = 0;
         if (verdict == Verdict::Unavailable) {
             std::snprintf(r.right, sizeof(r.right), "%s", it.reason[0] ? it.reason : "N/A");
             r.style = kRowUnavailable;
         } else {
-            FormatCredits(r.right, sizeof(r.right), it.price);
+            r.struck[0] = 0;
+            if (it.freeNode) {
+                std::snprintf(r.right, sizeof(r.right), "%s", "FREE");
+                if (it.listPrice) FormatCredits(r.struck, sizeof(r.struck), it.listPrice);
+            } else {
+                FormatCredits(r.right, sizeof(r.right), it.price);
+            }
             r.style = verdict == Verdict::TooPoor ? kRowTooPoor : kRowNormal;
         }
         if (i == selected) r.style |= kRowSelected;

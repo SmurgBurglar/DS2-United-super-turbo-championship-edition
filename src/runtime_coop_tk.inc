@@ -268,9 +268,19 @@ void Notify(void* sm, uint32_t event, volatile LONG* counter) {
     InterlockedIncrement(counter);
     if (enabled) Report(machine, event);
 }
-void __fastcall OnGrab(void* sm, void*) { Notify(sm, kEventGrab, &grabs); grabHook.thiscall<void>(sm); }
+void __fastcall OnGrab(void* sm, void*) {
+    Notify(sm, kEventGrab, &grabs);
+    grabHook.thiscall<void>(sm);
+    if (!BotMachine(reinterpret_cast<uint32_t>(sm))) buffs::superk::SeeGrab(reinterpret_cast<uint32_t>(sm));
+}
 void __fastcall OnDrop(void* sm, void*) { Notify(sm, kEventDrop, &drops); dropHook.thiscall<void>(sm); }
-void __fastcall OnLaunch(void* sm, void*) { Notify(sm, kEventLaunch, &launches); launchHook.thiscall<void>(sm); }
+void __fastcall OnLaunch(void* sm, void*) {
+    Notify(sm, kEventLaunch, &launches);
+    const bool own = !BotMachine(reinterpret_cast<uint32_t>(sm));
+    if (own) buffs::superk::BeforeLaunch(reinterpret_cast<uint32_t>(sm));   // Super Kinesis: an impaling throw's power
+    launchHook.thiscall<void>(sm);
+    if (own) buffs::superk::AfterLaunch();
+}
 void* __fastcall OnCtor(void* sm, void*, uint32_t a, uint32_t b) {
     void* result = ctorHook.thiscall<void*>(sm, a, b);
     const uint32_t machine = reinterpret_cast<uint32_t>(sm);

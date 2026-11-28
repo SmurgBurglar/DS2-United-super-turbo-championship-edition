@@ -58,6 +58,13 @@ extern "C" IMAGE_DOS_HEADER __ImageBase;   // this module, for the lobby build i
 #include "generated_death_messages.h"   // the messages a level expects from its enemies
 #include "generated_fx_colors.h"        // [Visuals] effect and blood colours
 #include "spawn_watchdog.h"             // the state machine layout (the laser diagnostics read the owner's states)
+#include "stats.h"                      // [PlayerStats]: the host's settings for everyone (runtime_coop_statsync.inc); here, outside every namespace
+#include "coop_ticket.h"                // join tickets: a published host checks them (runtime_coop_lobby.inc)
+#include "coop_upnp_com.h"              // router ports by UPnP (runtime_coop_upnp.inc): Windows COM headers, outside every namespace
+#include <ctime>
+#include <new>
+#include "coop_suit_stats.h"               // [Suits] DlcLikeEngineering (runtime_coop_suitstats.inc)
+#include "coop_marker_model.h"            // the power-up beacon's Marker (runtime_coop_overlay.inc); model CC BY 4.0, thing:3497406
 
 namespace {
 using Guid = std::array<unsigned, 4>;
@@ -573,11 +580,44 @@ extern "C" __declspec(dllexport) void __cdecl DS2Coop_SurvivalZone(int state, un
 extern "C" __declspec(dllexport) void __cdecl DS2Coop_SurvivalMarks(const float* xyz, const int* golden, int count) {
     coop::marks::SetCapsules(xyz, golden, count);
 }
+// Power-ups ([Buffs], runtime_coop_buffs.inc). The host's or a solo director: the drops standing
+// now, count x {x, y, z} and their buff (survival_buffs::Buff), every tick; drawn as beacons here
+// and sent to the partners. Any thread.
+extern "C" __declspec(dllexport) void __cdecl DS2Coop_SurvivalBuffMarks(const float* xyz, const int* kinds, int count) {
+    coop::buffs::SetLocalMarks(xyz, kinds, count);
+}
+// The host's or a solo director: a buff was taken (ms for the timed ones). Every machine gets it.
+extern "C" __declspec(dllexport) void __cdecl DS2Coop_SurvivalBuff(int buff, int ms) {
+    coop::buffs::HostActivate(buff, ms, -1);
+}
+// A personal buff (the Hand Cannon) for the machine that took it: 0 the host, 1.. the partners.
+extern "C" __declspec(dllexport) void __cdecl DS2Coop_SurvivalBuffFor(int buff, int ms, int machine) {
+    coop::buffs::HostActivate(buff, ms, machine);
+}
+// The partners' Isaacs as DS2Coop_PartnerPositions, with each one's machine number. Any thread.
+extern "C" __declspec(dllexport) int __cdecl DS2Coop_PartnerTargets(float* xyz, int* machines, int max) {
+    return coop::PartnerTargets(xyz, machines, max);
+}
+// Every machine's director: how many Max Ammo asks so far (it drops ammo at its own Isaac's feet
+// for each new one). Any thread.
+extern "C" __declspec(dllexport) int __cdecl DS2Coop_BuffAmmoAsks() {
+    return static_cast<int>(InterlockedCompareExchange(&coop::buffs::ammoAsks, 0, 0));
+}
+// [Buffs] MeleeOnly: did a human's own body (a punch, a stomp, a swing) kill this enemy in the last
+// 3 s? The director asks when it counts the kill. Any thread.
+extern "C" __declspec(dllexport) int __cdecl DS2Coop_MeleeKill(unsigned entity) {
+    return coop::buffs::WasMeleeKill(entity);   // 2: the killer is this machine's berserker
+}
 // The last enemies of a wave, count x {x, y, z} (0 clears): marked here and sent to the
 // partners. Any thread (the director).
 extern "C" __declspec(dllexport) void __cdecl DS2Coop_SurvivalEnemyMarks(const float* xyz, int count) {
     coop::marks::SetEnemies(xyz, count);
     coop::survnet::QueueEnemies(xyz, count);
+}
+// 0.189: milliseconds since any player (this machine or a partner) last had the store open (the
+// RIG's store page or the store panel); -1: never. The director ends a quiet break early with it.
+extern "C" __declspec(dllexport) int __cdecl DS2Coop_StoreOpenAgoMs() {
+    return coop::survnet::StoreOpenAgoMs(GetTickCount());
 }
 // The partners' Isaacs (fresh state packets only), count x {x, y, z}.
 extern "C" __declspec(dllexport) int __cdecl DS2Coop_PartnerPositions(float* out, int max) {

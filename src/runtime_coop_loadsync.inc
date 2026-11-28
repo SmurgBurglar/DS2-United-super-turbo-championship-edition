@@ -555,6 +555,7 @@ void BeginHold(DWORD now) {
 // Game thread, the LevelManager tick while the loading screen is up.
 bool OkToStartInner(void* self) {
     InterlockedIncrement(&asks);
+    padpanels::LoadingTick(GetTickCount());   // the panels, when the frame tick stands still here
     const bool native = okHook.thiscall<bool>(self);
     if (!native) { InterlockedIncrement(&notReady); if (state != kHeld && state != kLoading) EnterLoading(); return false; }
     const DWORD now = GetTickCount();

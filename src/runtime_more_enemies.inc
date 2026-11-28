@@ -1156,6 +1156,7 @@ void ResetExtraAreas() {
     std::fill(extraAreaMisses.begin(), extraAreaMisses.end(), 0);
 }
 
+namespace stats { void Tick(); }   // runtime_stats.inc, included after this file: [PlayerStats]
 // Game thread, from the tick: an area rule fires once when the player is
 // within its radius of the spot.
 void ExtraAreaTick() {
@@ -1239,6 +1240,8 @@ void ExtraAreaTick() {
 // the placement key and the area rules ride along with it.
 void DrainDeferredRepeats() {
     if (survivalMachineTick) survivalMachineTick();
+    if (broodTick) broodTick();
+    stats::Tick();   // [PlayerStats]: four times a second, your guns and suit
     RecheckStreamGraph();
     placement::Poll();
     ExtraAreaTick();

@@ -22,7 +22,8 @@ the patch and builds `build\markerpatch-united\dinput8.dll`.
 
 When the game folder has no `MarkerPatch.ini`, the edition writes one on the first start with
 the MarkerPatch 3.2.0 defaults (`MarkerPatch.ini` in this folder, embedded by
-`tools\embed_markerpatch_ini.py`), the options above set to 0. The official MarkerPatch only
+`tools\embed_markerpatch_ini.py`), the options above set to 0 and `SkipIntro = 1` (the intro
+video skipped). The official MarkerPatch only
 reads the file, which its own zip brings along.
 
 `LoadASIPlugins` is always on (United is an ASI plugin), and the loader skips any

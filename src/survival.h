@@ -5,6 +5,8 @@
 // spawn queue, pacing, spawn point rules and scoring, the stuck verdict, the
 // reward split and the best-wave file. No game memory is touched here.
 #include "survival_rewards.h"
+#include "survival_buffs.h"
+#include "survival_curses.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -216,6 +218,13 @@ inline Substitution Substitute(const std::string& family, const std::set<std::st
 // --- waves ---
 enum class Path : uint8_t { Any, Vent, Direct };
 inline const char* PathName(Path p) { return p == Path::Vent ? "vent" : p == Path::Direct ? "direct" : "any"; }
+// The vent shortcut (Config::ventShortcutMeters): one tick for one enemy. `since` is its own
+// clock: when it became far and unseen (0 = not). True when it has been both for waitMs.
+inline bool ShortcutDue(float nearestLiving, float meters, bool seen, uint32_t& since, uint32_t now, uint32_t waitMs) {
+    if (meters <= 0.0f || nearestLiving <= meters || seen) { since = 0; return false; }
+    if (!since) since = now ? now : 1;
+    return static_cast<int32_t>(now - since) >= static_cast<int32_t>(waitMs);   // a clock started at tick 0 reads 1
+}
 inline bool ParsePath(const std::string& text, Path& out) {
     const std::string t = LowerText(Trim(text));
     if (t.empty() || t == "any") { out = Path::Any; return true; }
@@ -302,10 +311,13 @@ inline bool ParseEntries(const std::string& text, std::vector<Entry>& out, std::
 
 // --- configuration ---
 struct Config {
+    survival_buffs::Config buffs;   // [Buffs]: power-up drops in the game modes
+    survival_curses::Config curses; // [Curses]: some survival waves are cursed
     bool enabled = false;
     std::string map = "mp_bombRun";
     unsigned startDelayS = 20, startKey = 0;
-    unsigned maxAlive = 15, intervalMs = 1500, waveStartDelayMs = 2500, pauseS = 20;
+    unsigned maxAlive = 15, intervalMs = 1500, waveStartDelayMs = 2500, pauseS = 40;   // 0.189: 40 s breaks
+    unsigned supplyEvery = 5;   // supplies drop after every this many survival waves (1: each wave)
     unsigned gameOverS = 10;    // every player down: the game over shows this long, then the next run arms
     unsigned restartOnGameOver = 1;   // then the map reloads from its checkpoint (MP maps), else the next run arms on it
     float minDistance = 12.0f, botMinDistance = 8.0f, maxDistance = 25.0f, idealDistance = 16.0f, floorBand = 12.0f, maxPathFactor = 2.2f, otherFloorBonus = 2.0f;
@@ -322,6 +334,12 @@ struct Config {
     float catchUpMeters = 50.0f;   // an enemy this far from every living player is queued again near them; 0 = off
     float catchUpMetersFour = 40.0f;   // the same with four real players (linear per player, bots do not count)
     unsigned catchUpMs = 0;        // for this long first; 0 = at once
+    // The vent shortcut: an enemy this far from every living player, out of their sight for
+    // ventShortcutMs, goes into the vents and comes out of one near them (its kind needs a
+    // vent spawner on the map). In every game mode; in Versus only with ventShortcutVersus.
+    float ventShortcutMeters = 20.0f;   // 0 = off
+    unsigned ventShortcutMs = 3000;
+    bool ventShortcutVersus = true;
     // [Cleanup] on the MP maps: what would pile up in a long run
     bool cleanupKills = true, cleanupFades = true, pickupCap = true;
     unsigned cleanupDelayMs = 3000, fadeStallMs = 3000, maxPickups = 40, pickupHardMax = 80, pickupMinAgeS = 60;
@@ -344,17 +362,30 @@ struct Config {
     unsigned pregnantPercent = 20;     // a pregnant comes as the Severed pregnant (0 = never)
     unsigned navReserveKiB = 96;
     unsigned rewardAmmoPerGun = 2, rewardMedPacks = 1, rewardMedSize = 1, rewardCredits = 1000, rewardStasis = 1;
+    // 0.188: the supply pack, after every survival wave without the supplies (the user: every
+    // round except those ending in 0 and 5): ammo per carried gun and med packs
+    bool packOn = true;
+    unsigned packAmmoPerGun = 2, packMedMedium = 1, packMedSmall = 1;
+    // 0.189: SupplyPattern=1: the wave's supplies after waves ending in 5, the supply drop with a
+    // power node and a large med pack after waves ending in 0, the pack after the others
+    bool supplyPattern = true;
+    // 0.189: the break ends early while nobody has the store open: a notice from BreakNoticeSeconds,
+    // the end from BreakEarlySeconds once nobody had it open for BreakIdleSeconds straight
+    bool breakEarly = true;
+    unsigned breakNoticeS = 15, breakEarlyS = 20, breakIdleS = 5;
     unsigned endlessFrom = 4, endlessTo = 9, endlessGrowthPercent = 20, bossEvery = 10;
-    bool notices = true;
+    bool notices = false;
     bool hud = true;            // the status line on the co-op overlay instead of RIG notices
     unsigned noticeGapMs = 4000;
     unsigned showLastEnemies = 3;   // this many left (nothing more to spawn): marked on screen
     unsigned logSpawnLines = 300;
     // [Escalation]: from FromWave on every wave hardens the run (the boss fight of
     // wave 10 is the last normal one). Percentages per wave past FromWave - 1.
+    bool escEnabled = false;                                 // [Escalation] Enabled (28.11.: off: every wave as hard as the first)
     unsigned escFromWave = 11;
     unsigned escEnhancedPerWave = 5;                         // chance an enemy with an enhanced variant comes as one
     unsigned escEnhancedMax = 60;                            // ... at most (20.10.: from wave 21 every slasher was an oracle)
+    bool escAllEnhanced = false;                             // [Escalation] AllEnhanced: every enemy with an enhanced variant comes as one, from wave 1
     unsigned escHealthPerWave = 3;                           // health and limb health
     unsigned escHealthMax = 60;                              // ... at most (20.10.: 623 health on a wave 23 oracle, 22 a hit)
     unsigned escOracleShare = 35, escOracleMaxAlive = 3;     // of the enhanced slashers, oracle twitchers at most this share and this many alive
@@ -451,8 +482,9 @@ inline Config ParseConfig(const std::string& text) {
     c.maxAlive = UnsignedOr(ini, s, "MaxAlive", 15, 1, 30, c);
     c.intervalMs = UnsignedOr(ini, s, "SpawnIntervalMs", 1500, 250, 60000, c);
     c.waveStartDelayMs = UnsignedOr(ini, s, "WaveStartDelayMs", 2500, 0, 60000, c);
-    c.pauseS = UnsignedOr(ini, s, "PauseSeconds", 20, 0, 600, c);
+    c.pauseS = UnsignedOr(ini, s, "PauseSeconds", 40, 0, 600, c);
     c.gameOverS = UnsignedOr(ini, s, "GameOverSeconds", 10, 3, 120, c);
+    c.supplyEvery = UnsignedOr(ini, s, "SupplyEveryWaves", 5, 1, 100, c);
     c.restartOnGameOver = UnsignedOr(ini, s, "RestartOnGameOver", 1, 0, 1, c);
     c.minDistance = FloatOr(ini, s, "MinDistance", 12.0f, 6.0f, 60.0f, c);
     c.maxDistance = FloatOr(ini, s, "MaxDistance", 25.0f, 8.0f, 80.0f, c);
@@ -479,6 +511,13 @@ inline Config ParseConfig(const std::string& text) {
     c.catchUpMeters = FloatOr(ini, s, "CatchUpMeters", 50.0f, 0.0f, 500.0f, c);
     c.catchUpMetersFour = FloatOr(ini, s, "CatchUpMetersFour", 40.0f, 0.0f, 500.0f, c);
     c.catchUpMs = UnsignedOr(ini, s, "CatchUpSeconds", 0, 0, 120, c) * 1000u;
+    c.ventShortcutMeters = FloatOr(ini, s, "VentShortcutMeters", 20.0f, 0.0f, 200.0f, c);
+    if (c.ventShortcutMeters > 0.0f && c.ventShortcutMeters < 10.0f) {
+        c.warnings.push_back("VentShortcutMeters below 10 would pull enemies out of the fight; raised to 10");
+        c.ventShortcutMeters = 10.0f;
+    }
+    c.ventShortcutMs = static_cast<unsigned>(FloatOr(ini, s, "VentShortcutSeconds", 3.0f, 0.0f, 60.0f, c) * 1000.0f);
+    c.ventShortcutVersus = UnsignedOr(ini, s, "VentShortcutVersus", 1, 0, 1, c) != 0;
     {
         const char* k = "Cleanup";
         c.cleanupKills = UnsignedOr(ini, k, "StuckCorpseDelete", 1, 0, 1, c) != 0;
@@ -528,20 +567,31 @@ inline Config ParseConfig(const std::string& text) {
     c.rewardMedSize = UnsignedOr(ini, s, "RewardMedPackSize", 1, 0, 2, c);
     c.rewardCredits = UnsignedOr(ini, s, "RewardCredits", 1000, 0, 100000, c);
     c.rewardStasis = UnsignedOr(ini, s, "RewardStasis", 1, 0, 10, c);
+    c.packOn = UnsignedOr(ini, s, "SupplyPack", 1, 0, 1, c) != 0;
+    c.supplyPattern = UnsignedOr(ini, s, "SupplyPattern", 1, 0, 1, c) != 0;
+    c.breakEarly = UnsignedOr(ini, s, "BreakEndsEarly", 1, 0, 1, c) != 0;
+    c.breakNoticeS = UnsignedOr(ini, s, "BreakNoticeSeconds", 15, 0, 600, c);
+    c.breakEarlyS = UnsignedOr(ini, s, "BreakEarlySeconds", 20, 0, 600, c);
+    c.breakIdleS = UnsignedOr(ini, s, "BreakIdleSeconds", 5, 1, 120, c);
+    c.packAmmoPerGun = UnsignedOr(ini, s, "SupplyPackAmmoPerGun", 2, 0, 10, c);
+    c.packMedMedium = UnsignedOr(ini, s, "SupplyPackMedMedium", 1, 0, 10, c);
+    c.packMedSmall = UnsignedOr(ini, s, "SupplyPackMedSmall", 1, 0, 10, c);
     c.endlessFrom = UnsignedOr(ini, s, "EndlessCycleFrom", 4, 1, kMaxWaves, c);
     c.endlessTo = UnsignedOr(ini, s, "EndlessCycleTo", 9, 1, kMaxWaves, c);
     c.endlessGrowthPercent = UnsignedOr(ini, s, "EndlessGrowthPercent", 20, 0, 200, c);
     c.bossEvery = UnsignedOr(ini, s, "BossEvery", 10, 0, kMaxWaves, c);
-    c.notices = UnsignedOr(ini, s, "Notices", 1, 0, 1, c) != 0;
+    c.notices = UnsignedOr(ini, s, "Notices", 0, 0, 1, c) != 0;
     c.hud = UnsignedOr(ini, s, "Hud", 1, 0, 1, c) != 0;
     c.noticeGapMs = UnsignedOr(ini, s, "NoticeGapMs", 4000, 1000, 60000, c);
     c.showLastEnemies = UnsignedOr(ini, s, "ShowLastEnemies", 3, 0, 8, c);
     c.logSpawnLines = UnsignedOr(ini, s, "LogSpawnLines", 300, 0, 5000, c);
     {
         const char* e = "Escalation";
+        c.escEnabled = UnsignedOr(ini, e, "Enabled", 0, 0, 1, c) != 0;
         c.escFromWave = UnsignedOr(ini, e, "FromWave", 11, 1, 1000, c);
         c.escEnhancedPerWave = UnsignedOr(ini, e, "EnhancedPerWave", 5, 0, 100, c);
         c.escEnhancedMax = UnsignedOr(ini, e, "EnhancedMax", 60, 0, 100, c);
+        c.escAllEnhanced = UnsignedOr(ini, e, "AllEnhanced", 0, 0, 1, c) != 0;
         c.escHealthPerWave = UnsignedOr(ini, e, "HealthPerWave", 3, 0, 100, c);
         c.escHealthMax = UnsignedOr(ini, e, "HealthMax", 60, 0, 1000, c);
         c.escOracleShare = UnsignedOr(ini, e, "OracleShare", 35, 0, 100, c);
@@ -723,6 +773,77 @@ inline Config ParseConfig(const std::string& text) {
             if (!rule.only.empty() || !rule.without.empty()) c.mapFamilies[LowerText(map)] = rule;
         }
     }
+    {
+        const char* k = "Curses";
+        auto& cu = c.curses;
+        cu.enabled = UnsignedOr(ini, k, "Enabled", 1, 0, 1, c) != 0;
+        cu.decades = UnsignedOr(ini, k, "Schedule", 1, 0, 1, c) != 0;
+        cu.fromWave = UnsignedOr(ini, k, "FromWave", 5, 1, 1000, c);
+        cu.everyWaves = UnsignedOr(ini, k, "EveryWaves", 5, 1, 1000, c);
+        cu.seed = UnsignedOr(ini, k, "Seed", 0, 0, 1000000, c);
+        static const char* const kCurseKeys[survival_curses::kCurseCount] = {"Frail", "ThickSkin", "Drought", "Poverty", "StasisJam", "Horde", "Phantom", "Twitchy", "PlayTime", "Pop", "Hunted", "Miasma", "Regeneration"};
+        for (unsigned i = 0; i < survival_curses::kCurseCount; ++i) cu.weights[i] = UnsignedOr(ini, k, kCurseKeys[i], cu.weights[i], 0, 100, c);
+        cu.frailPercent = UnsignedOr(ini, k, "FrailDamage", 200, 100, 1000, c);
+        cu.thickSkinPercent = UnsignedOr(ini, k, "ThickSkinDamage", 50, 5, 100, c);
+        cu.povertyPercent = UnsignedOr(ini, k, "PovertyPrices", 200, 100, 1000, c);
+        cu.stasisPercent = UnsignedOr(ini, k, "StasisJamPercent", 25, 0, 100, c);
+        cu.hordeExtra = UnsignedOr(ini, k, "HordeExtra", 50, 0, 300, c);
+        cu.twitchySpeed = UnsignedOr(ini, k, "TwitchySpeed", 250, 110, 1000, c);
+        cu.twitchySpread = UnsignedOr(ini, k, "TwitchySpeedSpread", 20, 0, 90, c);
+        auto range = [&](const char* lo, const char* hi, unsigned& a, unsigned& b, unsigned dlo, unsigned dhi, unsigned maxMs) {
+            a = UnsignedOr(ini, k, lo, dlo, 50, maxMs, c);
+            b = UnsignedOr(ini, k, hi, dhi, 50, maxMs, c);
+            if (b < a) b = a;
+        };
+        range("TwitchyBurstMinMs", "TwitchyBurstMaxMs", cu.twitchyBurstMinMs, cu.twitchyBurstMaxMs, 250, 1100, 10000);
+        range("TwitchyGapMinMs", "TwitchyGapMaxMs", cu.twitchyGapMinMs, cu.twitchyGapMaxMs, 1800, 6000, 60000);
+        cu.twitchyQuickChance = UnsignedOr(ini, k, "TwitchyQuickChance", 25, 0, 100, c);
+        range("TwitchyQuickMinMs", "TwitchyQuickMaxMs", cu.twitchyQuickMinMs, cu.twitchyQuickMaxMs, 500, 1200, 60000);
+        range("TwitchyFirstMinMs", "TwitchyFirstMaxMs", cu.twitchyFirstMinMs, cu.twitchyFirstMaxMs, 800, 4500, 60000);
+        cu.twitchyCalmMeters = FloatOr(ini, k, "TwitchyCalmMeters", 3.0f, 0.0f, 30.0f, c);
+        cu.twitchyNearPercent = UnsignedOr(ini, k, "TwitchyNearPercent", 40, 0, 100, c);
+        cu.twitchyCalmHitMs = UnsignedOr(ini, k, "TwitchyCalmAfterHitMs", 2000, 0, 30000, c);
+        cu.playTimePercent = UnsignedOr(ini, k, "PlayTimePercent", 200, 100, 500, c);
+        cu.levels = UnsignedOr(ini, k, "Levels", 1, 0, 1, c) != 0;
+        cu.levelBase = UnsignedOr(ini, k, "LevelBasePercent", 15, 1, 100, c);
+        cu.levelStep = UnsignedOr(ini, k, "LevelStepPercent", 5, 0, 100, c);
+        cu.permanentFrom = UnsignedOr(ini, k, "PermanentFromLevel", 5, 2, 100, c);
+        cu.permanentStart = UnsignedOr(ini, k, "PermanentStartPercent", 5, 1, 100, c);
+        cu.permanentStep = UnsignedOr(ini, k, "PermanentStepPercent", 5, 0, 100, c);
+        cu.permanentCap = UnsignedOr(ini, k, "PermanentCapPercent", 50, 1, 100, c);
+        cu.huntersCap = UnsignedOr(ini, k, "HuntersCap", 6, 1, 20, c);
+        cu.popSpeedPercent = UnsignedOr(ini, k, "PopSpeedPercent", 150, 50, 300, c);
+        cu.popCrawlerPercent = UnsignedOr(ini, k, "PopCrawlerPercent", 300, 0, 1000, c);
+    }
+    {
+        const char* b = "Buffs";
+        auto& bf = c.buffs;
+        bf.enabled = UnsignedOr(ini, b, "Enabled", 1, 0, 1, c) != 0;
+        bf.dropPercent = FloatOr(ini, b, "DropChance", 3.0f, 0.0f, 100.0f, c);
+        bf.cooldownMs = UnsignedOr(ini, b, "CooldownSeconds", 20, 0, 600, c) * 1000u;
+        bf.maxOnMap = UnsignedOr(ini, b, "MaxOnMap", 2, 1, survival_buffs::kMaxDrops, c);
+        bf.lifeMs = UnsignedOr(ini, b, "LifeSeconds", 30, 5, 600, c) * 1000u;
+        bf.pickupMeters = FloatOr(ini, b, "PickupMeters", 1.6f, 0.5f, 5.0f, c);
+        bf.durationMs = UnsignedOr(ini, b, "DurationSeconds", 30, 5, 300, c) * 1000u;
+        bf.ammoPerGun = UnsignedOr(ini, b, "AmmoPerGun", 4, 1, 12, c);
+        bf.handCannonMs = UnsignedOr(ini, b, "HandCannonSeconds", 30, 5, 600, c) * 1000u;
+        bf.superStasisMs = UnsignedOr(ini, b, "SuperStasisSeconds", 20, 3, 120, c) * 1000u;
+        static const char* const kWeightKeys[survival_buffs::kBuffCount] = {"EndlessMag", "SuperStasis", "DoublePoints", "Invulnerable", "Berserk", "HandCannon", "SuperKinesis", "PowerNodeWeight", "Chaos", "SeeNoEvil"};
+        for (unsigned i = 0; i < survival_buffs::kBuffCount; ++i) bf.weights[i] = UnsignedOr(ini, b, kWeightKeys[i], bf.weights[i], 0, 100, c);
+        bf.weights[survival_buffs::kPowerNode - 1] = 0;   // the Power Node has its own roll (PowerNodePercent)
+        bf.versus = UnsignedOr(ini, b, "Versus", 0, 0, 1, c) != 0;
+        bf.meleeOnly = UnsignedOr(ini, b, "MeleeOnly", 0, 0, 1, c) != 0;
+        bf.berserkMelee = FloatOr(ini, b, "BerserkMeleeDamage", 8.0f, 1.0f, 20.0f, c);
+        bf.meleeDropBoost = FloatOr(ini, b, "MeleeDropBoost", 3.0f, 1.0f, 20.0f, c);
+        bf.powerNodePercent = FloatOr(ini, b, "PowerNodePercent", 0.5f, 0.0f, 100.0f, c);
+        bf.superKinesis = FloatOr(ini, b, "SuperKinesisDamage", 8.0f, 1.0f, 20.0f, c);
+        unsigned total = 0;
+        for (unsigned w : bf.weights) total += w;
+        if (bf.enabled && !total) {
+            c.warnings.push_back("[Buffs] every weight is 0: no drops");
+            bf.enabled = false;
+        }
+    }
     return c;
 }
 // Whether [MapFamilies] lets this family come on this map (no rule: every family).
@@ -831,8 +952,9 @@ inline Wave WaveFor(unsigned n, const Config& c) {
 
 // --- escalation ---
 // How far into the escalation wave n is: 0 up to FromWave - 1, then 1, 2, ...
-inline unsigned EscLevel(unsigned wave, const Config& c) { return wave >= c.escFromWave ? wave - c.escFromWave + 1 : 0; }
+inline unsigned EscLevel(unsigned wave, const Config& c) { return c.escEnabled && wave >= c.escFromWave ? wave - c.escFromWave + 1 : 0; }
 inline unsigned EnhancedChance(unsigned wave, const Config& c) {
+    if (c.escAllEnhanced) return 100;   // 27.11. (13): enhanced enemies instead of the regular ones
     const unsigned v = EscLevel(wave, c) * c.escEnhancedPerWave;
     return v > c.escEnhancedMax ? c.escEnhancedMax : v;
 }
@@ -846,6 +968,7 @@ inline unsigned ClockEscWave(unsigned stage, const Config& c) {
     return c.escClockStages > 1 ? (stage + c.escClockStages - 1) / c.escClockStages : stage;
 }
 inline unsigned ClockEnhancedChance(unsigned stage, const Wave& w, const Config& c) {
+    if (c.escAllEnhanced) return 100;
     const unsigned v = EnhancedChanceFor(ClockEscWave(stage, c), w, c);
     return v > c.escClockEnhancedMax ? c.escClockEnhancedMax : v;
 }

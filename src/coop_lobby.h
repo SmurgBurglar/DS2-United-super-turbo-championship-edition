@@ -7,7 +7,9 @@
 // does not forward a ghost, so player bodies need a full mesh. Plain UDP on
 // [Coop] Port + kLobbyPortOffset, next to the game's TNL port and the data channel.
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <string>
 
 namespace coop_lobby {
 
@@ -29,7 +31,9 @@ inline bool IsArenaCode(int map) { return map >= kArenaFlag && map < kNoMap; }
 inline uint8_t ArenaCode(unsigned arenaIndex) { return arenaIndex < kNoMap - kArenaFlag ? static_cast<uint8_t>(kArenaFlag | arenaIndex) : kNoMap; }
 inline int ArenaIndexOf(int map) { return IsArenaCode(map) ? map & ~kArenaFlag : -1; }
 
-enum class Type : uint8_t { Hello = 1, Welcome = 2, Launch = 3, Bye = 4, Full = 5, Mismatch = 6 };
+// Denied: a published host that takes only joiners with a directory ticket (TicketPacket) had none
+// valid from this address.
+enum class Type : uint8_t { Hello = 1, Welcome = 2, Launch = 3, Bye = 4, Full = 5, Mismatch = 6, Denied = 7 };
 
 #pragma pack(push, 1)
 struct RosterEntry { uint32_t ip = 0; uint16_t gamePort = 0; uint8_t machine = 0, pad = 0; };
@@ -80,7 +84,36 @@ inline Packet Make(Type type, uint32_t token, uint32_t seq, uint16_t gamePort, u
 inline bool Parse(const void* data, int length, Packet& out) {
     if (length != static_cast<int>(sizeof(Packet))) return false;
     std::memcpy(&out, data, sizeof(Packet));
-    return out.magic == kMagic && out.version == kVersion && out.type >= 1 && out.type <= 6;
+    return out.magic == kMagic && out.version == kVersion && out.type >= 1 && out.type <= 7;
+}
+
+// The join ticket a joiner that came through the server browser sends with its hellos (its own
+// packet, so the lobby packet's layout and its version handling stay as they are). The host
+// checks it with coop_ticket::Check and remembers the address it came from.
+constexpr uint32_t kTicketMagic = 0x544B4354;   // 'TCKT'
+#pragma pack(push, 1)
+struct TicketPacket {
+    uint32_t magic = kTicketMagic;
+    uint8_t version = 1;
+    char ticket[123]{};
+};
+#pragma pack(pop)
+static_assert(sizeof(TicketPacket) == 128, "ticket packet size");
+inline TicketPacket MakeTicket(const char* ticket) {
+    TicketPacket t;
+    if (ticket) std::snprintf(t.ticket, sizeof(t.ticket), "%s", ticket);
+    return t;
+}
+// The ticket text, or false: the right size and magic, a terminated printable string.
+inline bool ParseTicket(const void* data, int length, std::string& out) {
+    if (!data || length != static_cast<int>(sizeof(TicketPacket))) return false;
+    TicketPacket t;
+    std::memcpy(&t, data, sizeof(t));
+    if (t.magic != kTicketMagic || t.version != 1 || !std::memchr(t.ticket, 0, sizeof(t.ticket))) return false;
+    for (const char* c = t.ticket; *c; ++c)
+        if (*c < 0x21 || *c > 0x7E) return false;
+    out = t.ticket;
+    return !out.empty();
 }
 // A lobby packet of another version (an older or newer build): its version, else -1.
 inline int OtherVersion(const void* data, int length) {
@@ -292,6 +325,7 @@ struct Joiner {
         if (state == State::Idle || state == State::Launched || state == State::Refused) return false;
         const Type t = static_cast<Type>(p.type);
         if (t == Type::Full) { state = State::Refused; refusal = "the host's lobby is full"; return false; }
+        if (t == Type::Denied) { state = State::Refused; refusal = "the host only lets in players who join through the server browser (no valid join ticket)"; return false; }
         if (t == Type::Bye) {
             if (!token || p.token == token) { state = State::Refused; refusal = "the host closed the lobby"; }
             return false;

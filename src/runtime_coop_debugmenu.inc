@@ -20,10 +20,14 @@
 //   hooked on first use), infinite stasis, full health, stasis refill, credits,
 //   power nodes.
 namespace gamemode { int RequestRestart(); }   // runtime_coop_gamemode.inc
+namespace browser { void CloseForOther(const char* why); }   // runtime_coop_browser.inc: one panel at a time on the overlay
 namespace debugmenu {
 bool enabled = true, installed = false, holdSaves = true;
 FILE* logOut = nullptr;   // the plugin log, kept open for the session
 int key = VK_INSERT;
+bool padHold = true;   // [Debug] PadHold: held Y on a controller opens it
+// [Debug] PadBlockScreens: the game's settings screens (Flash screen ids), where the holds stay off
+constexpr const char* kPadBlockDefault = "PC05,PC06,PC07,PC08,PC09,PC11,PC12,PC13,PC14,PC15,SP01,SP02,SP04,SP07";
 int32_t creditStep = 10000, nodeStep = 5;
 constexpr uint32_t kConfirmMs = 3000, kStatusMs = 4000;
 constexpr int kRowsShown = 10;
@@ -81,6 +85,14 @@ void __fastcall OnHandleDamage(void* component, void*, const void* damage) {
         const uint32_t isaac = static_cast<uint32_t>(InterlockedCompareExchange(&godPlayer, 0, 0));
         if (isaac && Read(c + hits::kComponentOwner, &owner, 4) && owner == isaac) { InterlockedIncrement(&godHits); return; }
     }
+    // Power-ups (runtime_coop_buffs.inc): Invulnerable shields this machine's own Isaac.
+    // The menu's tick may be off ([Debug] Enabled=0), so slot 0 is asked when it has no Isaac.
+    if (buffs::Shielded()) {
+        const uint32_t c = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(component));
+        uint32_t owner = 0, isaac = static_cast<uint32_t>(InterlockedCompareExchange(&godPlayer, 0, 0));
+        if (!isaac) isaac = LocalSlotZeroEntity();
+        if (isaac && Read(c + hits::kComponentOwner, &owner, 4) && owner == isaac) { InterlockedIncrement(&buffs::shieldHits); return; }
+    }
     damageHook.thiscall<void>(component, damage);
 }
 bool HookDamage() {
@@ -109,6 +121,69 @@ bool FullHealth(uint32_t player, float& before, float& max) {
     if (!hc || !Read(hc + hits::kHealthCurrent, &before, 4) || !Read(hc + hits::kHealthMax, &max, 4) || !(max > 0.0f) || !std::isfinite(max)) return false;
     return WriteBytes(hc + hits::kHealthCurrent, &max, 4);
 }
+namespace modelscale { void Use(uint32_t player); }   // below: the Model scale row
+}  // namespace debugmenu
+namespace rigcolor { extern volatile bool dumpOn; extern volatile LONG dumpCount; const char* DumpToggle(char* out, size_t size); }   // runtime_coop_rigcolor.inc (0.204)
+namespace buffs { namespace curseicons { extern bool running, wanted, storeTest; const char* Start(char* out, size_t size); const char* StoreToggle(char* out, size_t size); } }
+namespace buffs { namespace ghostair { extern bool running; const char* Start(char* out, size_t size); } }
+namespace buffs { namespace fxtest { extern int pick; int Count(); const char* Next(char* out, size_t size); const char* NextColour(char* out, size_t size); const char* ColourName(); } }   // runtime_coop_buffs.inc: the effect test
+namespace debugmenu {
+void AskDirector(int command, int value, const char* what);   // below: the director through DS2Survival_Admin
+extern int familyCount;   // below: the director's enemy families (the crawler rider looks for the crawler)
+extern char familyNames[24][24];
+static_assert(coop_debug::CheatBuff(coop_debug::kPowerMaxAmmo) == survival_buffs::kMaxAmmo && coop_debug::CheatBuff(coop_debug::kPowerNuke) == survival_buffs::kNuke &&
+                  coop_debug::CheatBuff(coop_debug::kPowerDoublePoints) == survival_buffs::kDoublePoints &&
+                  coop_debug::CheatBuff(coop_debug::kPowerInvulnerable) == survival_buffs::kInvulnerable &&
+                  coop_debug::CheatBuff(coop_debug::kPowerHandCannon) == survival_buffs::kHandCannon &&
+                  coop_debug::CheatBuff(coop_debug::kPowerBerserk) == survival_buffs::kBerserk &&
+                  coop_debug::CheatBuff(coop_debug::kPowerSuperKinesis) == survival_buffs::kSuperKinesis &&
+                  coop_debug::CheatBuff(coop_debug::kPowerChaos) == survival_buffs::kChaos &&
+                  coop_debug::CheatBuff(coop_debug::kPowerCloak) == survival_buffs::kCloak,
+              "the cheat menu's power-up rows follow survival_buffs.h");
+bool twitchyCheat = false;   // the director's TWITCHY forced on (the host's)
+}  // namespace debugmenu
+namespace buffs { namespace superk { extern int zoneCheat; } namespace limbglow { extern int pick; const char* Next(char* out, size_t size); } namespace rider { bool Toggle(int crawlerFamily, char* out, size_t size); extern int riders; extern bool on; } }   // runtime_coop_buffs.inc: the zone Super Kinesis rips (-1: its own pick)
+namespace debugmenu {
+// The game's text icons (deadspace2.exe's table at [ARW_RIGHT] .. [LSBottom]) and its action names,
+// four a page in the tutorial box, each after its name ("Icon test" row, 27.11. (10), (13))
+static const char* const kIconTokens[] = {
+    "[LDUp]", "[LDRight]", "[LDDown]", "[LDLeft]", "[RDUp]", "[RDRight]", "[RDDown]", "[RDLeft]",
+    "[LSTop]", "[LSBottom]", "[RSTop]", "[RSBottom]", "[LStick]", "[RStick]", "[Start]", "[Select]",
+    "[Mouse]", "[MOUSE]", "[MOUSE_LEFT]", "[MOUSE_RIGHT]", "[MOUSE_UP]", "[MOUSE_DOWN]", "[MOUSE_SCRLUP]", "[MOUSE_SCRLDN]",
+    "[LMB]", "[RMB]", "[MMB]", "[MB4]", "[MB5]", "[MB6]", "[MB7]", "[MB8]",
+    "[ARW_UP]", "[ARW_DOWN]", "[ARW_LEFT]", "[ARW_RIGHT]", "[ARW_LT_RT]", "[ARW_UP_DN]", "[ARW_ALL]", "[RStick]+[RStick]",
+    "[Kinesis]", "[Stasis]", "[Fire]", "[Reload]", "[Aim_Mode]", "[Run]", "[Stomp]", "[Punch]",
+    "[Quick_Health]", "[Quick_Stasis]", "[Switch_Weapon]", "[Activate]", "[Store]", "[RIG_Toggle]", "[Breadcrumbs]", "[Secondary]",
+    "[Look]", "[Movement]", "[ZeroG_Jump]", "[ZeroG_Realign]", "[QuickTurn]", "[Use]", "[Back]", "[Continue]",
+    "[Select]", "[Navigate]", "[Exit_Rig]", "[RIG_Left]", "[RIG_Right]", "[MapZoomIn]", "[MapZoomOut]", "[Pickup_Activate]",
+};
+constexpr int kIconPer = 4;
+int IconPages() { return (static_cast<int>(sizeof(kIconTokens) / sizeof(kIconTokens[0])) + kIconPer - 1) / kIconPer; }
+int iconPage = -1;   // the page showing (the run on), -1 off
+DWORD iconAt = 0;
+void ShowIconPage(int page) {
+    const int count = static_cast<int>(sizeof(kIconTokens) / sizeof(kIconTokens[0]));
+    char body[192] = "";
+    size_t used = 0;
+    for (int i = page * kIconPer; i < count && i < (page + 1) * kIconPer && used < sizeof(body); ++i) {
+        char name[24];
+        std::snprintf(name, sizeof(name), "%s", kIconTokens[i] + 1);
+        if (char* end = std::strchr(name, ']')) *end = 0;
+        used += static_cast<size_t>(std::snprintf(body + used, sizeof(body) - used, "%s%s %s", i % kIconPer == 0 ? "" : "   ", name, kIconTokens[i]));
+    }
+    char footer[48];
+    std::snprintf(footer, sizeof(footer), "Icon test %d of %d", page + 1, IconPages());
+    buffs::ShowBox("ICONS", body, footer, 5800);
+    Line("icon test page %d: %s", page + 1, body);
+}
+void IconTick(DWORD now) {
+    if (iconPage < 0 || (iconAt && now - iconAt < 6000)) return;
+    if (iconPage >= IconPages()) { iconPage = -1; SetStatus(coop_shop::kStatusGood, "Icon test done"); return; }
+    ShowIconPage(iconPage++);
+    iconAt = now;
+}
+int curseCheat = 0;          // the director's forced curse (0: the schedule), the debug menu's "Curse" row
+bool chaosCheat = false, cloakCheat = false;   // Chaos, See No Evil held on in the director
 void UseCheat(int row, uint32_t player) {
     if (row == coop_debug::kVoiceTest) {   // a test of the sound, no cheat: the progress stays clean
         if (!voices::installed) { SetStatus(coop_shop::kStatusBad, "Voices are off or have no pack (see the log)"); return; }
@@ -119,6 +194,30 @@ void UseCheat(int row, uint32_t player) {
     }
     InterlockedIncrement(&cheatsUsed);
     progress::Taint("a debug cheat");
+    if (const int buff = coop_debug::CheatBuff(row)) {
+        // a switch on this machine (the others: one-shot from the director; Chaos is the director's: one-shot)
+        if (survival_buffs::Timed(buff) && buff != survival_buffs::kChaos && buff != survival_buffs::kCloak) {
+            const bool on = buffs::CheatToggle(buff);
+            SetStatus(coop_shop::kStatusGood, "%s %s", survival_buffs::Name(buff), on ? "ON (until switched off)" : "OFF");
+            Line("power-up %s %s (cheat switch)", survival_buffs::Name(buff), on ? "on" : "off");
+            return;
+        }
+        // Chaos and See No Evil act in the host's director: a switch there (held on until switched off)
+        if (buff == survival_buffs::kChaos || buff == survival_buffs::kCloak) {
+            if (buff == survival_buffs::kChaos && NetRole() == 2) { SetStatus(coop_shop::kStatusBad, "Only the host switches CHAOS (the host's director moves the enemies)"); return; }
+            bool& held = buff == survival_buffs::kChaos ? chaosCheat : cloakCheat;
+            held = buff == survival_buffs::kChaos ? !held : buffs::CheatToggle(buff);   // See No Evil: this machine's Isaac hides
+            char what[48];
+            std::snprintf(what, sizeof(what), "%s %s", survival_buffs::Name(buff), held ? "ON" : "OFF");
+            if (buff == survival_buffs::kChaos) AskDirector(coop_debug::kAdminBuffHold, buff + (held ? 100 : 0), what);   // the infighting
+            else SetStatus(coop_shop::kStatusGood, "%s", what);
+            Line("power-up %s (director switch)", what);
+            return;
+        }
+        if (NetRole() == 2) { SetStatus(coop_shop::kStatusBad, "Only the host gives power-ups (the host's director decides)"); return; }
+        AskDirector(coop_debug::kAdminBuff, buff, coop_debug::CheatName(row));
+        return;
+    }
     switch (row) {
     case coop_debug::kGodMode:
         if (!god && !HookDamage()) { SetStatus(coop_shop::kStatusBad, "God mode: the damage hook did not go in"); return; }
@@ -138,6 +237,78 @@ void UseCheat(int row, uint32_t player) {
         Line("show all enemies %s", on ? "on" : "off");
         return;
     }
+    case coop_debug::kTutorialBoxTest:
+        buffs::ShowBox("DS2 UNITED", "This is the game's own tutorial box with the mod's text.", "It goes in 8 seconds.", 8000);
+        SetStatus(coop_shop::kStatusGood, "Tutorial box asked for (see the log: tutorial box ...)");
+        Line("tutorial box test");
+        return;
+    case coop_debug::kForceCurse: {
+        // each press the next curse, then the schedule again (27.11.)
+        if (NetRole() == 2) { SetStatus(coop_shop::kStatusBad, "Only the host picks the curse (the host's director runs the waves)"); return; }
+        curseCheat = curseCheat + 1 >= survival_curses::kCurseEnd ? 0 : curseCheat + 1;
+        char text[64];
+        std::snprintf(text, sizeof(text), "Curse: %s", curseCheat ? survival_curses::Name(curseCheat) : "the schedule's");
+        AskDirector(coop_debug::kAdminCurse, curseCheat, text);
+        Line("curse forced %s", curseCheat ? survival_curses::Name(curseCheat) : "off");
+        return;
+    }
+    case coop_debug::kIconTest:
+        // 27.11. (13): one press starts the pages, a new one every 6 s on its own (the user takes
+        // screenshots); a press while it runs stops it
+        if (iconPage >= 0) { iconPage = -1; SetStatus(coop_shop::kStatusGood, "Icon test stopped"); return; }
+        iconPage = 0;
+        iconAt = 0;
+        SetStatus(coop_shop::kStatusGood, "Icon test: %d pages, 6 s each (press again to stop)", IconPages());
+        return;
+    case coop_debug::kModelScale:
+        modelscale::Use(player);
+        return;
+    case coop_debug::kCrawlerRider: {
+        // 28.11.: a crawler spawned and pinned, frozen, to a limb of the enemy in the aim (runtime_coop_buffs.inc rider)
+        if (NetRole() == 2) { SetStatus(coop_shop::kStatusBad, "Only the host spawns (the host's director)"); return; }
+        int family = -1;
+        for (int i = 0; i < familyCount && family < 0; ++i)
+            if (std::strstr(familyNames[i], "TubeBeetle") || std::strstr(familyNames[i], "Crawler") || std::strstr(familyNames[i], "crawler")) family = i;
+        if (family < 0) { SetStatus(coop_shop::kStatusBad, "No crawler in the director's list (%d families)", familyCount); return; }
+        char line[96];
+        buffs::rider::Toggle(family, line, sizeof(line));
+        SetStatus(coop_shop::kStatusGood, "%s", line);
+        Line("crawler rider: %s (family %d %s)", line, family, familyNames[family]);
+        return;
+    }
+    case coop_debug::kLimbGlowTest:
+        // 28.11.: the game's stasis effect on one limb of every enemy (runtime_coop_buffs.inc limbglow)
+    {   // 28.11. (2): each press the next effect (point effects), then off
+        char line[96];
+        buffs::limbglow::Next(line, sizeof(line));
+        SetStatus(coop_shop::kStatusGood, "%s", line);
+        buffs::ShowBox("LIMB GLOW", line, "Each press: the next effect", 4000);
+        Line("limb glow test: %s", line);
+        return;
+    }
+    case coop_debug::kSuperKinesisZone: {
+        // 27.11. (10): each press the next damage zone, then Super Kinesis's own pick again; with a zone
+        // set, a press at any enemy rips that zone (and nothing else) and the torn piece goes into the
+        // kinesis, so the sacs and limbs of each kind can be found mid game
+        int& z = buffs::superk::zoneCheat;
+        z = z + 1 > 10 ? -1 : z + 1;
+        static const char* const kZoneNames[11] = {"head", "front limb 1", "front limb 2", "back limb 1", "back limb 2", "tail", "sac", "other 7", "other 8", "other 9", "torso"};
+        if (z < 0) SetStatus(coop_shop::kStatusGood, "Super Kinesis picks the part itself again");
+        else SetStatus(coop_shop::kStatusGood, "Super Kinesis rips zone %d (%s) from any enemy", z, kZoneNames[z]);
+        Line("super kinesis zone forced: %d", z);
+        return;
+    }
+    case coop_debug::kTwitchyEnemies:
+        if (NetRole() == 2) { SetStatus(coop_shop::kStatusBad, "Only the host forces Twitchy (the host's director moves the enemies)"); return; }
+        twitchyCheat = !twitchyCheat;
+        AskDirector(coop_debug::kAdminTwitchy, twitchyCheat ? 1 : 0, twitchyCheat ? "Twitchy enemies ON" : "Twitchy enemies OFF");
+        Line("twitchy enemies %s", twitchyCheat ? "on" : "off");
+        return;
+    case coop_debug::kPhasingEnemies:
+        phasing::cheat = !phasing::cheat;
+        SetStatus(coop_shop::kStatusGood, "Phasing enemies %s (here only)", phasing::cheat ? "ON" : "OFF");
+        Line("phasing enemies %s", phasing::cheat ? "on" : "off");
+        return;
     default:
         break;
     }
@@ -247,6 +418,7 @@ unsigned KillAllEnemies(unsigned& seen) {
 
 void GiveSupply(int row, uint32_t player);   // below
 void Load(int row, bool fromHost);   // below
+namespace spawntest { void MarkerRelease(const char* why); }   // below: the title screen's Marker given back
 volatile LONG jumpsSent = 0, jumpsFollowed = 0, jumpsMismatched = 0, clientJumpsRefused = 0;
 // One machine's share of a host tool for everyone: its own Isaac (and its bots).
 void ApplyEveryone(int command, int value, const float* hostPos, bool fromHost) {
@@ -354,10 +526,11 @@ void UseHost(int row, uint32_t player, DWORD now) {
     case kStartRun: AskDirector(1, 0, "Start the run"); return;
     case kJumpWave: { char what[32]; std::snprintf(what, sizeof(what), "Jump to wave %d", hostValues.wave); AskDirector(2, hostValues.wave, what); return; }
     case kEndWave: AskDirector(3, 0, "End the wave"); return;
-    case kSpawnEnemy: {
+    case kSpawnEnemy:
+    case kSpawnCount: {
         char what[48];
-        std::snprintf(what, sizeof(what), "Spawn %s", hostValues.family < familyCount ? familyNames[hostValues.family] : "?");
-        AskDirector(4, hostValues.family, what);
+        std::snprintf(what, sizeof(what), "Spawn %d x %s", hostValues.count, hostValues.family < familyCount ? familyNames[hostValues.family] : "?");
+        AskDirector(4, coop_debug::SpawnValue(hostValues.family, hostValues.count), what);
         return;
     }
     case kHoldDirector: AskDirector(5, std::strstr(directorInfo, "HOLD") ? 0 : 1, "Director hold"); return;
@@ -402,6 +575,7 @@ void HostRowText(int row, DWORD now, coop_shop::Row& r, char* detail, size_t det
     switch (row) {
     case kJumpWave: std::snprintf(r.right, sizeof(r.right), armed ? "AGAIN: WAVE %d" : "WAVE %d", hostValues.wave); break;
     case kSpawnEnemy: std::snprintf(r.right, sizeof(r.right), "%s", hostValues.family < familyCount ? familyNames[hostValues.family] : "?"); break;
+    case kSpawnCount: std::snprintf(r.right, sizeof(r.right), "%d", hostValues.count); break;
     case kHoldDirector: std::snprintf(r.right, sizeof(r.right), "%s", std::strstr(directorInfo, "HOLD") ? "ON" : "OFF"); break;
     case kMaxAlive:
         if (hostValues.maxAlive) std::snprintf(r.right, sizeof(r.right), "SET %d", hostValues.maxAlive);
@@ -415,7 +589,8 @@ void HostRowText(int row, DWORD now, coop_shop::Row& r, char* detail, size_t det
         "Skips the start delay of the armed run",
         "Q/E change the wave (Shift: 5); this wave's enemies die, no rewards, no record",
         "In a wave: its enemies die, rewards drop. In the break: the next wave now",
-        "Q/E pick the kind; it comes as the wave's next enemy (a stand-in if it cannot)",
+        "Q/E pick the kind, Space spawns: now (a run's break, Mercenaries, Objective, Zone) or next in a wave",
+        "Q/E how many (1 to 10, Shift: 5); Space spawns them as the row above",
         "Survival waves: no spawns, the start delay, wave timer and break stand still",
         "Q/E change, Space sets it; AUTO = the INI's (max 10 without the larger NavPower pool)",
         "Ends this run, the next one arms at once",
@@ -493,6 +668,7 @@ void ArmJacketGuard(const char* chapter, const char* name, uint32_t isaacNow);  
 // the host's jump goes to every partner as a host tool, and a connected client's own
 // jump is refused (user, 19.10.: both had to jump by hand).
 void Load(int row, bool fromHost) {
+    spawntest::MarkerRelease("a checkpoint load");   // 0.181: never into a level change with the title screen's package held
     const auto& cp = coop_debug::kCheckpoints[row];
     const auto& ch = coop_debug::kChapters[cp.chapter];
     char label[64];
@@ -648,6 +824,632 @@ void HoldTick(bool running) {
     }
 }
 
+// 0.178: "can models be scaled": the enemy nearest the crosshair point (or nearest Isaac) gets the
+// next size of 50, 75, 150, 200 and back to 100%: the AnimView's uniform scale (actor+0x194 -> view
+// +0x40; scale at +0x108, its inverse at +0x10C), the randomizer variants' visual-only size: the
+// hit capsule keeps its size.
+namespace modelscale {
+constexpr int kSizes[] = {50, 75, 150, 200, 100};
+int next = 0;
+uint32_t AimedEnemy(uint32_t player, float& away) {
+    coop_bot::Vec3 me{}, cp{};
+    bot_sense::Pos(player, me);
+    uint32_t cpa = 0;
+    float p[3]{};
+    const bool cpOk = Read(base + bot::kCenterPointRva, &cpa, 4) && cpa && Read(cpa + bot::kCenterPoint, p, 12) && std::isfinite(p[0]);
+    if (cpOk) cp = {p[0], p[1], p[2]};
+    uint32_t best = 0;
+    float bestD = 1e9f;
+    uint32_t sim = 0;
+    if (!Read(base + 0x1C1C0A0, &sim, 4) || !sim) return 0;
+    for (uint32_t b = 0; b < 4096; ++b) {
+        uint32_t node = 0;
+        if (!Read(sim + 0x70 + b * 4, &node, 4)) break;
+        for (unsigned guard = 0; node && guard < 64; ++guard) {
+            uint32_t e = 0, vt = 0;
+            coop_bot::Vec3 at{};
+            if (Read(node + 0x40, &e, 4) && e && Read(e, &vt, 4) && bot_sense::KindOf(vt) != coop_bot::EnemyKind::Unknown && !IsPlayerOrNecroEntity(e) &&
+                bot_sense::Pos(e, at)) {
+                const float d = coop_bot::Distance(at, cpOk ? cp : me);
+                if (d < bestD) { bestD = d; best = e; }
+            }
+            if (!Read(node + 0x34, &node, 4)) break;
+        }
+    }
+    away = bestD;
+    return best;
+}
+void Use(uint32_t player) {
+    if (!player) { SetStatus(coop_shop::kStatusBad, "No Isaac here"); return; }
+    float away = 0.0f;
+    const uint32_t enemy = AimedEnemy(player, away);
+    if (!enemy) { SetStatus(coop_shop::kStatusBad, "No enemy around"); return; }
+    uint32_t inner = 0;
+    float was = 0.0f;
+    if (!Read(enemy + 0x194, &inner, 4) || !inner || !Read(inner + 0x108, &was, 4)) {
+        SetStatus(coop_shop::kStatusBad, "Enemy %08X has no animation view to scale", enemy);
+        Line("model scale: enemy %08X: no AnimView at +0x194", enemy);
+        return;
+    }
+    const int size = kSizes[next++ % static_cast<int>(sizeof(kSizes) / sizeof(kSizes[0]))];
+    const float scale = static_cast<float>(size) / 100.0f, inv = 1.0f / scale;
+    const bool ok = WriteBytes(inner + 0x108, &scale, 4) && WriteBytes(inner + 0x10C, &inv, 4);
+    uint32_t vt = 0;
+    Read(enemy, &vt, 4);
+    SetStatus(ok ? coop_shop::kStatusGood : coop_shop::kStatusBad, "%s %08X: %d%% (was %.0f%%)", ok ? "Scaled" : "Could not scale", enemy, size, was * 100.0f);
+    Line("model scale: enemy %08X (vtable %08X, kind %d, %.1f m from the aim) %.2f -> %.2f: %s", enemy, vt - static_cast<uint32_t>(base),
+         static_cast<int>(bot_sense::KindOf(vt)), away, was, scale, ok ? "written" : "FAILED");
+}
+}  // namespace modelscale
+// --- the TEST tab (0.177): spawn the objects that are loaded ---
+// The user: "add a test tab with the ability to spawn all objects that are always loaded".
+// Opening the tab (or its SCAN row) walks the SimManager's object table (the one GetSpawnInfo
+// looks templates up in) and keeps one entry per object type: world items (pickups, Item::Drop in
+// their vtable) and kinesis objects (a kinesis component, not an enemy). Enemies stay with the
+// HOST tab's director spawns (a bare SpawnEntity gives no AI).
+// Spawning: an item through GetGlobalPickupItem (0x00DE7560) and Item::Drop in front of Isaac; a
+// kinesis object through GetSpawnInfo/SpawnEntity (as the ghost guns), then moved there. The copy
+// must have the source's vtable, or it is deleted and the next GUID tried (the object's own,
+// +0x24, then its template's, [+0xC]+0xC).
+// "Always loaded": every scan is written to plugins\DS2LoadedObjects.txt with the map; a type
+// seen on every map scanned so far (two or more) is marked ALWAYS and goes first.
+namespace spawntest {
+constexpr int kMax = 160;
+constexpr uint32_t kItemDropRva = 0x9D7660, kItemDropSlot = 0x1F0, kItemOwner = 0x240, kBaseDeleteRva = 0x3568B0;
+constexpr uint32_t kRdataLo = 0x16A1000, kRdataHi = 0x1880000;
+enum Cat : unsigned char { kItem = 1, kProp = 2 };
+struct Type { uint32_t vtable = 0, sample = 0; uint32_t guid[2][4]{}; int good = -1; Cat cat = kItem; unsigned count = 0; bool always = false; char label[48]{}; };
+Type types[kMax]{};
+int typeCount = 0;
+bool scanned = false;
+std::string file;   // plugins\DS2LoadedObjects.txt
+char mapNow[64] = "";
+char mapKey[160] = "";   // 0.181: the map and its stream ("ds_2" alone was every campaign level)
+bool TitleScreen() { return !mapNow[0] || _strnicmp(mapNow, "frontend", 8) == 0 || InMainMenu(); }
+volatile LONG spawned = 0, failed = 0, faults = 0;
+int queue[kMax]{};   // "spawn all": one a tick
+int queueHead = 0, queueTail = 0;
+unsigned ring = 0;
+bool IsItem(uint32_t vtable) {
+    uint32_t slot = 0;
+    return Read(vtable + kItemDropSlot, &slot, 4) && slot == base + kItemDropRva;
+}
+bool IsProp(uint32_t object) {
+    unsigned char type = 0;
+    return Read(base + bot::kTkTypeRva, &type, 1) && type && bot::TkComponentOf(object, type) != 0;
+}
+// The maps a type was seen on, from the record file: a line per map scan, "map vtableRVA ...".
+bool SeenOnEveryMap(uint32_t vtableRva, int& maps) {
+    maps = 0;
+    FILE* f = nullptr;
+    if (file.empty() || fopen_s(&f, file.c_str(), "r") != 0 || !f) return false;
+    char line[4096];
+    char lastMap[160] = "";
+    bool all = true;
+    char key[16];
+    std::snprintf(key, sizeof(key), " %08X", vtableRva);
+    while (std::fgets(line, sizeof(line), f)) {
+        char map[160] = "";
+        if (std::sscanf(line, "%159s", map) != 1 || map[0] == ';') continue;
+        if (_strnicmp(map, "frontend", 8) == 0 || std::strchr(map, '|') == nullptr) continue;   // the title screen, and the pre-0.181 lines (no stream: every level was "ds_2")
+        if (std::strcmp(map, lastMap) == 0) continue;   // one line per map counts
+        std::snprintf(lastMap, sizeof(lastMap), "%s", map);
+        ++maps;
+        if (!std::strstr(line, key)) all = false;
+    }
+    std::fclose(f);
+    return all && maps >= 2;
+}
+void Record() {
+    // the title screen (the frontend map) is never recorded: it would make nothing "always loaded"
+    if (file.empty() || !mapNow[0] || !typeCount || _strnicmp(mapNow, "frontend", 8) == 0 || InMainMenu()) return;
+    // one line per map: the newest scan of a map replaces nothing, it is appended once per session
+    static char recorded[16][160]{};
+    for (auto& r : recorded) if (std::strcmp(r, mapKey) == 0) return;
+    for (auto& r : recorded) if (!r[0]) { std::snprintf(r, sizeof(r), "%s", mapKey); break; }
+    FILE* f = nullptr;
+    if (fopen_s(&f, file.c_str(), "a") != 0 || !f) return;
+    std::fprintf(f, "%s", mapKey);
+    for (int i = 0; i < typeCount; ++i) std::fprintf(f, " %08X", types[i].vtable - static_cast<uint32_t>(base));
+    std::fprintf(f, "\n");
+    std::fclose(f);
+}
+// 0.179: the main menu's Marker. It is no model package of its own (no stream name in any log
+// names it): it is a part of the title screen's scene (frontend\frontend.str). On the title screen
+// the scan writes every object there to plugins\DS2TitleObjects.txt (and the log): its vtable,
+// its own GUID (+0x24), its template's ([+0xC]+0xC), its position and whether it has an animation
+// view, so the Marker can be told by where it stands. Its GUID then goes to [Debug] MarkerGuid.
+void DumpTitleObjects() {
+    uint32_t sim = 0;
+    if (!Read(base + 0x1C1C0A0, &sim, 4) || !sim) return;
+    const std::string out = file.empty() ? std::string() : file.substr(0, file.find_last_of("\\/") + 1) + "DS2TitleObjects.txt";
+    FILE* f = nullptr;
+    if (!out.empty()) fopen_s(&f, out.c_str(), "w");
+    if (f) std::fprintf(f, "; the title screen's objects (0.179): object vtableRVA guid template position animview\n");
+    unsigned n = 0;
+    for (uint32_t b = 0; b < 4096; ++b) {
+        uint32_t node = 0;
+        if (!Read(sim + 0x70 + b * 4, &node, 4)) break;
+        for (unsigned guard = 0; node && guard < 64; ++guard) {
+            uint32_t object = 0, vt = 0, attrs = 0, view = 0;
+            if (Read(node + 0x40, &object, 4) && object && Read(object, &vt, 4) && vt >= base + kRdataLo && vt < base + kRdataHi) {
+                uint32_t g[4]{}, t[4]{};
+                float pos[3]{};
+                Read(object + 0x24, g, 16);
+                if (Read(object + 0xC, &attrs, 4) && attrs) Read(attrs + 0xC, t, 16);
+                const bool havePos = Read(object + 0xC0, pos, 12) && std::isfinite(pos[0]) && std::isfinite(pos[1]) && std::isfinite(pos[2]);
+                Read(object + 0x194, &view, 4);
+                char line[200];
+                std::snprintf(line, sizeof(line), "%08X %08X %08X-%08X-%08X-%08X %08X-%08X-%08X-%08X %s%.1f %.1f %.1f %s", object, vt - static_cast<uint32_t>(base), g[0], g[1], g[2],
+                              g[3], t[0], t[1], t[2], t[3], havePos ? "" : "nopos ", havePos ? pos[0] : 0.0f, havePos ? pos[1] : 0.0f, havePos ? pos[2] : 0.0f,
+                              view >= 0x10000 ? "anim" : "-");
+                if (f) std::fprintf(f, "%s\n", line);
+                if (n < 300) Line("title object: %s", line);
+                ++n;
+            }
+            if (!Read(node + 0x34, &node, 4)) break;
+        }
+    }
+    if (f) std::fclose(f);
+    Line("title objects: %u written to %s", n, out.c_str());
+    SetStatus(coop_shop::kStatusGood, "Title screen: %u objects written to DS2TitleObjects.txt", n);
+}
+void Scan() {
+    typeCount = 0;
+    scanned = true;
+    char stream[64] = "";
+    mapNow[0] = 0;
+    level::CurrentMap(mapNow, sizeof(mapNow), stream, sizeof(stream));
+    std::snprintf(mapKey, sizeof(mapKey), "%s|%s", mapNow, stream);
+    for (char* c = mapKey; *c; ++c) if (*c == ' ' || *c == '\t') *c = '_';
+    uint32_t sim = 0;
+    if (_strnicmp(mapNow, "frontend", 8) == 0 || InMainMenu()) { Line("spawn test: the title screen is not scanned for spawning"); return; }
+    if (!Read(base + 0x1C1C0A0, &sim, 4) || !sim) return;
+    for (uint32_t b = 0; b < 4096; ++b) {
+        uint32_t node = 0;
+        if (!Read(sim + 0x70 + b * 4, &node, 4)) break;
+        for (unsigned guard = 0; node && guard < 64; ++guard) {
+            uint32_t object = 0, vt = 0;
+            if (Read(node + 0x40, &object, 4) && object && Read(object, &vt, 4) && vt >= base + kRdataLo && vt < base + kRdataHi &&
+                bot_sense::KindOf(vt) == coop_bot::EnemyKind::Unknown && !IsPlayerOrNecroEntity(object)) {
+                const bool item = IsItem(vt);
+                if (item || IsProp(object)) {
+                    int t = 0;
+                    while (t < typeCount && types[t].vtable != vt) ++t;
+                    if (t == typeCount && typeCount < kMax) {
+                        Type& n = types[typeCount++];
+                        n = Type{};
+                        n.vtable = vt;
+                        n.sample = object;
+                        n.cat = item ? kItem : kProp;
+                        Read(object + 0x24, n.guid[0], 16);
+                        uint32_t attrs = 0;
+                        if (Read(object + 0xC, &attrs, 4) && attrs) Read(attrs + 0xC, n.guid[1], 16);
+                    }
+                    if (t < typeCount) ++types[t].count;
+                }
+            }
+            if (!Read(node + 0x34, &node, 4)) break;
+        }
+    }
+    Record();
+    for (int i = 0; i < typeCount; ++i) {
+        Type& t = types[i];
+        int maps = 0;
+        t.always = SeenOnEveryMap(t.vtable - static_cast<uint32_t>(base), maps);
+        std::snprintf(t.label, sizeof(t.label), "%s %08X (%u here)", t.cat == kItem ? "Item" : "Kinesis object", t.vtable - static_cast<uint32_t>(base), t.count);
+    }
+    // ALWAYS first, then items, then kinesis objects
+    std::stable_sort(types, types + typeCount, [](const Type& a, const Type& b) {
+        if (a.always != b.always) return a.always;
+        return a.cat < b.cat;
+    });
+    Line("spawn test: %d object type(s) loaded on %s (%s)", typeCount, mapNow[0] ? mapNow : "?", file.c_str());
+    for (int i = 0; i < typeCount; ++i)
+        Line("spawn test: %s%s, guid %08X-%08X / template %08X-%08X", types[i].label, types[i].always ? " ALWAYS" : "", types[i].guid[0][0], types[i].guid[0][1],
+             types[i].guid[1][0], types[i].guid[1][1]);
+}
+__declspec(noinline) bool DeleteRaw(uint32_t object) {
+    __try {
+        reinterpret_cast<void(__cdecl*)(uint32_t)>(base + kBaseDeleteRva)(object);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        InterlockedIncrement(&faults);
+        return false;
+    }
+}
+__declspec(noinline) bool DropRaw(uint32_t item, const float* pos) {
+    __try {
+        reinterpret_cast<void(__thiscall*)(void*, const float*)>(base + kItemDropRva)(reinterpret_cast<void*>(static_cast<uintptr_t>(item)), pos);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        InterlockedIncrement(&faults);
+        return false;
+    }
+}
+__declspec(noinline) uint32_t SpawnEntityRaw(const uint32_t* guid) {
+    uint32_t sim = 0, filterOwner = 0;
+    if (!Read(base + 0x1C1C0A0, &sim, 4) || !sim || !Read(base + 0x1C21300, &filterOwner, 4) || !filterOwner) return 0;
+    unsigned char filterWas = 1;
+    const unsigned char filterOff = 0;
+    Read(filterOwner + 0x28, &filterWas, 1);
+    uint32_t made = 0;
+    __try {
+        alignas(16) unsigned char info[0x40]{};
+        WriteBytes(filterOwner + 0x28, &filterOff, 1);
+        using GetSpawnInfo = void* (__thiscall*)(void*, void*, const uint32_t*, bool);
+        using SpawnEntity = uint32_t (__thiscall*)(void*, void*, uint32_t);
+        reinterpret_cast<GetSpawnInfo>(base + 0x376440)(reinterpret_cast<void*>(static_cast<uintptr_t>(sim)), info, guid, false);
+        uint32_t packet = 0;
+        std::memcpy(&packet, info + 0x10, 4);
+        if (packet) made = reinterpret_cast<SpawnEntity>(base + 0x376480)(reinterpret_cast<void*>(static_cast<uintptr_t>(sim)), info, 0);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        InterlockedIncrement(&faults);
+        made = 0;
+    }
+    WriteBytes(filterOwner + 0x28, &filterWas, 1);
+    return made;
+}
+// A spot around Isaac: a ring 2 to 4 m out, 1 m up.
+coop_bot::Vec3 Spot(uint32_t player) {
+    coop_bot::Vec3 me{};
+    bot_sense::Pos(player, me);
+    const float a = static_cast<float>(ring) * 0.7f, r = 2.0f + static_cast<float>(ring % 3);
+    ++ring;
+    return {me.x + std::sin(a) * r, me.y + 1.0f, me.z + std::cos(a) * r};
+}
+bool SpawnOne(int index, uint32_t player) {
+    if (index < 0 || index >= typeCount || !player) return false;
+    Type& t = types[index];
+    const coop_bot::Vec3 at = Spot(player);
+    for (int g = 0; g < 2; ++g) {
+        const int pick = t.good >= 0 ? t.good : g;
+        const uint32_t* guid = t.guid[pick];
+        if (!(guid[0] | guid[1] | guid[2] | guid[3])) { if (t.good >= 0) break; continue; }
+        const uint32_t made = t.cat == kItem ? bot::SpawnPickupRaw(reinterpret_cast<const unsigned char*>(guid)) : SpawnEntityRaw(guid);
+        uint32_t vt = 0;
+        if (made && Read(made, &vt, 4) && vt == t.vtable && made != t.sample) {
+            bool placed;
+            if (t.cat == kItem) {
+                alignas(16) float pos[4] = {at.x, at.y, at.z, 1.0f};
+                placed = DropRaw(made, pos);
+            } else {
+                placed = bot::MoveEntity(made, at, 0.0f);
+            }
+            if (!placed) { DeleteRaw(made); break; }
+            t.good = pick;
+            InterlockedIncrement(&spawned);
+            Line("spawn test: %s spawned %08X from GUID %08X-%08X (%s)", t.label, made, guid[0], guid[1], pick ? "its template's" : "its own");
+            return true;
+        }
+        if (made) {
+            Line("spawn test: %s: GUID %08X-%08X gave %08X (vtable %08X), not this type: deleted", t.label, guid[0], guid[1], made, vt ? vt - static_cast<uint32_t>(base) : 0u);
+            DeleteRaw(made);
+        }
+        if (t.good >= 0) break;
+    }
+    InterlockedIncrement(&failed);
+    Line("spawn test: %s could not be spawned", t.label);
+    return false;
+}
+// A new map (the tab open, checked once a second): scanned again by itself.
+void ScanIfNew() {
+    static DWORD checkedAt = 0;
+    const DWORD now = GetTickCount();
+    if (scanned && now - checkedAt < 1000) return;
+    checkedAt = now;
+    char map[64] = "", stream[64] = "";
+    level::CurrentMap(map, sizeof(map), stream, sizeof(stream));
+    if (!scanned || std::strcmp(map, mapNow) != 0) Scan();
+}
+// The menu Marker in a level ([Debug] MarkerStream, MarkerGuid): the stream asked for by name as the
+// randomizer asks for its skins (0x0074BDD0 load, 0x0074AC80 lock, 0x0040DAA0 status), kept, and the
+// GUID spawned in front of Isaac once the stream is in (status 3).
+std::string markerStream = "randomizer\\ds2coop_marker";   // 0.183: the Marker alone (tools/build_marker_package.py)
+// 0.182: off unless [Debug] MarkerTitleScene=1: frontend\\frontend is the whole title screen (428
+// objects: its scripts, effects and lighting ran in the level; the game stayed fullbright after the
+// Marker was removed, and going back to the main menu crashed with the scene still held)
+bool markerSceneAllowed = false;
+uint32_t markerGuid[4]{};
+uint32_t markerHandle = 0, markerObject = 0;
+bool markerLocked = false, markerWanted = false;
+DWORD markerAskedAt = 0;
+uint32_t StreamManager() {
+    uint32_t m = 0;
+    return Read(base + 0x1C1C098, &m, 4) ? m : 0;
+}
+__declspec(noinline) int MarkerStatus() {
+    const uint32_t m = StreamManager();
+    if (!m || !markerHandle) return -1;
+    __try {
+        return reinterpret_cast<int(__thiscall*)(void*, uint32_t)>(base + 0xDAA0)(reinterpret_cast<void*>(static_cast<uintptr_t>(m)), markerHandle);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        InterlockedIncrement(&faults);
+        return -1;
+    }
+}
+__declspec(noinline) bool MarkerRequest() {
+    const uint32_t m = StreamManager();
+    if (!m) return false;
+    __try {
+        using Load = uint32_t(__thiscall*)(void*, const char*, float, unsigned, const void*, const char*);
+        using Lock = bool(__thiscall*)(void*, uint32_t);
+        markerHandle = reinterpret_cast<Load>(base + 0x34BDD0)(reinterpret_cast<void*>(static_cast<uintptr_t>(m)), markerStream.c_str(), 0.0f, 2, nullptr, nullptr);
+        if (markerHandle) markerLocked = reinterpret_cast<Lock>(base + 0x34AC80)(reinterpret_cast<void*>(static_cast<uintptr_t>(m)), markerHandle);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        InterlockedIncrement(&faults);
+        return false;
+    }
+    Line("menu marker: stream %s asked for: handle %08X, %s", markerStream.c_str(), markerHandle, markerLocked ? "held" : "NOT held");
+    return markerHandle != 0;
+}
+// 0.181: the title screen's package and the Marker are given back before the level goes (the user,
+// 0.180: "loading another map via debug crashed"): the Marker deleted, then the package unlocked
+// (0x0074ACB0, as the randomizer gives back its skins), at a debug jump, when the level stops running
+// and with the row "Remove the Marker". The game unloads the package with the level.
+__declspec(noinline) bool MarkerUnlock() {
+    const uint32_t m = StreamManager();
+    if (!m || !markerHandle || !markerLocked) return true;
+    __try {
+        return reinterpret_cast<bool(__thiscall*)(void*, uint32_t)>(base + 0x34ACB0)(reinterpret_cast<void*>(static_cast<uintptr_t>(m)), markerHandle);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        InterlockedIncrement(&faults);
+        return false;
+    }
+}
+void MarkerRelease(const char* why) {
+    if (!markerHandle && !markerObject) return;
+    bool deleted = false;
+    uint32_t vt = 0;
+    if (markerObject && Read(markerObject, &vt, 4) && vt == base + 0x175B268) deleted = DeleteRaw(markerObject);
+    const bool unlocked = MarkerUnlock();
+    Line("menu marker: given back (%s): the Marker %08X %s, the stream %08X %s", why, markerObject, deleted ? "deleted" : "not deleted (gone already)", markerHandle,
+         unlocked ? "unlocked" : "NOT unlocked");
+    markerObject = 0;
+    markerHandle = 0;
+    markerLocked = false;
+    markerWanted = false;
+}
+// 0.181: what else came with the title screen's package (the user: the game went fullbright): the
+// objects in the world before the load are noted, and every object that is new once the package is
+// in is logged with its vtable and GUID (the menu's lights and scene settings, if they came along).
+uint32_t beforeObjects[16384]{};   // 0.184: 4096 was fewer than a level holds (its own objects were logged as new)
+unsigned beforeCount = 0;
+template <typename F> void EachObject(F f) {
+    uint32_t sim = 0;
+    if (!Read(base + 0x1C1C0A0, &sim, 4) || !sim) return;
+    for (uint32_t b = 0; b < 4096; ++b) {
+        uint32_t node = 0;
+        if (!Read(sim + 0x70 + b * 4, &node, 4)) break;
+        for (unsigned guard = 0; node && guard < 64; ++guard) {
+            uint32_t object = 0, vt = 0;
+            if (Read(node + 0x40, &object, 4) && object && Read(object, &vt, 4) && vt >= base + kRdataLo && vt < base + kRdataHi) f(object, vt);
+            if (!Read(node + 0x34, &node, 4)) break;
+        }
+    }
+}
+void NoteBefore() {
+    beforeCount = 0;
+    EachObject([&](uint32_t o, uint32_t) { if (beforeCount < 16384) beforeObjects[beforeCount++] = o; });
+}
+void LogNew() {
+    unsigned n = 0;
+    EachObject([&](uint32_t o, uint32_t vt) {
+        for (unsigned i = 0; i < beforeCount; ++i) if (beforeObjects[i] == o) return;
+        uint32_t g[4]{};
+        Read(o + 0x24, g, 16);
+        if (++n <= 80) Line("menu marker: new with the package: %08X vtable %08X guid %08X-%08X-%08X-%08X", o, vt - static_cast<uint32_t>(base), g[0], g[1], g[2], g[3]);
+    });
+    Line("menu marker: %u object(s) new with the title screen's package (%u before)", n, beforeCount);
+}
+bool MarkerGuidSet() { return (markerGuid[0] | markerGuid[1] | markerGuid[2] | markerGuid[3]) != 0; }
+void MarkerTick(uint32_t player) {
+    if (!markerWanted) return;
+    if (!player) { markerWanted = false; return; }
+    const int status = MarkerStatus();
+    if (status != 3) {
+        if (GetTickCount() - markerAskedAt > 30000) {
+            markerWanted = false;
+            SetStatus(coop_shop::kStatusBad, "The Marker's stream did not load in 30 s (status %d)", status);
+            Line("menu marker: stream %s status %d after 30 s: given up", markerStream.c_str(), status);
+        }
+        return;
+    }
+    markerWanted = false;
+    LogNew();
+    // 0.180: the GUID is a placed object's own (the title screen's ScriptableProp): with its stream in,
+    // the object may already stand in the world (where the title screen had it): that one is moved
+    {
+        const uint32_t placed = mirror::ObjectByGuid(markerGuid);
+        uint32_t pvt = 0;
+        if (placed && Read(placed, &pvt, 4)) {
+            coop_bot::Vec3 me{};
+            bot_sense::Pos(player, me);
+            const coop_bot::Vec3 at{me.x + 4.0f, me.y, me.z + 4.0f};
+            const bool moved = bot::MoveEntity(placed, at, 0.0f);
+            markerObject = placed;
+            SetStatus(coop_shop::kStatusGood, "The menu Marker (placed) %08X %s", placed, moved ? "moved by Isaac" : "found, not moved");
+            Line("menu marker: the placed object %08X (vtable %08X) found by its GUID; %s to (%.1f %.1f %.1f)", placed, pvt - static_cast<uint32_t>(base),
+                 moved ? "moved" : "NOT moved", at.x, at.y, at.z);
+            return;
+        }
+        Line("menu marker: no placed object with GUID %08X-%08X after the stream came in: spawning it", markerGuid[0], markerGuid[1]);
+    }
+    const uint32_t made = SpawnEntityRaw(markerGuid);
+    uint32_t vt = 0;
+    if (!made || !Read(made, &vt, 4)) {
+        SetStatus(coop_shop::kStatusBad, "Stream in, but GUID %08X-%08X spawned nothing", markerGuid[0], markerGuid[1]);
+        Line("menu marker: GUID %08X-%08X-%08X-%08X spawned nothing (the stream is in)", markerGuid[0], markerGuid[1], markerGuid[2], markerGuid[3]);
+        return;
+    }
+    coop_bot::Vec3 me{};
+    bot_sense::Pos(player, me);
+    const coop_bot::Vec3 at{me.x + 4.0f, me.y, me.z + 4.0f};
+    const bool moved = bot::MoveEntity(made, at, 0.0f);
+    markerObject = made;
+    SetStatus(coop_shop::kStatusGood, "The menu Marker: %08X %s", made, moved ? "placed by Isaac" : "spawned (not moved)");
+    Line("menu marker: spawned %08X (vtable %08X) %s at (%.1f %.1f %.1f)", made, vt - static_cast<uint32_t>(base), moved ? "placed" : "NOT moved", at.x, at.y, at.z);
+}
+void MarkerUse(uint32_t player) {
+    if (markerObject || markerHandle) {   // a second press: the Marker and its package go again
+        MarkerRelease("removed from the menu");
+        SetStatus(coop_shop::kStatusGood, "The Marker removed, the title screen's package given back");
+        return;
+    }
+    if (!MarkerGuidSet()) { SetStatus(coop_shop::kStatusBad, "Set [Debug] MarkerGuid first (from DS2TitleObjects.txt)"); return; }
+    if (!markerSceneAllowed && _stricmp(markerStream.c_str(), "frontend\\frontend") == 0) {
+        SetStatus(coop_shop::kStatusBad, "Off: it loads the whole title screen (fullbright, crash). Needs a Marker-only package");
+        return;
+    }
+    if (!player) { SetStatus(coop_shop::kStatusBad, "No Isaac here"); return; }
+    if (!markerHandle) NoteBefore();
+    if (!markerHandle && !MarkerRequest()) { SetStatus(coop_shop::kStatusBad, "The stream %s could not be asked for", markerStream.c_str()); return; }
+    markerWanted = true;
+    markerAskedAt = GetTickCount();
+    SetStatus(coop_shop::kStatusInfo, "Loading %s for the Marker...", markerStream.c_str());
+}
+// Rows: SCAN, MENU MARKER, SPAWN ALL ALWAYS, SPAWN ALL, EFFECT TEST, EFFECT COLOUR, then one per type.
+constexpr int kFixedRows = 10;   // 0.195: + the curse icon test; 0.203: + the store's; 0.204: + the texture dump   // 0.186: + the effect test; 0.187: + its colour; 0.190: + the partner air timer test
+int Rows() { return kFixedRows + typeCount; }
+void QueueAll(bool alwaysOnly) {
+    queueHead = queueTail = 0;
+    for (int i = 0; i < typeCount; ++i)
+        if (!alwaysOnly || types[i].always) queue[queueTail++] = i;
+}
+void Tick(uint32_t player) {
+    if (queueHead >= queueTail) return;
+    if (!player) { queueHead = queueTail = 0; return; }
+    SpawnOne(queue[queueHead++], player);
+    if (queueHead >= queueTail) SetStatus(coop_shop::kStatusGood, "Spawn test: done (%ld spawned, %ld failed)", spawned, failed);
+}
+int Alwayses() {
+    int n = 0;
+    for (int i = 0; i < typeCount; ++i) n += types[i].always ? 1 : 0;
+    return n;
+}
+void RowText(int row, uint32_t player, coop_shop::Row& r, char* detail, size_t detailSize) {
+    if (row == 0) {
+        std::snprintf(r.label, sizeof(r.label), "%s", TitleScreen() ? "Title screen: list every object (the Marker hunt)" : "Scan the loaded objects");
+        std::snprintf(r.right, sizeof(r.right), "%d TYPES", typeCount);
+        std::snprintf(detail, detailSize, "Items and kinesis objects on %s; every scan goes to DS2LoadedObjects.txt (never the title screen)", mapNow[0] ? mapNow : "this map");
+        return;
+    }
+    if (row == 1) {
+        std::snprintf(r.label, sizeof(r.label), "%s", "The main menu's Marker");
+        std::snprintf(r.right, sizeof(r.right), "%s", !MarkerGuidSet() ? "NO GUID" : markerWanted ? "LOADING" : (markerObject || markerHandle) ? "REMOVE" : "LOAD");
+        if (!player || !MarkerGuidSet()) r.style = coop_shop::kRowUnavailable;
+        std::snprintf(detail, detailSize, "Loads %s and spawns the Marker by Isaac; again: removes it (also before any map change)", markerStream.c_str());
+        return;
+    }
+    if (row == 2 || row == 3) {
+        const int n = row == 2 ? Alwayses() : typeCount;
+        std::snprintf(r.label, sizeof(r.label), "%s", row == 2 ? "Spawn all always-loaded" : "Spawn all loaded now");
+        std::snprintf(r.right, sizeof(r.right), "%s", queueHead < queueTail ? "RUNNING" : n ? "SPAWN" : "NONE");
+        if (!player || !n) r.style = coop_shop::kRowUnavailable;
+        std::snprintf(detail, detailSize, "%s", row == 2 ? "ALWAYS: seen on every map scanned so far (scan two or more maps first)" : "One of every type, around Isaac");
+        return;
+    }
+    if (row == 4) {
+        std::snprintf(r.label, sizeof(r.label), "%s", "Effect test: enemy limbs, Isaac, Markers");
+        if (buffs::fxtest::pick) std::snprintf(r.right, sizeof(r.right), "EFFECT %d/%d", buffs::fxtest::pick, buffs::fxtest::Count());
+        else std::snprintf(r.right, sizeof(r.right), "%s", "START");
+        if (!player) r.style = coop_shop::kRowUnavailable;
+        std::snprintf(detail, detailSize, "%s", "Each press: the next effect on every enemy limb, Isaac and every Marker; the last press: off");
+        return;
+    }
+    if (row == 9) {
+        std::snprintf(r.label, sizeof(r.label), "%s", "Texture dump (plugins\\texdump)");
+        if (rigcolor::dumpOn) std::snprintf(r.right, sizeof(r.right), "ON %ld", rigcolor::dumpCount);
+        else std::snprintf(r.right, sizeof(r.right), "%s", "OFF");
+        std::snprintf(detail, detailSize, "%s", "Every small texture the game loads while on is saved; turn on, open the RIG store, turn off");
+        return;
+    }
+    if (row == 8) {
+        std::snprintf(r.label, sizeof(r.label), "%s", "Curse icons in the RIG store");
+        std::snprintf(r.right, sizeof(r.right), "%s", buffs::curseicons::storeTest ? "ON" : "OFF");
+        std::snprintf(detail, detailSize, "%s", "The store's rows show the 13 curse icons and the control instead of their items' (open the store page)");
+        return;
+    }
+    if (row == 7) {
+        std::snprintf(r.label, sizeof(r.label), "%s", "Curse icons (ds2coop_curse_icons.str)");
+        std::snprintf(r.right, sizeof(r.right), "%s", buffs::curseicons::wanted ? "LOADING" : buffs::curseicons::running ? "SHOWN" : "SHOW");
+        if (!player) r.style = coop_shop::kRowUnavailable;
+        std::snprintf(detail, detailSize, "%s", "The 13 curse icon effects in a row in front of Isaac for 20 s (the package in the randomizer folder)");
+        return;
+    }
+    if (row == 6) {
+        std::snprintf(r.label, sizeof(r.label), "%s", "Air timer on partners and bots");
+        std::snprintf(r.right, sizeof(r.right), "%s", buffs::ghostair::running ? "RUNNING" : "START");
+        if (!player) r.style = coop_shop::kRowUnavailable;
+        std::snprintf(detail, detailSize, "%s", "20 s: the power-up box on every other Isaac here (partners, bots); look at their backs, send the log");
+        return;
+    }
+    if (row == 5) {
+        std::snprintf(r.label, sizeof(r.label), "%s", "Effect colour");
+        std::snprintf(r.right, sizeof(r.right), "%s", buffs::fxtest::ColourName());
+        std::snprintf(detail, detailSize, "%s", "Each press: the next colour for the effect test (OWN: the effect's own colours)");
+        return;
+    }
+    const Type& t = types[row - kFixedRows];
+    std::snprintf(r.label, sizeof(r.label), "%s", t.label);
+    std::snprintf(r.right, sizeof(r.right), "%s", !player ? "NO ISAAC" : t.always ? "ALWAYS" : "SPAWN");
+    if (!player) r.style = coop_shop::kRowUnavailable;
+    std::snprintf(detail, detailSize, "GUID %08X-%08X-%08X-%08X", t.guid[0][0], t.guid[0][1], t.guid[0][2], t.guid[0][3]);
+}
+void Use(int row, uint32_t player) {
+    if (NetRole() == 2) { SetStatus(coop_shop::kStatusBad, "Only the host spawns"); return; }
+    if (TitleScreen() && row == 0) { Scan(); DumpTitleObjects(); return; }   // the Marker hunt: every title-screen object listed
+    if (TitleScreen()) { SetStatus(coop_shop::kStatusBad, "Not on the title screen: load a map first"); return; }
+    if (row == 0) { Scan(); SetStatus(coop_shop::kStatusGood, "%d object type(s) loaded, %d always", typeCount, Alwayses()); return; }
+    if (!player) { SetStatus(coop_shop::kStatusBad, "No Isaac here"); return; }
+    if (row == 1) { MarkerUse(player); return; }
+    if (row == 2 || row == 3) {
+        QueueAll(row == 2);
+        SetStatus(coop_shop::kStatusInfo, "Spawning %d object(s), one a frame", queueTail);
+        return;
+    }
+    if (row == 4) {
+        char line[96];
+        buffs::fxtest::Next(line, sizeof(line));
+        SetStatus(coop_shop::kStatusGood, "%s", line);
+        Line("effect test: %s", line);
+        return;
+    }
+    if (row == 9) {
+        char line[96];
+        rigcolor::DumpToggle(line, sizeof(line));
+        SetStatus(coop_shop::kStatusInfo, "%s", line);
+        return;
+    }
+    if (row == 8) {
+        char line[96];
+        buffs::curseicons::StoreToggle(line, sizeof(line));
+        SetStatus(coop_shop::kStatusInfo, "%s", line);
+        return;
+    }
+    if (row == 7) {
+        char line[96];
+        buffs::curseicons::Start(line, sizeof(line));
+        SetStatus(coop_shop::kStatusInfo, "%s", line);
+        return;
+    }
+    if (row == 6) {
+        char line[96];
+        buffs::ghostair::Start(line, sizeof(line));
+        SetStatus(coop_shop::kStatusGood, "%s", line);
+        return;
+    }
+    if (row == 5) {
+        char line[96];
+        buffs::fxtest::NextColour(line, sizeof(line));
+        SetStatus(coop_shop::kStatusGood, "%s", line);
+        return;
+    }
+    const bool ok = SpawnOne(row - kFixedRows, player);
+    SetStatus(ok ? coop_shop::kStatusGood : coop_shop::kStatusBad, "%s %s", types[row - kFixedRows].label, ok ? "spawned" : "could not be spawned (see the log)");
+}
+}  // namespace spawntest
+
 // --- the panel ---
 int RowCount(int tab) {
     switch (tab) {
@@ -657,6 +1459,7 @@ int RowCount(int tab) {
     case coop_debug::kSuits: return bot::kSuitKinds;
     case coop_debug::kCheats: return coop_debug::kCheatCount;
     case coop_debug::kHost: return coop_debug::kHostRowCount;
+    case coop_debug::kTest: spawntest::ScanIfNew(); return spawntest::Rows();
     default: return 0;
     }
 }
@@ -705,19 +1508,50 @@ void RowText(int tab, int row, uint32_t player, DWORD now, coop_shop::Row& r, ch
         if (row == coop_debug::kGodMode) std::snprintf(r.right, sizeof(r.right), "%s", god ? "ON" : "OFF");
         else if (row == coop_debug::kInfiniteStasis) std::snprintf(r.right, sizeof(r.right), "%s", infiniteStasis ? "ON" : "OFF");
         else if (row == coop_debug::kShowEnemies) std::snprintf(r.right, sizeof(r.right), "%s", InterlockedCompareExchange(&marks::showAll, 0, 0) ? "ON" : "OFF");
+        else if (row == coop_debug::kPhasingEnemies) std::snprintf(r.right, sizeof(r.right), "%s", phasing::cheat ? "ON" : "OFF");
+        else if (row == coop_debug::kTwitchyEnemies) std::snprintf(r.right, sizeof(r.right), "%s", NetRole() == 2 ? "HOST ONLY" : twitchyCheat ? "ON" : "OFF");
+        else if (row == coop_debug::kForceCurse) std::snprintf(r.right, sizeof(r.right), "%s", NetRole() == 2 ? "HOST ONLY" : curseCheat ? survival_curses::Name(curseCheat) : "SCHEDULE");
+        else if (row == coop_debug::kModelScale) std::snprintf(r.right, sizeof(r.right), "NEXT %d%%", modelscale::kSizes[modelscale::next % 5]);
+        else if (row == coop_debug::kCrawlerRider) std::snprintf(r.right, sizeof(r.right), "%s", NetRole() == 2 ? "HOST ONLY" : buffs::rider::on ? "ON" : "OFF");
+        else if (row == coop_debug::kLimbGlowTest) { if (buffs::limbglow::pick) std::snprintf(r.right, sizeof(r.right), "EFFECT %d", buffs::limbglow::pick); else std::snprintf(r.right, sizeof(r.right), "%s", "OFF"); }
+        else if (row == coop_debug::kIconTest) std::snprintf(r.right, sizeof(r.right), "%s", iconPage >= 0 ? "RUNNING" : "START");
+        else if (row == coop_debug::kSuperKinesisZone) {
+            if (buffs::superk::zoneCheat < 0) std::snprintf(r.right, sizeof(r.right), "%s", "AUTO");
+            else std::snprintf(r.right, sizeof(r.right), "ZONE %d", buffs::superk::zoneCheat);
+        }
+        else if (const int cb = coop_debug::CheatBuff(row); cb && survival_buffs::Timed(cb)) std::snprintf(r.right, sizeof(r.right), "%s", cb == survival_buffs::kChaos ? (chaosCheat ? "ON" : "OFF") : cb == survival_buffs::kCloak ? (cloakCheat ? "ON" : "OFF") : buffs::CheatHeld(cb) ? "ON" : "OFF");
         else if (row == coop_debug::kAddCredits) std::snprintf(r.right, sizeof(r.right), "+%d", creditStep);
         else if (row == coop_debug::kAddNodes) std::snprintf(r.right, sizeof(r.right), "+%d", nodeStep);
         else if (row == coop_debug::kVoiceTest) std::snprintf(r.right, sizeof(r.right), "%s", voices::installed ? "PLAY" : "OFF");
+        else if (coop_debug::CheatBuff(row)) std::snprintf(r.right, sizeof(r.right), "%s", NetRole() == 2 ? "HOST ONLY" : "GIVE");
         else std::snprintf(r.right, sizeof(r.right), "USE");
         if ((!player && !coop_debug::CheatNeedsNoIsaac(row)) || (row == coop_debug::kVoiceTest && !voices::installed)) r.style = coop_shop::kRowUnavailable;
         std::snprintf(detail, detailSize, "%s", row == coop_debug::kGodMode ? "No damage reaches Isaac's health (scripted deaths still kill)"
                                               : row == coop_debug::kInfiniteStasis ? "The stasis module is refilled twice a second"
                                               : row == coop_debug::kShowEnemies ? "Every living enemy of the level: kind, health, distance (nearest 60)"
+                                              : row == coop_debug::kPhasingEnemies ? "The enemies flicker in and out of sight (the curse PHANTOM), on this machine"
+                                              : row == coop_debug::kTwitchyEnemies ? "The run's enemies lunge in sudden bursts of speed (the curse TWITCHY), every wave"
+                                              : row == coop_debug::kForceCurse ? "Each press: the next curse for every wave (its enemies from the next wave), then the schedule's again"
+                                              : row == coop_debug::kCrawlerRider ? "On: every enemy gets a crawler frozen on its limb (spawned by the host); shoot the crawlers"
+                                              : row == coop_debug::kLimbGlowTest ? "Each press: the next effect on one limb of every enemy, in yellow, then off (their IDs in the log)"
+                                              : row == coop_debug::kIconTest ? "Shows the game's text icons four at a time in its tutorial box, a new page every 6 s (press again to stop)"
+                                              : row == coop_debug::kSuperKinesisZone ? "Each press: the next zone (0 head, 1-4 limbs, 5 tail, 6 sac, 7-9 other, 10 torso) Super Kinesis rips, then AUTO"
                                               : row == coop_debug::kVoiceTest ? "Everybody says a test line from his voice pack, in 3D, one after the other"
+                                              : row == coop_debug::kPowerMaxAmmo ? "Ammo for every gun each player carries, at his feet"
+                                              : row == coop_debug::kPowerNuke ? "Every enemy frozen in stasis for 20 s, no spawns, the store opens"
+                                              : row == coop_debug::kPowerDoublePoints ? "Kills pay twice for [Buffs] DurationSeconds"
+                                              : row == coop_debug::kPowerInvulnerable ? "Nothing hurts any player's Isaac for [Buffs] DurationSeconds"
+                                              : row == coop_debug::kPowerHandCannon ? "The Hand Cannon for you, for [Buffs] HandCannonSeconds (needs [Shop] Enabled=1)"
+                                              : row == coop_debug::kPowerBerserk ? "Your melee hits harder ([Buffs] BerserkMeleeDamage) for DurationSeconds"
+                                              : row == coop_debug::kPowerSuperKinesis ? "What you throw by kinesis hits harder ([Buffs] SuperKinesisDamage) for DurationSeconds"
+                                              : row == coop_debug::kTutorialBoxTest ? "Shows the game's own tutorial box with the mod's text ([Buffs] TutorialBox)"
                                               : "Applied at once");
         return;
     case coop_debug::kHost:
         HostRowText(row, now, r, detail, detailSize);
+        return;
+    case coop_debug::kTest:
+        spawntest::RowText(row, player, r, detail, detailSize);
         return;
     default:
         return;
@@ -726,7 +1560,7 @@ void RowText(int tab, int row, uint32_t player, DWORD now, coop_shop::Row& r, ch
 void Publish(uint32_t player, DWORD now) {
     coop_shop::View v;
     std::memset(&v, 0, sizeof(v));
-    std::snprintf(v.title, sizeof(v.title), "DEBUG MENU");
+    std::snprintf(v.title, sizeof(v.title), "DEBUG  v%s", DS2UNITED_VERSION);   // the mod version in the title
     const int32_t credits = player ? shop::Credits(player) : -1;
     int32_t nodes = -1;
     if (player) Read(player + bot::kPlayerNodes, &nodes, 4);
@@ -760,6 +1594,9 @@ void Publish(uint32_t player, DWORD now) {
     char keyName[16];
     std::snprintf(v.hint, sizeof(v.hint), "A/D TAB  W/S ROW  Q/E %s  SPACE OR CLICK USE  %s CLOSE",
                   cursor.tab == coop_debug::kLevels ? "CHAPTER" : cursor.tab == coop_debug::kHost ? "VALUE" : "PAGE", coop_shop::KeyName(key, keyName));
+    if (input.padLast)
+        std::snprintf(v.hint, sizeof(v.hint), "LB/RB TAB  D-PAD ROW  LEFT/RIGHT %s  A USE  B CLOSE",
+                      cursor.tab == coop_debug::kLevels ? "CHAPTER" : cursor.tab == coop_debug::kHost ? "VALUE" : "PAGE");
     if (published && std::memcmp(&v, &lastView, sizeof(v)) == 0) return;
     lastView = v;
     published = true;
@@ -774,10 +1611,12 @@ void Close(const char* why) {
         if (GetAsyncKeyState(vk) & 0x8000) shop::swallow.Take(vk);
     InterlockedExchange(&shop::foreignPanel, 0);
     focusrate::PanelHolds(2, false);
+    focusrate::padhold::SwallowHeld();   // the button that closed it never reaches the game
     Line("closed (%s) after %lu s", why, static_cast<unsigned long>((GetTickCount() - openedAt) / 1000));
 }
 void Open(DWORD now, uint32_t player, bool menu) {
     if (shop::open) shop::Close("the debug menu opened", coop_shop::GateOut::Open, false);
+    browser::CloseForOther("the debug menu opened");
     open = true;
     openedAt = now;
     published = false;
@@ -845,11 +1684,41 @@ void Use(uint32_t player, DWORD now) {
     case coop_debug::kHost:
         UseHost(row, player, now);
         return;
+    case coop_debug::kTest:
+        spawntest::Use(row, player);
+        return;
     default:
         return;
     }
 }
 
+// The controller's holds (Y here, X the server browser): not while the game plays (in a level
+// with the game time running and no loading screen up) and not in the settings screens
+// ([Debug] PadBlockScreens); the title screen, the main menu, the pause menu and the loading
+// screens are fine.
+bool padAllowed = false;
+focusrate::padhold::Hold padYHold;
+volatile LONG padStateChanges = 0;
+bool PadAllowed(DWORD now, bool menu, bool running) {
+    static uint32_t lastSim = 0;
+    static DWORD stillSince = 0;
+    const uint32_t sim = turret::SimMs();
+    if (sim != lastSim) { lastSim = sim; stillSince = now; }
+    const bool timeStands = now - stillSince > 300;
+    const bool blockedScreen = focusrate::padhold::TopBlocked();
+    const bool loading = focusrate::padhold::TopIs("SP99");
+    const bool ok = !blockedScreen && (menu || !running || loading || timeStands);
+    static int last = -1;
+    if (last != (ok ? 1 : 0)) {
+        last = ok ? 1 : 0;
+        char top[5];
+        focusrate::padhold::TopName(top);
+        if (InterlockedIncrement(&padStateChanges) <= 80)
+            Line("controller holds %s (top screen %s, %s, %s, game time %s)", ok ? "ON" : "off", top[0] ? top : "none",
+                 menu ? "main menu" : "not the main menu", running ? "level running" : "no level running", timeStands ? "stands" : "runs");
+    }
+    return ok;
+}
 void TickInner() {
     const DWORD now = GetTickCount();
     const bool running = mpmap::LmState(nullptr) == coop_mpmap::kRunning;
@@ -861,7 +1730,16 @@ void TickInner() {
     const uint32_t player = running && !menuNow ? LocalCampaignPlayer() : 0;
     InterlockedExchange(&godPlayer, static_cast<LONG>(player));
     KitTick(now, player, running);
+    IconTick(now);
     JacketTick(now, player, running);
+    spawntest::Tick(player);
+    spawntest::MarkerTick(player);
+    {
+        static bool wasRunning = false;
+        if (wasRunning && !running) spawntest::MarkerRelease("the level stopped running");
+        if (menuNow) spawntest::MarkerRelease("the main menu");   // 0.183: never held into the title screen
+        wasRunning = running;
+    }
     HoldTick(running);
     LookUpDirector(now);
     if (infiniteStasis && player && running && now - stasisAt >= 500) {
@@ -870,9 +1748,15 @@ void TickInner() {
     }
     const bool focused = necro::GameWindowFocused();
     auto down = [&](int vk) { return focused && vk && (GetAsyncKeyState(vk) & 0x8000) != 0; };
-    const bool toggle = toggleEdge.Pressed(down(key));
+    // held Y on a controller opens and closes it too ([Debug] PadHold), whenever the panels may
+    // open (PadAllowed); the server browser's X asks the same
+    padAllowed = PadAllowed(now, menuNow, running);
+    focusrate::padhold::Want(focusrate::padhold::kDebugButton, padHold && (padAllowed || open));
+    const bool padToggle = padHold && padYHold.Fired(focusrate::padhold::kDebugButton, padAllowed || open) && focused;
+    if (padToggle) input.padLast = true;
+    const bool toggle = toggleEdge.Pressed(down(key)) || padToggle;
     if (toggle) {
-        if (open) Close("its key");
+        if (open) Close(padToggle ? "held Y" : "its key");
         else Open(now, player, menuNow);
     }
     if (!open) {
@@ -889,6 +1773,7 @@ void TickInner() {
     // up in the pause menu and in the main menu; the first build hid it whenever the
     // game time stood still, and with a stale Isaac that was the whole main menu.
     const panelinput::Frame f = input.Read(now, focused);
+    if (f.back) { Close("the pad's B"); return; }
     if (f.tab >= 0 && f.tab < coop_debug::kTabCount) cursor.tab = f.tab;
     if (f.left) coop_debug::StepTab(cursor, -1);
     if (f.right) coop_debug::StepTab(cursor, 1);
@@ -943,6 +1828,28 @@ void Tick() {
 void Install(FILE* log, const std::string& ini) {
     enabled = GetPrivateProfileIntA("Debug", "Enabled", 1, ini.c_str()) != 0;
     logOut = log;   // the host's god mode hooks through it even with the menu off
+    {
+        const size_t slash = ini.find_last_of("\\/");
+        spawntest::file = (slash == std::string::npos ? std::string() : ini.substr(0, slash + 1)) + "DS2LoadedObjects.txt";
+        char text[128] = "";
+        GetPrivateProfileStringA("Debug", "MarkerStream", "randomizer\\ds2coop_marker", text, sizeof(text), ini.c_str());
+        if (text[0]) spawntest::markerStream = text;
+        spawntest::markerSceneAllowed = GetPrivateProfileIntA("Debug", "MarkerTitleScene", 0, ini.c_str()) != 0;
+        GetPrivateProfileStringA("Debug", "MarkerGuid", "58CB6A5A-054D0F28-324E4559-314B524D", text, sizeof(text), ini.c_str());
+        unsigned g[4]{};
+        if (std::sscanf(text, "%8x-%8x-%8x-%8x", &g[0], &g[1], &g[2], &g[3]) == 4) for (int i = 0; i < 4; ++i) spawntest::markerGuid[i] = g[i];
+    }
+    // the controller's holds (the server browser's X too, with the menu off)
+    padHold = GetPrivateProfileIntA("Debug", "PadHold", 1, ini.c_str()) != 0;
+    {
+        const int ms = static_cast<int>(GetPrivateProfileIntA("Debug", "PadHoldMs", 700, ini.c_str()));
+        focusrate::padhold::holdMs = static_cast<DWORD>(ms < 200 ? 200 : ms > 3000 ? 3000 : ms);
+        char screens[256] = "";
+        GetPrivateProfileStringA("Debug", "PadBlockScreens", kPadBlockDefault, screens, sizeof(screens), ini.c_str());
+        focusrate::padhold::SetBlocked(screens);
+        std::fprintf(log, "debug menu controller: hold Y %s, hold time %lu ms, not in the screens %s\n", padHold ? "on" : "off",
+                     static_cast<unsigned long>(focusrate::padhold::holdMs), screens);
+    }
     if (!enabled) { std::fprintf(log, "debug menu off ([Debug] Enabled=0)\n"); return; }
     logOut = log;
     key =GetPrivateProfileIntA("Debug", "Key", VK_INSERT, ini.c_str());

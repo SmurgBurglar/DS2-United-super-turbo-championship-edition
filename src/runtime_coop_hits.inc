@@ -20,6 +20,8 @@
 // the same object on the other.
 namespace escalation { float BotHitFactor(const void* damage, uint32_t component); }   // runtime_coop_escalation.inc
 namespace bot { bool MortalNow(); }   // runtime_coop_bot.inc
+namespace buffs { float MeleeDamageFactor(const void* damage); void ProbeHit(const void* damage, uint32_t component); void NoteLoss(uint32_t component, float loss); }   // runtime_coop_buffs.inc: Berserk
+namespace escalation { float CurseHitFactor(const void* damage, uint32_t component); }   // runtime_coop_escalation.inc: [Curses]
 namespace hits {
 // 0x010BD030 with the usual base.
 constexpr uint32_t kDirectSendDamageRva = 0xCBD030;
@@ -550,6 +552,150 @@ bool LocalNpcHitsGhost(uint32_t component, const void* damage) {
 // HealthComponent one for body parts 10 and up (0x00F736B7), both hooked: only the
 // outer call observes, or a hit on a dead body was reported twice.
 thread_local int healthDepth = 0;
+// The limb probe (25.11.: some enemies should regrow cut limbs, as the Ubermorph does; where a cut
+// is kept is not known: the first probe saw nothing change in the DismemberableHealthComponent's
+// first 0x400 bytes but its health). Now, before and after each outer limb hit: the component's
+// 0x800 bytes, 0x100 bytes behind each of its first 48 pointer-looking fields, and the owning
+// enemy's 0x1000 bytes; every changed dword is logged (the health +0xE8 aside), for the first
+// 40 hits that changed anything.
+volatile LONG limbProbeLines = 0, limbProbeHits = 0;
+constexpr uint32_t kLimbComp = 0x800, kLimbPtrs = 48, kLimbPtrBytes = 0x100, kLimbOwner = 0x1000;
+struct LimbSnap {
+    unsigned char comp[kLimbComp];
+    uint32_t ptr[kLimbPtrs];
+    unsigned char behind[kLimbPtrs][kLimbPtrBytes];
+    unsigned char owner[kLimbOwner];
+    uint32_t ownerAt;
+};
+LimbSnap limbBefore, limbAfter;
+void LimbTake(LimbSnap& s, uint32_t component, const LimbSnap* ptrsFrom) {
+    if (!Read(component, s.comp, sizeof(s.comp))) std::memset(s.comp, 0, sizeof(s.comp));
+    unsigned n = 0;
+    if (ptrsFrom) {
+        std::memcpy(s.ptr, ptrsFrom->ptr, sizeof(s.ptr));
+    } else {
+        std::memset(s.ptr, 0, sizeof(s.ptr));
+        for (uint32_t o = 4; o < kLimbComp && n < kLimbPtrs; o += 4) {
+            uint32_t v = 0;
+            std::memcpy(&v, s.comp + o, 4);
+            if (v >= 0x01000000 && v < 0x7FFF0000 && (v & 3) == 0 && (v < base || v >= base + 0x2000000)) s.ptr[n++] = v;
+        }
+    }
+    for (uint32_t i = 0; i < kLimbPtrs; ++i)
+        if (!s.ptr[i] || !Read(s.ptr[i], s.behind[i], kLimbPtrBytes)) std::memset(s.behind[i], 0, kLimbPtrBytes);
+    s.ownerAt = 0;
+    Read(component + kComponentOwner, &s.ownerAt, 4);
+    if (!s.ownerAt || !Read(s.ownerAt, s.owner, sizeof(s.owner))) std::memset(s.owner, 0, sizeof(s.owner));
+}
+void LimbDiff(char* text, size_t size, size_t& used, unsigned& changed, const char* tag, const unsigned char* a, const unsigned char* b, uint32_t bytes, uint32_t skip) {
+    for (uint32_t o = 0; o < bytes; o += 4) {
+        uint32_t x = 0, y = 0;
+        std::memcpy(&x, a + o, 4);
+        std::memcpy(&y, b + o, 4);
+        if (x == y || o == skip) continue;
+        ++changed;
+        if (used < size - 48) used += std::snprintf(text + used, size - used, " %s+%03X %08X->%08X", tag, o, x, y);
+    }
+}
+void LimbProbe(uint32_t component, const void* damage, bool after) {
+    if (InterlockedCompareExchange(&limbProbeLines, 0, 0) >= 40) return;
+    if (!after) { LimbTake(limbBefore, component, nullptr); return; }   // at the gate; "after" on the next tick (AfterHits)
+    LimbTake(limbAfter, component, &limbBefore);
+    InterlockedIncrement(&limbProbeHits);
+    static char text[6000];
+    size_t used = 0;
+    unsigned changed = 0;
+    LimbDiff(text, sizeof(text), used, changed, "C", limbBefore.comp, limbAfter.comp, kLimbComp, kHealthCurrent);
+    for (uint32_t i = 0; i < kLimbPtrs; ++i) {
+        if (!limbBefore.ptr[i]) continue;
+        char tag[16];
+        std::snprintf(tag, sizeof(tag), "P%08X", limbBefore.ptr[i]);
+        LimbDiff(text, sizeof(text), used, changed, tag, limbBefore.behind[i], limbAfter.behind[i], kLimbPtrBytes, 0xFFFFFFFF);
+    }
+    if (limbBefore.ownerAt == limbAfter.ownerAt) LimbDiff(text, sizeof(text), used, changed, "E", limbBefore.owner, limbAfter.owner, kLimbOwner, 0xFFFFFFFF);
+    uint32_t vtable = 0, part = 0, ownerVt = 0;
+    float amount = 0.0f, hb = 0.0f, ha = 0.0f;
+    std::memcpy(&vtable, limbBefore.comp, 4);
+    std::memcpy(&ownerVt, limbBefore.owner, 4);
+    Read(reinterpret_cast<uintptr_t>(damage) + 0x58, &part, 4);
+    Read(reinterpret_cast<uintptr_t>(damage) + 0x50, &amount, 4);
+    std::memcpy(&hb, limbBefore.comp + kHealthCurrent, 4);
+    std::memcpy(&ha, limbAfter.comp + kHealthCurrent, 4);
+    if (!changed) return;
+    InterlockedIncrement(&limbProbeLines);
+    gate::Event("limb probe: component %08X (vtable %08X) of %08X (vtable %08X), part %u, amount %.1f, health %.1f -> %.1f, %u dword(s) changed:%s", component, vtable,
+                limbBefore.ownerAt, ownerVt, part, amount, hb, ha, changed, text);
+}
+// The hooked HandleDamage (slot +0x2C) is only the gate: it says yes or no, and the caller applies
+// the hit after it (0x00EE0DB9: the gate, then the entity's +0x210 with the same DamageData). 25.11.:
+// the amount was put back right after the gate, so no factor (Berserk, Super Kinesis, the curses,
+// the weapon levels, the bots' escalation) ever reached a health, and the health never moved
+// between before and after, so no kill was ever seen (buffs kills melee=0 other=0). Now:
+//  * a scaled amount stays for the hit; it is put back at the next gate call on the same
+//    DamageData (an explosion hands it to the next body: each starts from the original) or on the
+//    game thread's next tick (a DamageData on the stack below the tick's own frame is dead and is
+//    left alone; one elsewhere still holding our amount gets the original back);
+//  * every outer hit is noted (component, health before, a copy of the DamageData) and looked at
+//    again on that tick: the health it has then is the hit's "after" (kills, weapon credit, voices).
+struct ScaledHit { uintptr_t at; float original, scaled; uint32_t vtable; };
+ScaledHit scaledHits[32];
+unsigned scaledCount = 0;
+DWORD gameThreadId = 0;
+volatile LONG scaledKept = 0, scaledRestored = 0, scaledDropped = 0, scaledNow = 0, laterHits = 0, laterChanged = 0;
+void RestoreScaled(uintptr_t at) {
+    for (unsigned i = 0; i < scaledCount;) {
+        if (scaledHits[i].at != at) { ++i; continue; }
+        float now = 0.0f;
+        if (Read(at + 0x50, &now, 4) && now == scaledHits[i].scaled) WriteBytes(at + 0x50, &scaledHits[i].original, 4);
+        InterlockedIncrement(&scaledRestored);
+        scaledHits[i] = scaledHits[--scaledCount];
+    }
+}
+struct LaterHit { uint32_t component; float before; bool limb; alignas(16) unsigned char damage[0xC0]; };
+LaterHit laterHitList[48];
+unsigned laterCount = 0;
+void LimbProbe(uint32_t component, const void* damage, bool after);
+// Game thread, each tick (runtime_coop.inc, with phasing::Tick).
+void AfterHits() {
+    gameThreadId = GetCurrentThreadId();
+    const NT_TIB* tib = reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
+    const uintptr_t stackLo = reinterpret_cast<uintptr_t>(tib->StackLimit), stackHi = reinterpret_cast<uintptr_t>(tib->StackBase);
+    volatile int here = 0;
+    const uintptr_t sp = reinterpret_cast<uintptr_t>(&here);
+    for (unsigned i = 0; i < scaledCount; ++i) {
+        const ScaledHit& h = scaledHits[i];
+        if (h.at >= stackLo && h.at < stackHi) {
+            if (h.at < sp) { InterlockedIncrement(&scaledDropped); continue; }   // a dead frame: nobody reads it
+            float now = 0.0f;                                                       // (a live one: we are inside its hit)
+            if (Read(h.at + 0x50, &now, 4) && now == h.scaled) WriteBytes(h.at + 0x50, &h.original, 4);
+        } else {
+            uint32_t vt = 0;
+            float now = 0.0f;
+            if (Read(h.at, &vt, 4) && vt == h.vtable && Read(h.at + 0x50, &now, 4) && now == h.scaled) WriteBytes(h.at + 0x50, &h.original, 4);
+        }
+        InterlockedIncrement(&scaledRestored);
+    }
+    scaledCount = 0;
+    bool limbDone = false;
+    for (unsigned i = 0; i < laterCount; ++i) {
+        LaterHit& h = laterHitList[i];
+        float now = 0.0f;
+        if (!Read(h.component + kHealthCurrent, &now, 4) || !std::isfinite(now)) continue;
+        InterlockedIncrement(&laterHits);
+        if (h.limb && !limbDone) { limbDone = true; LimbProbe(h.component, h.damage, true); }
+        if (now == h.before) continue;
+        InterlockedIncrement(&laterChanged);
+        __try {
+            buffs::NoteLoss(h.component, h.before - now);            // the wave stats: damage taken
+            progress::OnHit(h.damage, h.component, h.before, now);   // weapon kill credit
+            voices::OnHit(h.damage, h.component, h.before, now);     // three kills in a row
+            buffs::OnHit(h.damage, h.component, h.before, now);      // melee kills: drops, Berserk's time
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            InterlockedIncrement(&faults);
+        }
+    }
+    laterCount = 0;
+}
 __declspec(noinline) bool HealthDamageThunk(safetyhook::InlineHook& hook, void* component,
                                             const void* damage) {
     float before = 0.0f, after = 0.0f;
@@ -564,25 +710,46 @@ __declspec(noinline) bool HealthDamageThunk(safetyhook::InlineHook& hook, void* 
     // the amount is put back, an explosion hands the same data to the next body)
     float amount = 0.0f;
     bool scaled = false;
+    const bool gameThread = gameThreadId && GetCurrentThreadId() == gameThreadId;
+    if (!healthDepth && gameThread) RestoreScaled(reinterpret_cast<uintptr_t>(damage));   // the next body starts from the original
     if (!healthDepth) {
+        buffs::ProbeHit(damage, object);   // Berserk's stagger probe (the DamageData dumped)
         // and the local Isaac's gun by its weapon level (runtime_coop_progress.inc)
-        const float factor = escalation::BotHitFactor(damage, object) * progress::HitFactor(damage, object);
+        // and Berserk: this Isaac's melee hits harder (runtime_coop_buffs.inc)
+        const float factor = escalation::BotHitFactor(damage, object) * progress::HitFactor(damage, object) * buffs::MeleeDamageFactor(damage) *
+                             escalation::CurseHitFactor(damage, object);
         if (factor != 1.0f && std::isfinite(factor) && Read(reinterpret_cast<uintptr_t>(damage) + 0x50, &amount, 4) && std::isfinite(amount)) {
             const float less = amount * factor;
             scaled = WriteBytes(reinterpret_cast<uintptr_t>(damage) + 0x50, &less, 4);
         }
     }
+    const bool limbProbe = !healthDepth && &hook == &damageHookDhc && gameThread && !laterCount;
+    if (limbProbe) LimbProbe(object, damage, false);
     ++healthDepth;
     const bool handled = hook.thiscall<bool>(component, damage);
     --healthDepth;
-    if (scaled) WriteBytes(reinterpret_cast<uintptr_t>(damage) + 0x50, &amount, 4);
-    if (!handled) InterlockedIncrement(&gateRefused);
-    if (readBefore && !healthDepth) {
-        float now = 0.0f;
-        if (Read(object + kHealthCurrent, &now, 4)) {
-            progress::OnHit(damage, object, before, now);   // weapon kill credit
-            voices::OnHit(damage, object, before, now);     // three kills in a row
+    if (scaled) {
+        float less = 0.0f;
+        Read(reinterpret_cast<uintptr_t>(damage) + 0x50, &less, 4);
+        uint32_t vt = 0;
+        Read(reinterpret_cast<uintptr_t>(damage), &vt, 4);
+        if (handled && gameThread && scaledCount < std::size(scaledHits)) {   // the hit is applied after the gate: kept for it
+            scaledHits[scaledCount++] = ScaledHit{reinterpret_cast<uintptr_t>(damage), amount, less, vt};
+            InterlockedIncrement(&scaledKept);
+        } else {
+            WriteBytes(reinterpret_cast<uintptr_t>(damage) + 0x50, &amount, 4);
+            InterlockedIncrement(&scaledNow);
         }
+    }
+    if (!handled) InterlockedIncrement(&gateRefused);
+    // the hit lands after the gate: its effect is looked at on the next tick (AfterHits)
+    if (readBefore && !healthDepth && handled && gameThread && laterCount < std::size(laterHitList)) {
+        LaterHit& h = laterHitList[laterCount++];
+        h.component = object;
+        h.before = before;
+        h.limb = limbProbe;
+        if (!Read(reinterpret_cast<uintptr_t>(damage), h.damage, sizeof(h.damage))) std::memset(h.damage, 0, sizeof(h.damage));
+        if (scaled) std::memcpy(h.damage + 0x50, &amount, 4);
     }
     if (!(enabled || bodyWatch) || !readBefore || healthDepth) return handled;
     __try {
@@ -1130,9 +1297,12 @@ void WriteDiagnostics(FILE* log) {
                  InterlockedCompareExchange(&worldNotFound, 0, 0), InterlockedCompareExchange(&worldSkipped, 0, 0),
                  InterlockedCompareExchange(&worldSolo, 0, 0), InterlockedCompareExchange(&healthScans, 0, 0),
                  InterlockedCompareExchange(&healthCacheHits, 0, 0));
-    std::fprintf(log, "coop_hits local_npc_on_ghost_zeroed=%ld damage_gate_refused=%ld (the game's own no to a hit, passed on) watcher_hits_kept=%ld\n",
+    std::fprintf(log, "coop_hits local_npc_on_ghost_zeroed=%ld damage_gate_refused=%ld (the game's own no to a hit, passed on) watcher_hits_kept=%ld limb_probe_hits=%ld lines=%ld\n",
                  InterlockedCompareExchange(&localOnGhostZeroed, 0, 0), InterlockedCompareExchange(&gateRefused, 0, 0),
-                 InterlockedCompareExchange(&watcherHitsKept, 0, 0));
+                 InterlockedCompareExchange(&watcherHitsKept, 0, 0), InterlockedCompareExchange(&limbProbeHits, 0, 0), InterlockedCompareExchange(&limbProbeLines, 0, 0));
+    std::fprintf(log, "coop_hits scaled amounts kept_for_the_hit=%ld put_back=%ld dead_frames=%ld put_back_at_once=%ld | hits looked_at_later=%ld health_moved=%ld\n",
+                 InterlockedCompareExchange(&scaledKept, 0, 0), InterlockedCompareExchange(&scaledRestored, 0, 0), InterlockedCompareExchange(&scaledDropped, 0, 0),
+                 InterlockedCompareExchange(&scaledNow, 0, 0), InterlockedCompareExchange(&laterHits, 0, 0), InterlockedCompareExchange(&laterChanged, 0, 0));
     std::fprintf(log, "coop_hits lag copies_sent=%ld copies_overwritten=%ld clamped_reports=%ld not_owner=%ld world_proxy_target=%ld | partner hits on our bots refused=%ld floored=%ld\n",
                  InterlockedCompareExchange(&copiesSent, 0, 0), InterlockedCompareExchange(&repeatsOverwritten, 0, 0),
                  InterlockedCompareExchange(&clampedReports, 0, 0), InterlockedCompareExchange(&notOwner, 0, 0),

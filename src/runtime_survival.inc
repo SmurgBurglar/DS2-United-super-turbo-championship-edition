@@ -787,6 +787,8 @@ using PartnersFn = int(__cdecl*)(float*, int);
 CapsuleSendFn capsuleSend = nullptr;
 CapsuleTakeFn capsuleTake = nullptr;
 PartnersFn partnerPositions = nullptr;
+using StoreAgoFn = int(__cdecl*)();
+StoreAgoFn storeOpenAgoMs = nullptr;   // 0.189: DS2Coop_StoreOpenAgoMs
 using ZoneShowFn = void(__cdecl*)(int, unsigned, const float*, float, int);
 ZoneShowFn zoneShow = nullptr;
 using CapsuleMarksFn = void(__cdecl*)(const float*, const int*, int);
@@ -821,6 +823,7 @@ int NetRole() {
             capsuleSend = reinterpret_cast<CapsuleSendFn>(GetProcAddress(coop, "DS2Coop_SurvivalCapsuleSend"));
             capsuleTake = reinterpret_cast<CapsuleTakeFn>(GetProcAddress(coop, "DS2Coop_SurvivalCapsule"));
             partnerPositions = reinterpret_cast<PartnersFn>(GetProcAddress(coop, "DS2Coop_PartnerPositions"));
+            storeOpenAgoMs = reinterpret_cast<StoreAgoFn>(GetProcAddress(coop, "DS2Coop_StoreOpenAgoMs"));
             zoneShow = reinterpret_cast<ZoneShowFn>(GetProcAddress(coop, "DS2Coop_SurvivalZone"));
             capsuleMarks = reinterpret_cast<CapsuleMarksFn>(GetProcAddress(coop, "DS2Coop_SurvivalMarks"));
             enemyMarks = reinterpret_cast<EnemyMarksFn>(GetProcAddress(coop, "DS2Coop_SurvivalEnemyMarks"));
@@ -907,6 +910,7 @@ struct Tracked {
     unsigned wave = 0;
     survival::Watch watch;
     bool sawFirstPos = false, killSent = false;
+    uint32_t leaveSince = 0, unseenSince = 0, leaveCheckAt = 0;   // the Ubermorph leaving in the break
     survival::Fate killFate = survival::Fate::Stuck;   // what a kill this director sent counts as
     uint32_t killAt = 0;
     V3 spawnedAt;
@@ -927,6 +931,10 @@ struct Tracked {
     bool super = false;         // Versus: a super slasher (its skin, or the super health alone)
     int targetKind = 0;         // Versus: what it goes for (1 human, 2 necro player, 3 other)
     uint32_t farSince = 0;      // since when it is farther than CatchUpMeters from every living player
+    std::string package;        // Versus: the skin it was spawned with (a vent shortcut keeps it)
+    uint32_t shortcutSince = 0, shortcutCheckAt = 0;   // the vent shortcut: far and unseen since, last sight check
+    V3 lastPos{};               // where it stood at the last poll (a power-up drops there)
+    bool havePos = false;
 };
 std::vector<Tracked> tracked;
 // Where the vent arrivals came out, 3 s after the spawn: near the chosen vent,
@@ -942,7 +950,7 @@ unsigned markerFailures[std::size(ds2::kSurvivalVentMarkers)]{};
 bool markerRetired[std::size(ds2::kSurvivalVentMarkers)]{};
 volatile LONG ventsRetired = 0, ventRetiredSkips = 0;
 volatile LONG replacedSpawns = 0;
-volatile LONG requeuedToVent = 0;
+volatile LONG requeuedToVent = 0, ventShortcuts = 0;   // ventShortcuts: enemies sent through the vents toward the players (all runs)
 volatile LONG walkedNotPlaced = 0, enginesForgiven = 0;
 volatile LONG frozenKills = 0;
 // Enemies the stuck, frozen, catch-up and placement checks left alone because they were in
@@ -979,6 +987,23 @@ std::vector<TrackEdit> trackEdits;
 struct RangeEdit { uint32_t attr; float oldSq, newSq; };
 std::vector<RangeEdit> rangeEdits;
 std::set<uint32_t> awarePackets, chargePackets;
+bool heldBuffs[survival_buffs::kBuffEnd]{};   // the cheat menu's held power-ups (admin kBuffHold)
+// The debug menu's "Curse" (admin kCurse, 27.11.): every survival wave gets this curse instead of the
+// schedule's ([Curses]); 0 = the schedule. Its enemies (Hunted, POP!, Play Time!, Horde) from the
+// next wave on, the rest at once.
+int forcedCurse = 0;
+survival_curses::Curse ScheduledCurse(unsigned wave);   // below, by the settings
+survival_curses::Curse WaveCurse(unsigned wave) {
+    return forcedCurse > survival_curses::kNone && forcedCurse < survival_curses::kCurseEnd ? static_cast<survival_curses::Curse>(forcedCurse) : ScheduledCurse(wave);
+}
+bool WaveRun();   // below
+// 0.191: the share of a wave's enemies a curse takes (its level, or permanent), survival waves only.
+unsigned CursePct(int curse, unsigned wave) { return WaveRun() ? survival_curses::PercentFor(curse, wave, cfg.curses, forcedCurse) : 0u; }
+void RestoreChaosGroups();   // below: [Buffs] Chaos
+void RestoreCloakGroups();   // below: [Buffs] Cloak
+bool cloakOn = false;
+volatile LONG hiddenPlayers = 0;   // DS2Survival_SetHidden: a player of this machine hides (See No Evil)
+bool CloakOn() { return cloakOn || InterlockedCompareExchange(&hiddenPlayers, 0, 0) != 0; }
 SRWLOCK chargeLock = SRWLOCK_INIT;   // RestoreCharging also runs from the release hooks
 volatile LONG levelEndingAsked = 0, levelEndingEpoch = 0;
 uint32_t endingPlayer = 0, endingRunningSince = 0;
@@ -1027,6 +1052,7 @@ struct Run {
     LONG zoneVentResets = -1;
     std::string map;   // the map this run is on (Map=any)
     uint32_t player = 0, armedAt = 0, stateAt = 0, waveAt = 0, lastSpawnAt = 0, pauseUntil = 0, notRunningSince = 0;
+    bool breakNoticeShown = false;   // 0.189: the early-end notice of this break
     bool probed = false, poolWaitLogged = false, keyWasDown = false, deathSeen = false, navGateOff = false;
     // 18.10.: after a game over the arena's vent spawners (an npc_stream) were not registered yet 2 s
     // after the reload; the one probe found none and the run never started. Probed again while
@@ -1052,6 +1078,7 @@ struct Run {
     unsigned total = 0;   // killable enemies the wave fields
     unsigned requeued = 0;   // arena enemies left outside and queued again, this run
     unsigned caughtUp = 0;   // enemies left far behind, taken away and queued again, this run
+    unsigned ventShortcuts = 0;   // enemies sent through the vents toward the players, this run
     unsigned ventFallbacks = 0;   // items sent to a vent because the direct path had no donor or engine
     unsigned enginesRested = 0;
     Counters wc, rc;      // this wave, this run
@@ -1125,6 +1152,8 @@ struct Run {
     std::map<std::string, unsigned> vMade;    // spawned per skin this round
 };
 Run run;
+bool WaveRun();                      // below: a survival wave run (not Mercenaries, Objective, Zone, Versus)
+survival_curses::Curse CurseNow();   // below: [Curses], this wave's curse
 // Mercenaries, Objective and Zone count stages, not waves; the escalation reads them as waves.
 bool ClockRun() { return run.mercs || run.objective || run.zone; }
 unsigned EscWave(unsigned wave) { return ClockRun() ? survival::ClockEscWave(wave, cfg) : wave; }
@@ -1393,6 +1422,10 @@ survival::Rng rng(1);
 std::map<std::string, unsigned> best;
 volatile LONG runsStarted = 0, wavesStarted = 0, wavesCleared = 0, totalSpawned = 0, totalKilled = 0, tickFaults = 0, driverFrame = 0, driverMachine = 0;
 volatile LONG stateMirror = 0, waveMirror = 0, aliveMirror = 0, leftMirror = 0;
+// Super Stasis (27.11. (13), the Nuke's slot): until then (director time) nothing spawns, and the
+// state export says "between waves" (the store opens) until superStasisTickEnd (GetTickCount)
+uint32_t superStasisUntil = 0;
+volatile LONG superStasisTickEnd = 0, superStasisRuns = 0, superStasisHeld = 0;
 
 void LoadBest() {
     std::ifstream file(bestPath, std::ios::binary);
@@ -1707,10 +1740,18 @@ bool SurvivalHudLine(uint32_t now, char* out, size_t size, int difficulty) {
         else std::snprintf(out, size, "SURVIVAL%s  -  PRESS THE START KEY", tag);
         return true;
     }
-    case State::Wave:
-        if (run.spec.timeLimitS) std::snprintf(out, size, "WAVE %u  -  SURVIVE %u S", run.wave, secondsUntil(run.waveAt + run.spec.timeLimitS * 1000u));
-        else std::snprintf(out, size, "WAVE %u  -  %u LEFT", run.wave, Left());
+    case State::Wave: {
+        // a cursed wave says so: "WAVE 10  -  14 LEFT  -  CURSE: HORDE"
+        char curse[32] = "";
+        if (const survival_curses::Curse k = CurseNow()) {
+            const unsigned more = survival_curses::CountFor(run.wave, cfg.curses);
+            if (more > 1) std::snprintf(curse, sizeof(curse), "  -  CURSES: %s +%u", survival_curses::Name(k), more - 1);
+            else std::snprintf(curse, sizeof(curse), "  -  CURSE: %s", survival_curses::Name(k));
+        }
+        if (run.spec.timeLimitS) std::snprintf(out, size, "WAVE %u  -  SURVIVE %u S%s", run.wave, secondsUntil(run.waveAt + run.spec.timeLimitS * 1000u), curse);
+        else std::snprintf(out, size, "WAVE %u  -  %u LEFT%s", run.wave, Left(), curse);
         break;
+    }
     case State::Intermission:
         std::snprintf(out, size, "WAVE %u CLEARED  -  NEXT WAVE IN %u S", run.wave, secondsUntil(run.pauseUntil));
         break;
@@ -1874,10 +1915,10 @@ void EndRun(const char* why, uint32_t now) {
     }
     else DeleteCapsules(why);
     mercsNearestCapsule = -1.0f;
-    Event("run %u ended at wave %u: %s; spawned=%u killed=%u watchdog_kills=%u written_off=%u vanished=%u requeued_outside_arena=%u caught_up=%u engines_rested=%u "
+    Event("run %u ended at wave %u: %s; spawned=%u killed=%u watchdog_kills=%u written_off=%u vanished=%u requeued_outside_arena=%u caught_up=%u vent_shortcuts=%u engines_rested=%u "
           "engines_avoided=%zu (no engine calls: the level owns the enemies)",
           run.number, run.wave, why, run.rc.spawned, run.rc.killed, run.rc.stuckKills + run.rc.ventStuckKills, run.rc.inert + run.rc.writtenOff,
-          run.rc.vanished, run.requeued, run.caughtUp, run.enginesRested, avoidedEngines.size());
+          run.rc.vanished, run.requeued, run.caughtUp, run.ventShortcuts, run.enginesRested, avoidedEngines.size());
     // The Ubermorph never dies: on a level that keeps running it stays tracked into the next
     // run, whose "one at a time" rule then brings no second one (13.10.: three of them after
     // three Mercenaries runs on Fuel Core).
@@ -1898,6 +1939,8 @@ void EndRun(const char* why, uint32_t now) {
           InterlockedCompareExchange(&sparedFights[3], 0, 0), InterlockedCompareExchange(&sparedFights[4], 0, 0));
     RestoreCharging();
     RestoreVersusGroups();
+    RestoreChaosGroups();
+    RestoreCloakGroups();
     awarePackets.clear();
     for (auto& s : ventSpots) { s.pointer = 0; s.resolvable = false; s.lastUseAt = s.coolUntil = 0; }
     for (auto& e : engines) { e.pointer = 0; e.bad = false; }
@@ -2391,6 +2434,7 @@ bool TryVent(const survival::Item& item, uint32_t now, const Viewer* viewers, un
     tracked.back().marker = static_cast<int>(pick.marker);
     tracked.back().ownMarker = MarkerIndex(s.row->vent);
     tracked.back().super = item.super || SuperSkin(donor);
+    tracked.back().package = item.package;
     if (Budget(run.spawnLines, cfg.logSpawnLines))
         Event("spawn #%u wave=%u family=%s skin=%s path=vent spawner=%s vent=%08X-%08X%s at (%.1f %.1f %.1f) donor=%08X-%08X actor=%08X nearest_viewer=%.1f m header=%s "
               "rebind=%s(result %u) alive=%u",
@@ -2693,6 +2737,7 @@ bool TryDirect(const survival::Item& item, uint32_t now, const Viewer* viewers, 
     tracked.back().engine = spawner;
     tracked.back().spawner = spawner;
     tracked.back().super = item.super || SuperSkin(donor);
+    tracked.back().package = item.package;
     float nearest = 1e9f;
     for (unsigned i = 0; i < viewerCount; ++i) nearest = std::min(nearest, survival::Distance(spot, viewers[i].feet));
     if (Budget(run.spawnLines, cfg.logSpawnLines))
@@ -2743,6 +2788,8 @@ void RecoverVent(uint32_t now) {
 }
 void SpawnStep(uint32_t now, const Viewer* viewers, unsigned viewerCount) {
     if (run.next >= run.queue.size()) return;
+    if (superStasisUntil && static_cast<int32_t>(superStasisUntil - now) > 0) { ++superStasisHeld; return; }   // Super Stasis: no spawns
+    superStasisUntil = 0;
     if (now - run.waveAt < cfg.waveStartDelayMs) return;
     const survival::Item& item = run.queue[run.next];
     const unsigned cap = WaveCap();
@@ -2878,6 +2925,8 @@ void PayRunEnd() {
     PayXp(coop_progress::kRunEnd, run.wave, run.xpWave);
     run.xpWave = 0;
 }
+// Power-ups ([Buffs], survival_buffs.h): below, after the rewards.
+namespace buffdrops { void OnKill(const Tracked& t, uint32_t now); bool DoublePoints(uint32_t now); }
 void Retire(Tracked& t, survival::Fate fate, uint32_t now) {
     if (run.versus) VersusRetired(fate, now);
     const bool inWave = t.wave == run.wave && !t.unkillable && (run.state == State::Wave);
@@ -2895,8 +2944,10 @@ void Retire(Tracked& t, survival::Fate fate, uint32_t now) {
         }
     }
     if (fate == survival::Fate::Killed) InterlockedIncrement(&totalKilled);
+    // a player's kill (not one this director sent: the watchdog, the catch-up, a nuke) may leave a power-up
+    if (fate == survival::Fate::Killed && !t.killSent) buffdrops::OnKill(t, now);
     if (fate == survival::Fate::Killed && inWave && !run.versus && !run.mercs && !run.objective && !run.zone)
-        run.xpWave += coop_progress::KillXp(xpRules,
+        run.xpWave += (buffdrops::DoublePoints(now) ? 2u : 1u) * coop_progress::KillXp(xpRules,
                                             survival::RoleOf(t.family) == survival::Role::Heavy ? coop_progress::KillSize::Heavy
                                             : survival::EqualNoCase(t.family, "SwarmEnemy")      ? coop_progress::KillSize::Swarm
                                                                                                  : coop_progress::KillSize::Normal,
@@ -3000,6 +3051,8 @@ void LevelEnding(const char* why) {
     if (!installed) return;
     __try {
         RestoreCharging();
+        RestoreChaosGroups();   // the templates are still loaded here
+        RestoreCloakGroups();
     } __except (FaultFilter(GetExceptionInformation())) {
     }
     if (InterlockedExchange(&levelEndingAsked, 1) == 0) {
@@ -3160,7 +3213,15 @@ void Awareness(Tracked& t, uint32_t now) {
         if (ClearPlayDead(t.actor, wasOn)) { if (wasOn) ++aw.playDeadOff; }
         else ++aw.writeFails;
     }
-    if (cfg.forceAware && (!t.forcedAt || now - t.forcedAt >= cfg.awareRefreshMs)) {
+    // [Buffs] Cloak: nobody is forced to see the players, and the forcing already done is taken back
+    if (CloakOn()) {
+        uint8_t flags = 0;
+        if (Read(comp + kAwFlags, &flags, 1) && (flags & 4)) {
+            const uint8_t want = static_cast<uint8_t>(flags & ~4);
+            WriteBytes(comp + kAwFlags, &want, 1);
+        }
+        t.forcedAt = 0;
+    } else if (cfg.forceAware && (!t.forcedAt || now - t.forcedAt >= cfg.awareRefreshMs)) {
         uint8_t flags = 0;
         if (Read(comp + kAwFlags, &flags, 1)) {
             const uint8_t want = static_cast<uint8_t>(flags | 4);
@@ -3266,18 +3327,252 @@ void VersusHealth(const Tracked& t) {
     if (Budget(run.vLines, 120) || !ok)
         Event("versus health actor=%08X %s: %.0f -> %u %s", t.actor, t.super ? "super" : "ordinary", max, want, ok ? "set" : "FAILED (no health component or max <= 0)");
 }
+// POP! ([Curses] PopSpeedPercent): the enemies of a POP! wave move at that share of their speed,
+// on the escalation's way (the variant runtime's speed, which stasis still slows in proportion).
+volatile LONG popSped = 0;
+float CurseSpeed(unsigned wave) {
+    if (!WaveRun() || cfg.curses.popSpeedPercent == 100 || WaveCurse(wave) != survival_curses::kPop) return 1.0f;
+    return static_cast<float>(cfg.curses.popSpeedPercent) / 100.0f;
+}
 void Escalate(Tracked& t) {
     t.escalated = true;
     if (run.versus) { VersusHealth(t); return; }
     const unsigned wave = EscWave(t.wave);
-    if (!survival::EscLevel(wave, cfg)) return;
+    const float curseSpeed = CurseSpeed(t.wave);
+    if (!survival::EscLevel(wave, cfg)) {
+        if (curseSpeed != 1.0f && variant_runtime::ApplyEscalationSpeed(t.actor, curseSpeed)) InterlockedIncrement(&popSped);
+        return;
+    }
     InterlockedIncrement(&escalatedEnemies);
-    const float health = survival::HealthFactor(wave, cfg), speed = survival::SpeedFactor(wave, cfg);
+    const float health = survival::HealthFactor(wave, cfg), speed = survival::SpeedFactor(wave, cfg) * curseSpeed;
+    if (curseSpeed != 1.0f) InterlockedIncrement(&popSped);
     if (health > 1.0f) {
         const uint32_t component = FindHealth(t.actor);
         if (component && ScaleHealth(component, health)) InterlockedIncrement(&escalatedHealth);
     }
-    if (speed > 1.0f && variant_runtime::ApplyEscalationSpeed(t.actor, speed)) InterlockedIncrement(&escalatedSpeed);
+    if (speed != 1.0f && variant_runtime::ApplyEscalationSpeed(t.actor, speed)) InterlockedIncrement(&escalatedSpeed);
+}
+// [Curses] Twitchy (survival_curses.h): now and then an enemy bursts into TwitchySpeed percent of
+// its speed for a moment, irregularly, each on its own clock. The speed is its animation playback
+// (the variant runtime's m_AnimSpeed, which its moves follow, as the escalation's): multiplied at a
+// burst's start and divided again at its end, so whatever the game set meanwhile (stasis) keeps its
+// proportion. Every burst still running is undone when the curse ends; an enemy whose address no
+// longer holds it (vtable or GUID changed) is left alone.
+// The undo divides only the speed the burst wrote: the game sets an enemy's speed again as its
+// animations change (25.11.: a burst's end divided a speed the game had already put back, and the
+// enemy crawled slower than its own until the game's next write). A speed the game has written
+// since is the game's, and stays.
+// A hurt one is its normal self for 2 s after the hit, and one within 3 m of a player while it is
+// that close (25.11.): a burst running ends at once, the next waits.
+struct Twitch { uint32_t actor = 0, vtable = 0; Guid guid{}; uint32_t nextAt = 0, endAt = 0, calmUntil = 0; float factor = 1.0f, written = 0.0f, health = -1.0f; bool bursting = false; };
+volatile LONG twitchCalmed = 0;
+Twitch twitches[64]{};
+uint32_t twitchRng = 0x6C078965u;
+volatile LONG twitchBursts = 0, twitchFaults = 0;
+bool twitchActive = false;
+bool twitchForced = false;   // the debug menu's "Twitchy enemies" (admin kTwitchy): every wave, cursed or not
+uint32_t TwitchNext() { twitchRng ^= twitchRng << 13; twitchRng ^= twitchRng >> 17; twitchRng ^= twitchRng << 5; return twitchRng; }
+uint32_t TwitchBetween(uint32_t lo, uint32_t hi) { return lo + TwitchNext() % (hi - lo + 1); }
+bool TwitchSame(const Twitch& w) {
+    uint32_t vt = 0;
+    Guid g{};
+    return w.actor && Read(w.actor, &vt, 4) && vt == w.vtable && Read(w.actor + 0x24, g.data(), 16) && g == w.guid;
+}
+volatile LONG twitchKeptGame = 0;
+// The enemy's animation speed: where it lives and what it is.
+bool TwitchSpeed(const Twitch& w, uint32_t& at, float& speed) {
+    uint32_t inner = 0;
+    if (!Read(w.actor + variant_runtime::kViewInner, &inner, 4) || !inner || !Read(inner + variant_runtime::kSpeed, &speed, 4) || !std::isfinite(speed) ||
+        !(speed > 0.0f)) {
+        InterlockedIncrement(&twitchFaults);
+        return false;
+    }
+    at = inner + variant_runtime::kSpeed;
+    return true;
+}
+bool TwitchStart(Twitch& w) {
+    uint32_t at = 0;
+    float speed = 0.0f;
+    if (!TwitchSpeed(w, at, speed)) return false;
+    w.written = speed * w.factor;
+    return variant_runtime::WriteFloat(at, w.written);
+}
+void TwitchEnd(Twitch& w) {
+    if (w.bursting && TwitchSame(w)) {
+        uint32_t at = 0;
+        float speed = 0.0f;
+        if (TwitchSpeed(w, at, speed)) {
+            if (speed == w.written) variant_runtime::WriteFloat(at, speed / w.factor);   // still ours: undone
+            else InterlockedIncrement(&twitchKeptGame);                                  // the game's since: kept
+        }
+    }
+    w.bursting = false;
+}
+// The Twitchy settings ([Curses] Twitchy...) follow DS2Survival.ini while the game runs: the file
+// is looked at every 2 s and, when it was saved again, its Twitchy keys are read anew (only those:
+// which wave is cursed with what stays as the run began, every machine must agree on that).
+FILETIME twitchIniWritten{};
+uint32_t twitchIniAt = 0;
+volatile LONG twitchReloads = 0;
+void TwitchReload(uint32_t now) {
+    if (now - twitchIniAt < 2000 || iniPath.empty()) return;
+    twitchIniAt = now;
+    WIN32_FILE_ATTRIBUTE_DATA a{};
+    if (!GetFileAttributesExA(iniPath.c_str(), GetFileExInfoStandard, &a)) return;
+    if (!twitchIniWritten.dwLowDateTime && !twitchIniWritten.dwHighDateTime) { twitchIniWritten = a.ftLastWriteTime; return; }
+    if (CompareFileTime(&a.ftLastWriteTime, &twitchIniWritten) == 0) return;
+    twitchIniWritten = a.ftLastWriteTime;
+    std::ifstream file(iniPath, std::ios::binary);
+    if (!file) return;
+    const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    const survival::Config fresh = survival::ParseConfig(text);
+    auto& c = cfg.curses;
+    const auto& f = fresh.curses;
+    c.twitchySpeed = f.twitchySpeed;
+    c.twitchySpread = f.twitchySpread;
+    c.twitchyBurstMinMs = f.twitchyBurstMinMs;
+    c.twitchyBurstMaxMs = f.twitchyBurstMaxMs;
+    c.twitchyGapMinMs = f.twitchyGapMinMs;
+    c.twitchyGapMaxMs = f.twitchyGapMaxMs;
+    c.twitchyQuickChance = f.twitchyQuickChance;
+    c.twitchyQuickMinMs = f.twitchyQuickMinMs;
+    c.twitchyQuickMaxMs = f.twitchyQuickMaxMs;
+    c.twitchyFirstMinMs = f.twitchyFirstMinMs;
+    c.twitchyFirstMaxMs = f.twitchyFirstMaxMs;
+    c.twitchyCalmMeters = f.twitchyCalmMeters;
+    c.twitchyNearPercent = f.twitchyNearPercent;
+    c.twitchyCalmHitMs = f.twitchyCalmHitMs;
+    InterlockedIncrement(&twitchReloads);
+    Event("twitchy: DS2Survival.ini saved again: speed %u%% (+-%u%%), bursts %u-%u ms, pauses %u-%u ms, quick %u%% %u-%u ms, first %u-%u ms, calm %.1f m / %u ms after a hit",
+          c.twitchySpeed, c.twitchySpread, c.twitchyBurstMinMs, c.twitchyBurstMaxMs, c.twitchyGapMinMs, c.twitchyGapMaxMs, c.twitchyQuickChance, c.twitchyQuickMinMs,
+          c.twitchyQuickMaxMs, c.twitchyFirstMinMs, c.twitchyFirstMaxMs, c.twitchyCalmMeters, c.twitchyCalmHitMs);
+}
+// The whole of DS2Survival.ini again (survival, curses, power-ups) when it was saved since and no
+// run goes on: at the main menu (no run), when a level is being released (before its loading
+// screen) or once a run is over. Survival's own on/off stays as the game started (it decides
+// whether the director is installed at all). In co-op each machine reads its own file when it
+// gets there; the configuration check compares them as ever.
+FILETIME configWritten{};
+uint32_t configCheckedAt = 0;
+bool configPending = false;
+volatile LONG configReloads = 0;
+void ConfigReload(uint32_t now) {
+    if (iniPath.empty()) return;
+    if (now - configCheckedAt >= 2000) {
+        configCheckedAt = now;
+        WIN32_FILE_ATTRIBUTE_DATA a{};
+        if (GetFileAttributesExA(iniPath.c_str(), GetFileExInfoStandard, &a)) {
+            if (!configWritten.dwLowDateTime && !configWritten.dwHighDateTime) configWritten = a.ftLastWriteTime;
+            else if (CompareFileTime(&a.ftLastWriteTime, &configWritten) != 0) { configWritten = a.ftLastWriteTime; configPending = true; }
+        }
+    }
+    if (!configPending) return;
+    const bool quiet = run.state == State::Off || run.state == State::Dead || InterlockedCompareExchange(&levelEndingAsked, 0, 0);
+    if (!quiet) return;
+    configPending = false;
+    std::ifstream file(iniPath, std::ios::binary);
+    if (!file) return;
+    const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    survival::Config fresh = survival::ParseConfig(text);
+    fresh.enabled = cfg.enabled;
+    cfg = fresh;
+    InterlockedIncrement(&configReloads);
+    Event("DS2Survival.ini read again (%s): %zu wave lines, curses %s from wave %u every %u, power-ups %s at %.1f%%, supplies every %u waves, %zu warning(s)",
+          run.state == State::Off ? "no run" : run.state == State::Dead ? "the run is over" : "the level is being released", cfg.waves.size(),
+          cfg.curses.enabled ? "on" : "off", cfg.curses.fromWave, cfg.curses.everyWaves, cfg.buffs.enabled ? "on" : "off", cfg.buffs.dropPercent, cfg.supplyEvery,
+          cfg.warnings.size());
+    for (const auto& w : cfg.warnings) Event("survival config warning: %s", w.c_str());
+}
+// The enemy that has a player in its grip (26.11.: a grab must never twitch): a player in a grab
+// holds the PairedAttackCoordinator (vtable 0x01B731D4) at +0x2A8, which keeps the attacker as a
+// SafePtr (the entity +0x10) at +0x88 and the defender at +0x90 (runtime_coop_bot.inc, the bots'
+// rescue of their leader).
+constexpr uint32_t kPairedControl = 0x2A8, kCoordinatorVtableRva = 0x17731D4, kCoordAttacker = 0x88, kCoordDefender = 0x90;
+uint32_t GrabberOf(uint32_t player) {
+    uint32_t coord = 0, vtable = 0, attackerRef = 0, defenderRef = 0, attackerVt = 0;
+    if (!player || !Read(player + kPairedControl, &coord, 4) || coord < 0x10000 || !Read(coord, &vtable, 4) || vtable != base + kCoordinatorVtableRva) return 0;
+    if (!Read(coord + kCoordAttacker, &attackerRef, 4) || !Read(coord + kCoordDefender, &defenderRef, 4) || attackerRef < 0x10010 || defenderRef - 0x10 != player) return 0;
+    return Read(attackerRef - 0x10, &attackerVt, 4) && attackerVt ? attackerRef - 0x10 : 0;
+}
+volatile LONG twitchGrabsSpared = 0;
+void TwitchTick(uint32_t now) {
+    TwitchReload(now);
+    const unsigned twitchPct = run.state == State::Wave ? CursePct(survival_curses::kTwitchy, run.wave) : 0u;   // 0.191: its share
+    const bool on = (twitchPct || twitchForced) && NetRole() != 2;
+    if (!on) {
+        if (twitchActive) for (auto& w : twitches) { TwitchEnd(w); w = Twitch{}; }
+        twitchActive = false;
+        return;
+    }
+    if (!twitchActive) { twitchActive = true; twitchRng ^= now | 1; }
+    // the living enemies of the run, each with its own clock
+    for (const auto& t : tracked) {
+        if (!t.actor || t.killSent || t.unkillable) continue;
+        if (!twitchForced && !survival_curses::Picked(t.actor, survival_curses::kTwitchy, run.wave, twitchPct)) continue;   // not of its share
+        bool known = false;
+        for (const auto& w : twitches) known = known || (w.actor == t.actor && w.vtable == t.vtable && w.guid == t.guid);
+        if (known) continue;
+        for (auto& w : twitches)
+            if (!w.actor || !TwitchSame(w)) {
+                TwitchEnd(w);
+                w = Twitch{};
+                w.actor = t.actor; w.vtable = t.vtable; w.guid = t.guid;
+                w.nextAt = now + TwitchBetween(cfg.curses.twitchyFirstMinMs, cfg.curses.twitchyFirstMaxMs);
+                break;
+            }
+    }
+    Viewer players[8];
+    uint32_t local = 0;
+    const unsigned playerCount = ReadViewers(players, 8, local);
+    for (auto& w : twitches) {
+        if (!w.actor) continue;
+        if (!TwitchSame(w)) { w = Twitch{}; continue; }   // gone: its memory is not written
+        // hurt (its health went down: 2 s normal) or close to a player (normal while close)
+        const float health = HealthOf(w.actor);
+        if (health >= 0.0f) {
+            if (w.health >= 0.0f && health < w.health && cfg.curses.twitchyCalmHitMs) w.calmUntil = now + cfg.curses.twitchyCalmHitMs;
+            w.health = health;
+        }
+        bool nearby = false;
+        V3 at;
+        if (cfg.curses.twitchyCalmMeters > 0.0f && ReadV3(w.actor + kEntityPos, at))
+            for (unsigned i = 0; i < playerCount && !nearby; ++i)
+                if (players[i].alive && survival::Distance(at, players[i].feet) <= cfg.curses.twitchyCalmMeters) nearby = true;
+        // hit: normal for a moment; close to a player: weaker ([Curses] TwitchyNearPercent; 0 = normal there too);
+        // holding a player in a grab: never
+        bool grabbing = false;
+        for (unsigned i = 0; i < playerCount && !grabbing; ++i) grabbing = GrabberOf(players[i].entity) == w.actor;
+        if (grabbing) InterlockedIncrement(&twitchGrabsSpared);
+        const unsigned nearPct = cfg.curses.twitchyNearPercent;
+        if (grabbing || static_cast<int32_t>(w.calmUntil - now) > 0 || (nearby && nearPct == 0)) {
+            if (w.bursting) { TwitchEnd(w); InterlockedIncrement(&twitchCalmed); }
+            if (static_cast<int32_t>(w.nextAt - now) < 400) w.nextAt = now + 400;
+            continue;
+        }
+        if (w.bursting && static_cast<int32_t>(now - w.endAt) >= 0) {
+            TwitchEnd(w);
+            const auto& tc = cfg.curses;   // [Curses] Twitchy...: sometimes again soon
+            uint32_t gap = (TwitchNext() % 100 < tc.twitchyQuickChance) ? TwitchBetween(tc.twitchyQuickMinMs, tc.twitchyQuickMaxMs)
+                                                                       : TwitchBetween(tc.twitchyGapMinMs, tc.twitchyGapMaxMs);
+            if (nearby && nearPct && nearPct < 100) gap = static_cast<uint32_t>(static_cast<uint64_t>(gap) * 100u / nearPct);   // close: less often
+            w.nextAt = now + gap;
+        } else if (!w.bursting && static_cast<int32_t>(now - w.nextAt) >= 0) {
+            // a burst: the speed varies a little around TwitchySpeed, so no two look alike
+            const float base = static_cast<float>(cfg.curses.twitchySpeed) / 100.0f;
+            const unsigned spread = cfg.curses.twitchySpread;   // [Curses] TwitchySpeedSpread: percent either way
+            w.factor = base * (1.0f + (static_cast<float>(TwitchNext() % (2 * spread + 1)) - static_cast<float>(spread)) / 100.0f);
+            if (!(w.factor > 0.05f)) w.factor = 0.05f;
+            // close to a player: only that share of the extra speed
+            if (nearby && nearPct < 100) w.factor = 1.0f + (w.factor - 1.0f) * static_cast<float>(nearPct) / 100.0f;
+            if (TwitchStart(w)) {
+                w.bursting = true;
+                w.endAt = now + TwitchBetween(cfg.curses.twitchyBurstMinMs, cfg.curses.twitchyBurstMaxMs);
+                if (InterlockedIncrement(&twitchBursts) <= 20) Event("twitchy: actor %08X bursts to x%.2f", w.actor, w.factor);
+            } else {
+                w.nextAt = now + 3000;
+            }
+        }
+    }
 }
 // The catch-up distance: CatchUpMeters for one player, CatchUpMetersFour with four real
 // players (bots do not count), linear in between and beyond, never closer than the
@@ -3369,6 +3664,8 @@ void PollTracked(uint32_t now, const Viewer* viewers, unsigned viewerCount) {
         Awareness(t, now);
         V3 pos;
         if (!ReadV3(t.actor + kEntityPos, pos)) continue;
+        t.lastPos = pos;
+        t.havePos = true;
         // Read once per enemy and pass, and only when a check is about to act.
         bool fightRead = false;
         ds2::engaged::Result fightResult;
@@ -3487,7 +3784,30 @@ void PollTracked(uint32_t now, const Viewer* viewers, unsigned viewerCount) {
                 Event("target lost actor=%08X family=%s age=%lus nearest player %.1f m (loss %u)", t.actor, t.family.c_str(),
                       static_cast<unsigned long>((now - t.watch.bornAt) / 1000), nearest < 1e8f ? nearest : -1.0f, t.losses);
         }
-        if (t.unkillable) continue;   // the Ubermorph roams; it never holds a wave up
+        if (t.unkillable) {   // the Ubermorph roams; it never holds a wave up
+            // ... and leaves through the vents when the wave ends (26.11.): in the break, once no
+            // player has seen it for 1.5 s (20 s at most), it is taken away into the vents; a later
+            // Hunted wave brings one out of a vent again. The host's director alone.
+            if (run.state == State::Intermission && !run.versus && NetRole() != 2) {
+                if (!t.leaveSince) t.leaveSince = now | 1;
+                if (now - t.leaveCheckAt >= 250) {
+                    t.leaveCheckAt = now;
+                    unsigned by = 0;
+                    if (Seen(pos, viewers, viewerCount, by)) t.unseenSince = 0;
+                    else if (!t.unseenSince) t.unseenSince = now | 1;
+                }
+                const bool unseen = t.unseenSince && now - t.unseenSince >= 1500;
+                if ((unseen || now - t.leaveSince >= 20000) && DeleteRaw(t.actor)) {
+                    Event("wave %u over: the Ubermorph %08X leaves through the vents (%s, %.0f m from the nearest player)", run.wave, t.actor,
+                          unseen ? "unseen" : "20 s up", nearest < 1e8f ? nearest : -1.0f);
+                    Retire(t, survival::Fate::WrittenOff, now);
+                    continue;
+                }
+            } else {
+                t.leaveSince = t.unseenSince = 0;
+            }
+            continue;
+        }
         if (t.killSent) {
             if (now - t.killAt > 6000) Retire(t, survival::Fate::WrittenOff, now);   // the kill did nothing
             continue;
@@ -3514,6 +3834,43 @@ void PollTracked(uint32_t now, const Viewer* viewers, unsigned viewerCount) {
             KillActor(t, why, survival::Fate::WrittenOff, now);
             if (!killReady) Retire(t, survival::Fate::WrittenOff, now);
             continue;
+        }
+        // Vent shortcut: one farther than VentShortcutMeters from every living player, that no
+        // player can see for VentShortcutSeconds, goes into the vents: taken away and queued as
+        // the next spawn through a vent near the players (its kind, skin and super health kept).
+        // Every game mode; in Versus the round's own refill brings a slasher out of a vent
+        // 3 s later, and super slashers stay. Not for Brutes or the unkillable, not inside a
+        // vent, not in its first 4 s, not in a fight. Line of sight is checked at most 4x a second.
+        if (cfg.ventShortcutMeters > 0.0f && run.state == State::Wave && killReady && VentPathOn() && nearestLiving < 1e8f && !inVent && !t.unkillable &&
+            (!run.versus || (cfg.ventShortcutVersus && !t.super)) && _stricmp(t.family.c_str(), "Brute") != 0 && now - t.watch.bornAt > 4000 &&
+            kills < 3) {
+            survival::Item again;
+            again.family = again.asked = t.family;
+            again.package = t.package;
+            again.super = t.super;
+            again.path = survival::Path::Vent;
+            if (nearestLiving <= cfg.ventShortcutMeters || !ItemHasVent(again)) {
+                t.shortcutSince = 0;
+            } else if (now - t.shortcutCheckAt >= 250) {
+                t.shortcutCheckAt = now;
+                unsigned by = 0;
+                const bool seen = Seen(pos, viewers, viewerCount, by);
+                if (survival::ShortcutDue(nearestLiving, cfg.ventShortcutMeters, seen, t.shortcutSince, now, cfg.ventShortcutMs) && !inFight("vent shortcut")) {
+                    ++kills;
+                    if (!run.versus) {
+                        run.queue.insert(run.queue.begin() + static_cast<std::ptrdiff_t>(std::min(run.next, run.queue.size())), again);
+                        ++run.total;
+                    }
+                    ++run.ventShortcuts;
+                    InterlockedIncrement(&ventShortcuts);
+                    char why[160];
+                    std::snprintf(why, sizeof(why), "vent shortcut: %.0f m from the nearest player, unseen for %.1f s, %s", nearestLiving,
+                                  (now - t.shortcutSince) / 1000.0f, run.versus ? "the round refills through a vent" : "next out of a vent near the players");
+                    KillActor(t, why, survival::Fate::WrittenOff, now);
+                    if (!killReady) Retire(t, survival::Fate::WrittenOff, now);
+                    continue;
+                }
+            }
         }
         // Catch-up (13.10., as in CoD zombies): one left farther than the catch-up distance behind
         // every living player (for CatchUpSeconds, 0 = at once) is taken away and its item queued
@@ -3654,6 +4011,76 @@ void DropRewards(const Viewer* viewers, unsigned viewerCount, unsigned wave) {
 // [Respawn]: he comes back a moment later at a spawn point) wait for the new body.
 survival::RewardQueue rewardsOwed;
 uint32_t rewardsLocal = 0;   // the local Isaac (PlayerManager slot 0) of this tick
+// 0.189: after a survival wave ending in 0 (SupplyPattern=1): the store's supply drop (one ammo
+// pickup for every gun carried, a medium med pack, a stasis pack) with a power node and a large med
+// pack, at this machine's own Isaac (every partner drops its own).
+void DropTen(const Viewer* viewers, unsigned viewerCount, unsigned wave) {
+    if (!rewardsReady || !viewerCount || !viewers[0].alive || viewers[0].entity != rewardsLocal) {
+        Event("wave %u supply drop skipped: %s", wave, !rewardsReady ? "a pickup function signature did not match" : "no local Isaac standing");
+        return;
+    }
+    const Viewer& p = viewers[0];
+    V3 center = p.feet;
+    const V3 ahead = {p.feet.x + p.forward.x * 1.5f, p.feet.y, p.feet.z + p.forward.z * 1.5f};
+    const V3 chest = {p.feet.x, p.feet.y + 1.0f, p.feet.z}, aheadChest = {ahead.x, ahead.y + 1.0f, ahead.z};
+    const V3 aheadLow = {ahead.x, ahead.y + 0.3f, ahead.z};
+    if (Clear(chest, aheadChest, p.entity) && Clear(aheadChest, aheadLow, p.entity)) center = ahead;
+    unsigned ammo = 0, guns = 0, other = 0, failures = 0;
+    uint32_t entries = 0, size = 0;
+    if (Read(p.entity + kWeaponInventory + kInventoryEntries, &entries, 4) && entries && Read(p.entity + kWeaponInventory + kInventorySize, &size, 4) && size <= 16)
+        for (uint32_t i = 0; i < size; ++i) {
+            uint32_t ref = 0, vtable = 0;
+            if (!Read(entries + i * kInventoryEntry + 4, &ref, 4) || ref < 0x10010 || !Read(ref - 0x10, &vtable, 4)) continue;
+            for (const auto& g : kGunAmmo)
+                if (vtable == base + g.vtableRva) { ++guns; (DropOne(g.ammo, center, g.gun) ? ammo : failures)++; }
+        }
+    if (!guns) (DropOne(kGunAmmo[0].ammo, center, "PlasmaCutter (no gun readable)") ? ammo : failures)++;
+    static const uint32_t kPowerNodeItem[4] = {0x37C7B444u, 0x8607BF9Du, 0x4E59414Du, 0x36445241u};   // the store's "Power Node"
+    (DropOne(kMedPacks[1], center, "medium med pack") ? other : failures)++;
+    (DropOne(kStasisPack, center, "stasis pack") ? other : failures)++;
+    (DropOne(kMedPacks[2], center, "large med pack") ? other : failures)++;
+    (DropOne(kPowerNodeItem, center, "power node") ? other : failures)++;
+    Event("wave %u supply drop at (%.1f %.1f %.1f): ammo=%u for %u gun(s), medium med pack, stasis pack, large med pack and power node: %u of 4, failed=%u", wave,
+          center.x, center.y, center.z, ammo, guns, other, failures);
+}
+// 0.188: the supply pack (SupplyPack in [Survival]): after a survival wave without the supplies, at
+// this machine's own Isaac (every partner drops its own): ammo for every gun he carries, a medium
+// and a small med pack. No credits, no stasis, not scaled by escalation.
+void DropPack(const Viewer* viewers, unsigned viewerCount, unsigned wave) {
+    if (!cfg.packOn) return;
+    if (!rewardsReady || !viewerCount || !viewers[0].alive || viewers[0].entity != rewardsLocal) {
+        Event("supply pack for wave %u skipped: %s", wave, !rewardsReady ? "a pickup function signature did not match" : "no local Isaac standing");
+        return;
+    }
+    const Viewer& p = viewers[0];
+    V3 center = p.feet;
+    const V3 ahead = {p.feet.x + p.forward.x * 1.5f, p.feet.y, p.feet.z + p.forward.z * 1.5f};
+    const V3 chest = {p.feet.x, p.feet.y + 1.0f, p.feet.z}, aheadChest = {ahead.x, ahead.y + 1.0f, ahead.z};
+    const V3 aheadLow = {ahead.x, ahead.y + 0.3f, ahead.z};
+    if (Clear(chest, aheadChest, p.entity) && Clear(aheadChest, aheadLow, p.entity)) center = ahead;
+    unsigned ammo = 0, guns = 0, meds = 0, failures = 0;
+    std::string gunNames;
+    if (cfg.packAmmoPerGun) {
+        uint32_t entries = 0, size = 0;
+        if (Read(p.entity + kWeaponInventory + kInventoryEntries, &entries, 4) && entries && Read(p.entity + kWeaponInventory + kInventorySize, &size, 4) && size <= 16)
+            for (uint32_t i = 0; i < size; ++i) {
+                uint32_t ref = 0, vtable = 0;
+                if (!Read(entries + i * kInventoryEntry + 4, &ref, 4) || ref < 0x10010 || !Read(ref - 0x10, &vtable, 4)) continue;
+                for (const auto& g : kGunAmmo) {
+                    if (vtable != base + g.vtableRva) continue;
+                    ++guns;
+                    gunNames += (gunNames.empty() ? "" : ",") + std::string(g.gun);
+                    for (unsigned k = 0; k < cfg.packAmmoPerGun; ++k) (DropOne(g.ammo, center, g.gun) ? ammo : failures)++;
+                }
+            }
+        if (!guns)
+            for (unsigned k = 0; k < cfg.packAmmoPerGun; ++k) (DropOne(kGunAmmo[0].ammo, center, "PlasmaCutter (no gun readable)") ? ammo : failures)++;
+    }
+    for (unsigned k = 0; k < cfg.packMedMedium; ++k) (DropOne(kMedPacks[1], center, "medium med pack") ? meds : failures)++;
+    for (unsigned k = 0; k < cfg.packMedSmall; ++k) (DropOne(kMedPacks[0], center, "small med pack") ? meds : failures)++;
+    Event("supply pack after wave %u at (%.1f %.1f %.1f): ammo=%u for %u gun(s) [%s] med_packs=%u failed=%u", wave, center.x, center.y, center.z, ammo, guns,
+          gunNames.empty() ? "none read" : gunNames.c_str(), meds, failures);
+}
 void GiveRewards(const Viewer* viewers, unsigned viewerCount, unsigned wave) {
     if (!viewerCount || !viewers[0].alive || viewers[0].entity != rewardsLocal) {
         if (rewardsOwed.Push(wave)) Event("rewards held for wave %u until the local player returns (%zu waiting)", wave, rewardsOwed.count);
@@ -3671,6 +4098,256 @@ void ShareRewards(const Viewer* viewers, unsigned viewerCount, const char* why) 
     if (NetRole() != 2 && survivalEvent) survivalEvent(2, static_cast<int>(EscWave(run.wave)));
     Event("rewards shared (%s): local drop, reward event to the partners (wave %u, escalation wave %u)", why, run.wave, EscWave(run.wave));
 }
+
+// --- power-ups ---
+// [Buffs] (survival_buffs.h): a player's kill in a game mode run may leave a power-up where the
+// enemy stood. The host's or a solo director holds the drops, draws them through the co-op
+// plugin (DS2Coop_SurvivalBuffMarks: person-tall beacons, sent on to the partners) and sees who
+// walks into one: the local Isaac or a partner (DS2Coop_PartnerPositions); bots never take one.
+// The taker's team gets it (DS2Coop_SurvivalBuff on every machine): Nuke and Double Points act
+// here, Max Ammo makes every machine's director drop ammo at its own Isaac (DS2Coop_BuffAmmoAsks),
+// Invulnerable shields every Isaac in the co-op plugin.
+namespace buffdrops {
+using MarksFn = void(__cdecl*)(const float*, const int*, int);
+using BuffFn = void(__cdecl*)(int, int);
+MarksFn marksFn = nullptr;
+BuffFn buffFn = nullptr;
+NetRoleFn ammoAsksFn = nullptr;
+using MeleeKillFn = int(__cdecl*)(unsigned);
+MeleeKillFn meleeKillFn = nullptr;
+using BuffForFn = void(__cdecl*)(int, int, int);
+BuffForFn buffForFn = nullptr;
+using TargetsFn = int(__cdecl*)(float*, int*, int);
+TargetsFn partnerTargets = nullptr;
+bool looked = false, shown = false;
+std::vector<survival_buffs::Drop> drops;
+uint32_t lastDropAt = 0, nextId = 1;
+survival_buffs::Active host;   // the timed buffs this director acts on (Double Points)
+int ammoSeen = -1;
+volatile LONG dropped = 0, taken = 0, expired = 0, nukes = 0, nukeKills = 0, ammoDrops = 0, ammoFailed = 0;
+void Look() {
+    if (looked) return;
+    looked = true;
+    if (HMODULE coop = ds2coop::PartnerModule("DS2United.asi")) {
+        marksFn = reinterpret_cast<MarksFn>(GetProcAddress(coop, "DS2Coop_SurvivalBuffMarks"));
+        buffFn = reinterpret_cast<BuffFn>(GetProcAddress(coop, "DS2Coop_SurvivalBuff"));
+        ammoAsksFn = reinterpret_cast<NetRoleFn>(GetProcAddress(coop, "DS2Coop_BuffAmmoAsks"));
+        meleeKillFn = reinterpret_cast<MeleeKillFn>(GetProcAddress(coop, "DS2Coop_MeleeKill"));
+        buffForFn = reinterpret_cast<BuffForFn>(GetProcAddress(coop, "DS2Coop_SurvivalBuffFor"));
+        partnerTargets = reinterpret_cast<TargetsFn>(GetProcAddress(coop, "DS2Coop_PartnerTargets"));
+    }
+    Event("buffs: drop chance %.1f%% per kill, cooldown %u s, at most %u standing, life %u s, pickup %.1f m, timed %u s, ammo %u per gun, weights "
+          "max_ammo=%u nuke=%u double_points=%u invulnerable=%u berserk=%u (x%.1f melee) hand_cannon=%u (%u s) super_kinesis=%u (x%.1f), versus=%d, melee_only=%d, melee_drop_boost=x%.1f, enabled=%d; "
+          "co-op exports marks=%d buff=%d ammo=%d melee=%d buff_for=%d targets=%d",
+          cfg.buffs.dropPercent, cfg.buffs.cooldownMs / 1000u, cfg.buffs.maxOnMap, cfg.buffs.lifeMs / 1000u, cfg.buffs.pickupMeters, cfg.buffs.durationMs / 1000u,
+          cfg.buffs.ammoPerGun, cfg.buffs.weights[0], cfg.buffs.weights[1], cfg.buffs.weights[2], cfg.buffs.weights[3], cfg.buffs.weights[4],
+          static_cast<double>(cfg.buffs.berserkMelee), cfg.buffs.weights[5], cfg.buffs.handCannonMs / 1000u, cfg.buffs.weights[6], static_cast<double>(cfg.buffs.superKinesis), cfg.buffs.versus ? 1 : 0, cfg.buffs.meleeOnly ? 1 : 0,
+          static_cast<double>(cfg.buffs.meleeDropBoost), cfg.buffs.enabled ? 1 : 0, marksFn ? 1 : 0,
+          buffFn ? 1 : 0, ammoAsksFn ? 1 : 0, meleeKillFn ? 1 : 0, buffForFn ? 1 : 0, partnerTargets ? 1 : 0);
+}
+bool DoublePoints(uint32_t now) { return host.On(survival_buffs::kDoublePoints, now); }
+// A mode without points gets no Double Points.
+unsigned Allowed() {
+    unsigned mask = (1u << survival_buffs::kBuffCount) - 1u;
+    if (run.objective || run.zone) mask &= ~(1u << (survival_buffs::kDoublePoints - 1));
+    if (run.versus) mask &= ~(1u << (survival_buffs::kHandCannon - 1));   // never against the necro players
+    return mask;
+}
+// Drops fall in a running wave (every mode; Versus only with [Buffs] Versus=1) and stay through
+// the break; the host or a solo director only.
+// [Curses] Drought (survival_curses.h): no drops in a cursed wave.
+bool Dropping() { return cfg.buffs.enabled && run.state == State::Wave && (!run.versus || cfg.buffs.versus) && NetRole() != 2; }
+bool Holding() { return cfg.buffs.enabled && (run.state == State::Wave || run.state == State::Intermission) && (!run.versus || cfg.buffs.versus) && NetRole() != 2; }
+volatile LONG notMelee = 0, meleeBoosted = 0;
+void OnKill(const Tracked& t, uint32_t now) {
+    if (!Dropping() || !t.havePos) return;
+    // 0.191: Drought: its share of the enemies never leave a power-up
+    if (const unsigned dry = CursePct(survival_curses::kDrought, run.wave); dry && survival_curses::Picked(t.actor, survival_curses::kDrought, run.wave, dry)) return;
+    // [Buffs] PowerNodePercent: any death may leave a Power Node (one free weapon upgrade): the
+    // game's own pickup, its model where the enemy fell (picked up as any node is); only when the
+    // game has no such pickup to give, a beacon of ours
+    if (survival_buffs::PowerNodeDue(cfg.buffs, rng.Unit() * 100.0f, static_cast<unsigned>(drops.size()))) {
+        static const uint32_t kPowerNodeItem[4] = {0x37C7B444u, 0x8607BF9Du, 0x4E59414Du, 0x36445241u};   // the store's "Power Node"
+        if (DropOne(kPowerNodeItem, t.lastPos, "power node")) {
+            InterlockedIncrement(&dropped);
+            Event("power node dropped (the game's pickup) where the %s fell (%.1f %.1f %.1f), wave %u", t.family.c_str(), t.lastPos.x, t.lastPos.y, t.lastPos.z, run.wave);
+            return;
+        }
+        survival_buffs::Drop d;
+        d.id = nextId++;
+        d.buff = survival_buffs::kPowerNode;
+        d.pos[0] = t.lastPos.x;
+        d.pos[1] = t.lastPos.y;
+        d.pos[2] = t.lastPos.z;
+        d.bornAt = now;
+        drops.push_back(d);
+        InterlockedIncrement(&dropped);
+        Event("buff drop #%u POWER NODE where the %s fell (%.1f %.1f %.1f), wave %u", d.id, t.family.c_str(), d.pos[0], d.pos[1], d.pos[2], run.wave);
+        return;
+    }
+    // [Buffs] MeleeOnly: only a kill by a punch, a stomp or a swing may drop (the co-op plugin saw the hit)
+    const int melee = meleeKillFn ? meleeKillFn(t.actor) : 0;   // 2: by the host's own berserker
+    if (cfg.buffs.meleeOnly && !melee) { InterlockedIncrement(&notMelee); return; }
+    // [Buffs] MeleeDropBoost: a melee kill drops more often, a berserker's not
+    float roll = rng.Unit() * 100.0f;
+    if (melee == 1 && cfg.buffs.meleeDropBoost > 1.0f) { roll /= cfg.buffs.meleeDropBoost; InterlockedIncrement(&meleeBoosted); }
+    if (!survival_buffs::DropDue(cfg.buffs, roll, now, lastDropAt, static_cast<unsigned>(drops.size()))) return;
+    const survival_buffs::Buff b = survival_buffs::Pick(cfg.buffs, static_cast<unsigned>(rng.Unit() * 1000000.0f), Allowed());
+    if (b == survival_buffs::kNone) return;
+    survival_buffs::Drop d;
+    d.id = nextId++;
+    d.buff = b;
+    d.pos[0] = t.lastPos.x;
+    d.pos[1] = t.lastPos.y;
+    d.pos[2] = t.lastPos.z;
+    d.bornAt = now;
+    drops.push_back(d);
+    lastDropAt = now ? now : 1;
+    InterlockedIncrement(&dropped);
+    Event("buff drop #%u %s where the %s fell (%.1f %.1f %.1f), wave %u", d.id, survival_buffs::Name(b), t.family.c_str(), d.pos[0], d.pos[1], d.pos[2], run.wave);
+}
+// Every enemy of the run dies, heavies and bosses excepted; the kills count as kills.
+void Nuke(uint32_t now) {
+    unsigned n = 0;
+    for (auto& t : tracked) {
+        if (!t.actor || t.unkillable || t.killSent) continue;
+        const survival::Role role = survival::RoleOf(t.family);
+        if (role == survival::Role::Heavy || role == survival::Role::Boss) continue;
+        KillActor(t, "nuke (power-up)", survival::Fate::Killed, now);
+        ++n;
+    }
+    InterlockedIncrement(&nukes);
+    InterlockedExchangeAdd(&nukeKills, static_cast<LONG>(n));
+    Event("buff NUKE: %u enemies killed (heavies and bosses spared)", n);
+}
+// machine: the taker's (0 the host or solo, 1.. a partner, -1 unknown).
+void Take(const survival_buffs::Drop& d, uint32_t now, const char* who, int machine) {
+    InterlockedIncrement(&taken);
+    const int ms = d.buff == survival_buffs::kNuke ? static_cast<int>(cfg.buffs.superStasisMs)
+                 : d.buff == survival_buffs::kHandCannon ? static_cast<int>(cfg.buffs.handCannonMs)
+                 : survival_buffs::Timed(d.buff)       ? static_cast<int>(cfg.buffs.durationMs)
+                                                        : 0;
+    Event("buff #%u %s taken by %s (machine %d) after %.1f s", d.id, survival_buffs::Name(d.buff), who, machine, (now - d.bornAt) / 1000.0f);
+    if (survival_buffs::Personal(d.buff)) {   // only the taker; the others are told who
+        if (buffForFn && machine >= 0) buffForFn(d.buff, ms, machine);
+        else Event("buff #%u %s: the taker's machine is unknown, nobody gets it", d.id, survival_buffs::Name(d.buff));
+        return;
+    }
+    if (d.buff == survival_buffs::kNuke) {   // Super Stasis: every machine freezes its enemies (buffs.inc); here no spawns
+        superStasisUntil = now + static_cast<uint32_t>(ms);
+        InterlockedExchange(&superStasisTickEnd, static_cast<LONG>(GetTickCount() + static_cast<DWORD>(ms)));
+        InterlockedIncrement(&superStasisRuns);
+        Event("buff SUPER STASIS: no spawns for %d ms, the store opens", ms);
+    }
+    if (survival_buffs::Timed(d.buff)) host.Start(d.buff, now, static_cast<uint32_t>(ms));
+    if (buffFn) buffFn(d.buff, ms);   // the banner, the shields and Max Ammo on every machine
+}
+// Max Ammo, on every machine: ammo for each gun the local Isaac carries, at his feet.
+void DropAmmo(const Viewer& p) {
+    unsigned guns = 0, ammo = 0, misses = 0;
+    uint32_t entries = 0, size = 0;
+    if (Read(p.entity + kWeaponInventory + kInventoryEntries, &entries, 4) && entries && Read(p.entity + kWeaponInventory + kInventorySize, &size, 4) && size <= 16)
+        for (uint32_t i = 0; i < size; ++i) {
+            uint32_t ref = 0, vtable = 0;
+            if (!Read(entries + i * kInventoryEntry + 4, &ref, 4) || ref < 0x10010 || !Read(ref - 0x10, &vtable, 4)) continue;
+            for (const auto& g : kGunAmmo) {
+                if (vtable != base + g.vtableRva) continue;
+                ++guns;
+                for (unsigned k = 0; k < cfg.buffs.ammoPerGun; ++k) (DropOne(g.ammo, p.feet, g.gun) ? ammo : misses)++;
+            }
+        }
+    if (!guns)
+        for (unsigned k = 0; k < cfg.buffs.ammoPerGun; ++k) (DropOne(kGunAmmo[0].ammo, p.feet, "PlasmaCutter (no gun readable)") ? ammo : misses)++;
+    InterlockedExchangeAdd(&ammoDrops, static_cast<LONG>(ammo));
+    InterlockedExchangeAdd(&ammoFailed, static_cast<LONG>(misses));
+    Event("buff MAX AMMO: %u ammo pickups for %u gun(s) at the local player's feet, %u failed", ammo, guns, misses);
+}
+void Publish() {
+    if (!marksFn) return;
+    float xyz[survival_buffs::kMaxDrops * 3]{};
+    int kinds[survival_buffs::kMaxDrops]{};
+    int n = 0;
+    for (const auto& d : drops) {
+        if (n >= static_cast<int>(survival_buffs::kMaxDrops)) break;
+        std::memcpy(xyz + n * 3, d.pos, sizeof(d.pos));
+        kinds[n++] = d.buff;
+    }
+    marksFn(xyz, kinds, n);
+}
+// TickInner, every tick. live: on the run's map, the level running and not being released.
+void Tick(uint32_t now, const Viewer* viewers, unsigned viewerCount, uint32_t local, bool live) {
+    Look();
+    const bool localUp = live && viewerCount && local && viewers[0].entity == local && viewers[0].alive;
+    // every machine: Max Ammo for the local Isaac (a down one gets it once he is back)
+    if (ammoAsksFn) {
+        const int asks = ammoAsksFn();
+        if (ammoSeen < 0) ammoSeen = asks;
+        else if (asks != ammoSeen && localUp) {
+            ammoSeen = asks;
+            DropAmmo(viewers[0]);
+        }
+    }
+    if (run.state == State::Off || run.state == State::Dead) host.Clear();
+    if (!live || !Holding()) {
+        if (!drops.empty()) drops.clear();
+        if (shown) { Publish(); shown = false; }
+        return;
+    }
+    for (size_t i = 0; i < drops.size();) {
+        if (survival_buffs::Expired(cfg.buffs, drops[i], now)) {
+            Event("buff #%u %s went untaken", drops[i].id, survival_buffs::Name(drops[i].buff));
+            InterlockedIncrement(&expired);
+            drops.erase(drops.begin() + static_cast<std::ptrdiff_t>(i));
+        } else {
+            ++i;
+        }
+    }
+    // who could take one: the local Isaac and the partners (their Isaacs); bots never
+    float humans[9][3]{};
+    const char* names[9]{};
+    int machines[9]{};
+    unsigned n = 0;
+    if (localUp) {
+        humans[n][0] = viewers[0].feet.x;
+        humans[n][1] = viewers[0].feet.y;
+        humans[n][2] = viewers[0].feet.z;
+        machines[n] = 0;   // the host, or solo
+        names[n++] = "the local player";
+    }
+    if (NetRole() == 1 && (partnerTargets || partnerPositions)) {
+        float partners[8 * 3]{};
+        int ids[8];
+        for (int& id : ids) id = -1;
+        const int count = partnerTargets ? partnerTargets(partners, ids, 8) : partnerPositions(partners, 8);
+        for (int i = 0; i < count && n < 9; ++i) {
+            std::memcpy(humans[n], partners + i * 3, sizeof(humans[n]));
+            machines[n] = ids[i];
+            names[n++] = "a partner";
+        }
+    }
+    for (size_t i = 0; i < drops.size();) {
+        bool took = false;
+        for (unsigned h = 0; h < n && !took; ++h) {
+            if (!survival_buffs::Takes(cfg.buffs, drops[i], humans[h])) continue;
+            const survival_buffs::Drop d = drops[i];
+            drops.erase(drops.begin() + static_cast<std::ptrdiff_t>(i));
+            Take(d, now, names[h], machines[h]);
+            took = true;
+        }
+        if (!took) ++i;
+    }
+    Publish();
+    shown = true;
+}
+void WriteDiagnostics(FILE* log) {
+    static LONG last = -1;
+    const LONG sum = dropped + taken * 3 + expired * 7 + nukes * 11 + nukeKills + ammoDrops * 13 + ammoFailed * 17 + notMelee * 19;
+    if (sum == last) return;
+    last = sum;
+    std::fprintf(log, "survival buffs dropped=%ld taken=%ld expired=%ld nukes=%ld nuke_kills=%ld ammo_pickups=%ld ammo_failed=%ld not_melee=%ld\n", dropped, taken,
+                 expired, nukes, nukeKills, ammoDrops, ammoFailed, notMelee);
+}
+}  // namespace buffdrops
 
 // --- Mercenaries ---
 // The clock mode (DS2Coop_GameMode 1, [Mercenaries] in DS2Survival.ini). The spawning core
@@ -3705,7 +4382,8 @@ void MercsKill(const Tracked& t, uint32_t now) {
     const bool elite = EliteKill(t);
     const uint32_t sim = SimMs();
     const unsigned full = run.ms.Kill(t.family, elite, sim, k.killMs, k.eliteKillMs, k.comboWindowMs, k.comboStep, k.comboBonusMs, comboBonus);
-    const unsigned bonus = survival::FadedBonusMs(full, sim - run.clockStartSim, k.fadeS, k.fadeFloorPercent);
+    // Double Points (a power-up) doubles a kill's time
+    const unsigned bonus = survival::FadedBonusMs(full, sim - run.clockStartSim, k.fadeS, k.fadeFloorPercent) * (buffdrops::DoublePoints(now) ? 2u : 1u);
     run.clockMs = survival::MercsClock(run.clockMs, bonus, static_cast<int64_t>(k.maxSeconds) * 1000);
     InterlockedIncrement(&mercsKills);
     if (comboBonus) {
@@ -4527,11 +5205,91 @@ void ZoneTick(uint32_t now, const Viewer* viewers, unsigned viewerCount) {
 void StartWave(unsigned n, uint32_t now) {
     run.wave = n;
     run.spec = survival::WaveFor(n, cfg);
+    // [Curses] Play Time! and POP! (0.191: levels): their share of the wave's enemies replaced, by
+    // packs (PlayTimePercent of that share) and by exploders and crawlers (half each, the crawlers
+    // PopCrawlerPercent); both may run at once when permanent. An Ubermorph it brings stays.
+    {
+        const unsigned playPct = CursePct(survival_curses::kPlayTime, n), popPct = CursePct(survival_curses::kPop, n);
+        if (playPct || popPct) {
+            unsigned regular = 0;
+            for (const auto& e : run.spec.entries) if (!survival::Unkillable(e.family)) regular += e.count;
+            const unsigned playShare = survival_curses::ShareOf(regular, playPct);
+            const unsigned popShare = survival_curses::ShareOf(regular > playShare ? regular - playShare : 0, popPct);
+            unsigned remove = playShare + popShare;
+            // taken off the wave's own entries, the largest first
+            while (remove) {
+                survival::Entry* biggest = nullptr;
+                for (auto& e : run.spec.entries)
+                    if (!survival::Unkillable(e.family) && e.count && (!biggest || e.count > biggest->count)) biggest = &e;
+                if (!biggest) break;
+                --biggest->count;
+                --remove;
+            }
+            std::vector<survival::Entry> kept;
+            for (const auto& e : run.spec.entries) if (e.count || survival::Unkillable(e.family)) kept.push_back(e);
+            if (playShare) {
+                survival::Entry packs;
+                packs.family = "PackEnemy";
+                packs.count = survival_curses::PlayTimeCount(playShare, cfg.curses);
+                packs.group = 4;   // they come as packs
+                kept.push_back(packs);
+                Event("wave %u PLAY TIME! (%u%%): %u packs instead of %u of %u enemies", n, playPct, packs.count, playShare, regular);
+            }
+            if (popShare) {
+                unsigned exploders = 0, crawlers = 0;
+                survival_curses::PopCounts(popShare, exploders, crawlers, cfg.curses.popCrawlerPercent);
+                survival::Entry e1, e2;
+                e1.family = "Exploder";
+                e1.count = exploders;
+                e2.family = "TubeBeetle";
+                e2.count = crawlers;
+                e2.group = 2;
+                kept.push_back(e1);
+                if (crawlers) kept.push_back(e2);
+                Event("wave %u POP! (%u%%): %u exploders and %u crawlers instead of %u of %u enemies", n, popPct, exploders, crawlers, popShare, regular);
+            }
+            run.spec.entries = kept;
+        }
+    }
     run.xpWave = 0;
     std::map<std::string, std::string> subs;
     unsigned dropped = 0;
     run.queue = survival::ResolveQueue(survival::BuildQueue(run.spec), run.available, dropped, &subs);
     ArenaBrutes(run.queue);
+    // [Curses] Hunted: the Ubermorph comes only with it (26.11.); then one comes, whatever the wave's line
+    if (WaveRun()) {
+        // 0.191: one Ubermorph per Hunted level (and once permanent, in every wave)
+        const unsigned want = survival_curses::HuntersFor(n, cfg.curses, forcedCurse);
+        const bool hunted = want > 0;
+        unsigned hunters = 0, removed = 0;
+        for (auto it = run.queue.begin(); it != run.queue.end();) {
+            if (!survival::EqualNoCase(it->family, "Hunter")) { ++it; continue; }
+            if (hunters < want) { ++hunters; ++it; continue; }
+            it = run.queue.erase(it);
+            ++removed;
+        }
+        while (hunters < want && run.available.count("Hunter")) {
+            survival::Item h;
+            h.family = h.asked = "Hunter";
+            h.path = survival::Path::Any;
+            run.queue.insert(run.queue.begin(), h);
+            ++hunters;
+        }
+        if (removed || hunted)
+            Event("wave %u: %s (Ubermorph %u of %u wanted, %u left out)", n, hunted ? "HUNTED: the Ubermorph comes" : "no Hunted curse: no Ubermorph", hunters, want, removed);
+    }
+    // [Curses] Horde: the wave's own enemies again, HordeExtra percent more (the Ubermorph never twice)
+    if (const unsigned hordePct = CursePct(survival_curses::kHorde, n)) {   // 0.191: its level's share more
+        std::vector<survival::Item> extra;
+        for (const auto& item : run.queue) if (!survival::Unkillable(item.family)) extra.push_back(item);
+        const unsigned want = cfg.curses.levels ? survival_curses::ShareOf(static_cast<unsigned>(extra.size()), hordePct)
+                                                : survival_curses::HordeExtra(static_cast<unsigned>(extra.size()), cfg.curses);
+        for (unsigned i = 0; i < want && !extra.empty(); ++i) run.queue.push_back(extra[i % extra.size()]);
+        Event("wave %u HORDE (%u%%): %u more enemies", n, cfg.curses.levels ? hordePct : cfg.curses.hordeExtra, want);
+    }
+    if (const survival_curses::Curse k = WaveRun() ? WaveCurse(n) : survival_curses::kNone) {
+        Event("wave %u is cursed: %s (%s)", n, survival_curses::Name(k), survival_curses::Line(k));
+    }
     run.next = 0;
     run.itemSince = 0;
     run.directSince = 0;
@@ -4599,18 +5357,36 @@ void EndWave(uint32_t now, const Viewer* viewers, unsigned viewerCount, const ch
           InterlockedCompareExchange(&ventRedirectFailures, 0, 0), InterlockedCompareExchange(&arrivalsAtChosen, 0, 0),
           InterlockedCompareExchange(&arrivalsAtOwn, 0, 0), InterlockedCompareExchange(&arrivalsElsewhere, 0, 0));
     InterlockedIncrement(&wavesCleared);
+    buffdrops::host.Clear();   // the power-ups end with the wave (Double Points is held here)
     if (!run.mercs && !run.objective && !run.zone) {
         PayXp(coop_progress::kWaveEnd, run.wave, coop_progress::WaveXp(xpRules, run.wave, run.spec.boss) + run.xpWave);
         run.xpWave = 0;
     }
-    GiveRewards(viewers, viewerCount, RewardWave());
+    // supplies after every SupplyEveryWaves-th survival wave (Mercenaries, Objective and Hold the
+    // Zone keep theirs); the event goes out each wave all the same (the lives per wave), marked
+    // 0.189 (SupplyPattern=1, the user): the supplies after waves ending in 5, the supply drop with
+    // a power node and a large med pack after waves ending in 0, the supply pack after the others
+    const bool survivalWave = !run.mercs && !run.objective && !run.zone;
+    const bool tenDrop = survivalWave && cfg.supplyPattern && run.wave % 10 == 0;
+    const bool supplies = !survivalWave || (cfg.supplyPattern ? run.wave % 10 == 5 : (cfg.supplyEvery <= 1 || run.wave % cfg.supplyEvery == 0));
+    if (supplies) GiveRewards(viewers, viewerCount, RewardWave());
+    else if (tenDrop) DropTen(viewers, viewerCount, run.wave);
+    else {
+        Event("wave %u: no supplies (%s)%s", run.wave, cfg.supplyPattern ? "pattern: 5s and 0s" : "SupplyEveryWaves", cfg.packOn ? ": a supply pack" : "");
+        DropPack(viewers, viewerCount, run.wave);
+    }
     // every partner drops its own share; solo and host count it too (the lives per wave)
-    if (NetRole() != 2 && survivalEvent) survivalEvent(2, static_cast<int>(run.wave));
+    if (NetRole() != 2 && survivalEvent)
+        survivalEvent(2, static_cast<int>(run.wave | (supplies ? 0u : tenDrop ? survival::kTenDrop : survival::kNoSupplies)));
+    run.breakNoticeShown = false;
     const unsigned pause = survival::PauseFor(run.wave, run.spec.pauseS ? run.spec.pauseS : cfg.pauseS, cfg);
     run.pauseUntil = now + pause * 1000u;
     run.countdownShown = 0;
     char text[120];
-    std::snprintf(text, sizeof(text), "WAVE %u CLEARED - SUPPLIES DROPPED - NEXT WAVE IN %u S", run.wave, pause);
+    if (supplies) std::snprintf(text, sizeof(text), "WAVE %u CLEARED - SUPPLIES DROPPED - NEXT WAVE IN %u S", run.wave, pause);
+    else if (tenDrop) std::snprintf(text, sizeof(text), "WAVE %u CLEARED - SUPPLY DROP, POWER NODE - NEXT WAVE IN %u S", run.wave, pause);
+    else if (cfg.packOn) std::snprintf(text, sizeof(text), "WAVE %u CLEARED - SUPPLY PACK DROPPED - NEXT WAVE IN %u S", run.wave, pause);
+    else std::snprintf(text, sizeof(text), "WAVE %u CLEARED - NEXT WAVE IN %u S", run.wave, pause);
     Notice(text);
     SetState(State::Intermission, now);
 }
@@ -4955,7 +5731,7 @@ void WriteDiagnostics(FILE* log) {
 // course (a wave jump, a skipped wave, an extra enemy, the hold, the cap) marks the
 // run, and a marked run saves no best.
 namespace admin {
-enum Command : int { kStartNow = 1, kJumpWave, kEndWave, kSpawn, kHold, kCap, kRestartRun };
+enum Command : int { kStartNow = 1, kJumpWave, kEndWave, kSpawn, kHold, kCap, kRestartRun, kBuff, kTwitchy, kBuffHold, kCurse };   // kBuff: the cheat menu's power-ups; kTwitchy: its Twitchy toggle
 struct Ask { int command, value; };
 SRWLOCK lock = SRWLOCK_INIT;
 Ask asks[8]{};
@@ -4988,6 +5764,83 @@ void Say(bool ok, const char* format, ...) {
 }
 }  // namespace admin
 bool WaveRun() { return run.state != State::Off && !run.mercs && !run.objective && !run.zone && !run.versus; }
+survival_curses::Curse ScheduledCurse(unsigned wave) { return survival_curses::CurseFor(wave, cfg.curses); }
+survival_curses::Curse CurseNow() { return run.state == State::Wave && WaveRun() ? WaveCurse(run.wave) : survival_curses::kNone; }
+// For DS2Survival_CurseFor: the curse of survival wave n of the run there is now (none outside
+// a survival run) and its numbers.
+// The break after survival wave `wave`, in seconds, as EndWave takes it (DS2Survival_PauseSeconds:
+// the co-op plugin's air timer counts it down; a partner's director has the same settings).
+// The countdown to a survival run's first wave (DS2Survival_ArmLeftMs: the co-op plugin's air timer
+// shows it): the time left while this director arms a survival run (-1 otherwise, or with no start
+// delay), and in *totalMs the whole delay (the settings': a partner's director says the same).
+uint32_t directorNow = 0;
+int ArmLeftMs(int* totalMs) {
+    const unsigned delay = run.state != State::Off && !WaveRun() ? StartDelayS() : cfg.startDelayS;
+    if (totalMs) *totalMs = static_cast<int>(delay * 1000u);
+    if (run.state != State::Arming || !WaveRun() || !delay) return -1;
+    const uint32_t end = run.armedAt + delay * 1000u;
+    return static_cast<int32_t>(end - directorNow) > 0 ? static_cast<int>(end - directorNow) : 0;
+}
+int PauseSecondsFor(unsigned wave) {
+    const survival::Wave spec = survival::WaveFor(wave, cfg);
+    return static_cast<int>(survival::PauseFor(wave, spec.pauseS ? spec.pauseS : cfg.pauseS, cfg));
+}
+// How many enemies survival wave `wave` brings, from the settings alone (so a partner's director
+// says the same as the host's): the wave's killable entries, with its curse's change (Horde,
+// Play Time!, POP!). DS2Survival_WaveEnemies: the wave-start message.
+int PlannedEnemies(unsigned wave) {
+    const survival::Wave spec = survival::WaveFor(wave, cfg);
+    unsigned regular = 0;
+    for (const auto& e : spec.entries)
+        if (!survival::Unkillable(e.family)) regular += e.count;
+    // 0.191: the shares of the levels, as StartWave takes them
+    const unsigned playPct = CursePct(survival_curses::kPlayTime, wave), popPct = CursePct(survival_curses::kPop, wave);
+    const unsigned playShare = survival_curses::ShareOf(regular, playPct);
+    const unsigned popShare = survival_curses::ShareOf(regular > playShare ? regular - playShare : 0, popPct);
+    unsigned total = regular - playShare - popShare;
+    if (playShare) total += survival_curses::PlayTimeCount(playShare, cfg.curses);
+    if (popShare) {
+        unsigned ex = 0, cr = 0;
+        survival_curses::PopCounts(popShare, ex, cr, cfg.curses.popCrawlerPercent);
+        total += ex + cr;
+    }
+    if (const unsigned hordePct = CursePct(survival_curses::kHorde, wave))
+        total += cfg.curses.levels ? survival_curses::ShareOf(total, hordePct) : survival_curses::HordeExtra(total, cfg.curses);
+    return static_cast<int>(total);
+}
+// 0.191: every curse's share of `wave`'s enemies (out[c] for curse c, 1..13), out[0] the wave's own
+// curse; out[14] its level, out[15] how many curses are permanent by then.
+int CursePercents(unsigned wave, int* out, int count) {
+    int v[16]{};
+    v[0] = WaveRun() ? (forcedCurse ? forcedCurse : static_cast<int>(survival_curses::CurseFor(wave, cfg.curses))) : 0;
+    for (int c = 1; c < survival_curses::kCurseEnd && c < 14; ++c) {
+        v[c] = static_cast<int>(CursePct(c, wave));
+        if (WaveRun() && survival_curses::Permanent(c, wave, cfg.curses, forcedCurse)) ++v[15];
+    }
+    v[14] = v[0] ? static_cast<int>(survival_curses::LevelFor(v[0], wave, cfg.curses, forcedCurse)) : 0;
+    // 0.193: the wave's own curses (several from wave 13 on): [16..19], 0 after the last
+    int w16[20]{};
+    for (int i = 0; i < 16; ++i) w16[i] = v[i];
+    if (WaveRun()) {
+        survival_curses::Curse list[survival_curses::kCurseCount];
+        unsigned k = survival_curses::CursesFor(wave, cfg.curses, list, survival_curses::kCurseCount);
+        int at = 16;
+        if (forcedCurse && !survival_curses::HasCurse(wave, cfg.curses, forcedCurse)) w16[at++] = forcedCurse;
+        for (unsigned i = 0; i < k && at < 20; ++i) w16[at++] = static_cast<int>(list[i]);
+    }
+    int n = 0;
+    for (; n < count && n < 20; ++n) out[n] = w16[n];
+    return n;
+}
+int CurseFor(unsigned wave, int* out, int count) {
+    const auto& c = cfg.curses;
+    const int curse = WaveRun() ? (forcedCurse ? forcedCurse : static_cast<int>(survival_curses::CurseFor(wave, c))) : 0;
+    const int values[] = {curse, static_cast<int>(c.frailPercent), static_cast<int>(c.thickSkinPercent), static_cast<int>(c.povertyPercent),
+                          static_cast<int>(c.stasisPercent), static_cast<int>(c.hordeExtra)};
+    int written = 0;
+    for (; written < count && written < static_cast<int>(std::size(values)); ++written) out[written] = values[written];
+    return written;
+}
 unsigned KillWave(const char* why, uint32_t now) {
     unsigned n = 0;
     for (auto& t : tracked)
@@ -5042,20 +5895,38 @@ void AdminStep(uint32_t now, const Viewer* viewers, unsigned viewerCount) {
             }
             break;
         case admin::kSpawn: {
-            if (run.state != State::Wave || run.versus) { admin::Say(false, "extra enemies only during a wave"); break; }
-            if (value < 0 || value >= static_cast<int>(std::size(survival::kFamilies))) { admin::Say(false, "unknown kind %d", value); break; }
-            const char* family = survival::kFamilies[value].family;
+            // the debug menu's spawn: the kind in the low byte, how many (1..10) above it. In a
+            // survival wave they join the wave as its next enemies; in a run's break, Mercenaries,
+            // Objective and Hold the Zone they come at once, where the director places its own
+            // (TryDirect: out of sight, a path to the players). Not in Versus, not without a run.
+            const int kind = value & 0xFF;
+            const unsigned howMany = static_cast<unsigned>(((value >> 8) & 0xFF) < 1 ? 1 : ((value >> 8) & 0xFF) > 10 ? 10 : ((value >> 8) & 0xFF));
+            if (run.versus) { admin::Say(false, "no extra enemies in Versus"); break; }
+            if (run.state == State::Off || run.state == State::Dead) { admin::Say(false, "start a run first: enemies come with a run on this map"); break; }
+            if (kind < 0 || kind >= static_cast<int>(std::size(survival::kFamilies))) { admin::Say(false, "unknown kind %d", kind); break; }
+            if (run.available.empty()) { admin::Say(false, "the enemy pool is not ready yet"); break; }
+            const char* family = survival::kFamilies[kind].family;
             survival::Item item;
             item.family = item.asked = family;
             unsigned dropped = 0;
             std::map<std::string, std::string> subs;
             const auto resolved = survival::ResolveQueue({item}, run.available, dropped, &subs);
             if (resolved.empty()) { admin::Say(false, "%s cannot come on this map, nor any stand-in", family); break; }
-            run.queue.insert(run.queue.begin() + static_cast<std::ptrdiff_t>(std::min(run.next, run.queue.size())), resolved[0]);
-            if (!survival::Unkillable(resolved[0].family)) ++run.total;
+            const char* as = resolved[0].family != family ? resolved[0].family.c_str() : nullptr;
             run.adminUsed = true;
-            if (resolved[0].family != family) admin::Say(true, "%s comes next (as %s)", family, resolved[0].family.c_str());
-            else admin::Say(true, "%s comes next", family);
+            if (run.state == State::Wave && WaveRun()) {
+                for (unsigned n = 0; n < howMany; ++n) {
+                    run.queue.insert(run.queue.begin() + static_cast<std::ptrdiff_t>(std::min(run.next, run.queue.size())), resolved[0]);
+                    if (!survival::Unkillable(resolved[0].family)) ++run.total;
+                }
+                admin::Say(true, "%u x %s come next%s%s%s", howMany, family, as ? " (as " : "", as ? as : "", as ? ")" : "");
+                break;
+            }
+            unsigned made = 0;
+            for (unsigned n = 0; n < howMany; ++n)
+                if (TryDirect(resolved[0], now, viewers, viewerCount)) ++made;
+            if (made) admin::Say(true, "%u of %u x %s spawned%s%s%s", made, howMany, family, as ? " (as " : "", as ? as : "", as ? ")" : "");
+            else admin::Say(false, "no %s could be placed now (no spawn point out of sight with a path)", family);
             break;
         }
         case admin::kHold:
@@ -5080,6 +5951,52 @@ void AdminStep(uint32_t now, const Viewer* viewers, unsigned viewerCount) {
                 EndRun("host tool: restart", now);
                 admin::Say(true, "run ended; the next one arms now");
             }
+            break;
+        case admin::kBuff: {
+            // the debug menu's CHEATS: a power-up as if the host walked into its beacon (Take):
+            // Nuke and Double Points act here, the rest on every machine; the Hand Cannon goes to the host
+            if (!survival_buffs::Valid(value)) { admin::Say(false, "no power-up %d", value); break; }
+            buffdrops::Look();
+            if (!buffdrops::buffFn) { admin::Say(false, "the co-op plugin's power-up side is missing"); break; }
+            survival_buffs::Drop d{};
+            d.buff = static_cast<survival_buffs::Buff>(value);
+            d.bornAt = now;
+            buffdrops::Take(d, now, "the cheat menu", 0);
+            if (run.state != State::Off) run.adminUsed = true;
+            admin::Say(true, "%s given", survival_buffs::Name(value));
+            break;
+        }
+        case admin::kBuffHold: {
+            // the cheat menu's Chaos and See No Evil: held on (value buff + 100) until let go (value buff)
+            const int b = value % 100;
+            const bool on = value >= 100;
+            if (!survival_buffs::Valid(b) || !survival_buffs::Timed(b)) { admin::Say(false, "no timed power-up %d", b); break; }
+            heldBuffs[b] = on;
+            if (on) {
+                buffdrops::Look();
+                if (!buffdrops::buffFn) { admin::Say(false, "the co-op plugin's power-up side is missing"); heldBuffs[b] = false; break; }
+                survival_buffs::Drop d{};
+                d.buff = static_cast<survival_buffs::Buff>(b);
+                d.bornAt = now;
+                buffdrops::Take(d, now, "the cheat menu (held)", 0);
+                if (run.state != State::Off) run.adminUsed = true;
+            } else if (buffdrops::host.On(b, now)) {
+                buffdrops::host.until[b] = now - 1;
+            }
+            admin::Say(true, "%s %s", survival_buffs::Name(b), on ? "ON" : "OFF");
+            break;
+        }
+        case admin::kCurse:
+            forcedCurse = value > 0 && value < survival_curses::kCurseEnd ? value : 0;
+            if (forcedCurse && run.state != State::Off) run.adminUsed = true;
+            admin::Say(true, "Curse: %s", forcedCurse ? survival_curses::Name(forcedCurse) : "the schedule's");
+            Event("host tool: curse forced %s", forcedCurse ? survival_curses::Name(forcedCurse) : "off (the schedule)");
+            break;
+        case admin::kTwitchy:
+            twitchForced = value != 0;
+            if (twitchForced && run.state != State::Off) run.adminUsed = true;
+            admin::Say(true, "Twitchy enemies %s%s", twitchForced ? "ON" : "OFF", twitchForced && run.state == State::Off ? " (from the next run's enemies)" : "");
+            Event("host tool: twitchy forced %s", twitchForced ? "on" : "off");
             break;
         default:
             admin::Say(false, "unknown tool %d", asks[i].command);
@@ -5124,7 +6041,116 @@ void AdminInfo(uint32_t now) {
     ReleaseSRWLockExclusive(&admin::lock);
 }
 
+// [Buffs] Chaos (the power-up, 26.11.): while it runs, the enemies hunt each other. Whom an enemy hunts
+// is its type's awareness template: up to four group ids (attr +0x50), each the game's name hash
+// (0x007423C0: lower case, x * 0x1003F + c): GroupPlayer 0x3A574BC0, GroupNPC 0x35186802. While Chaos
+// runs, every template of the run (awarePackets) has GroupPlayer swapped for GroupNPC (or GroupNPC
+// added); the templates go back when it ends, the run ends or the level is let go. The host's or a solo
+// director only (it owns the enemies); never in Versus.
+constexpr uint32_t kGroupNpc = 0x35186802u, kGroupNpcBase = 0xAB5C0BB3u, kGroupSentient = 0x5ABBA599u;
+struct ChaosEdit { uint32_t attr; uint32_t old[4]; };
+std::vector<ChaosEdit> chaosEdits;
+bool chaosOn = false;
+volatile LONG chaosTemplates = 0, chaosRuns = 0;
+void RestoreChaosGroups() {
+    unsigned back = 0;
+    for (const auto& e : chaosEdits) {
+        uint32_t now0[4]{};
+        // only where our write still stands
+        if (Read(e.attr + kAttrGroups, now0, sizeof(now0)) && (now0[1] == kGroupNpc || now0[1] == kGroupNpcBase || now0[1] == kGroupSentient || now0[0] == kGroupNpc) &&
+            WriteBytes(e.attr + kAttrGroups, e.old, sizeof(e.old)))
+            ++back;
+    }
+    if (!chaosEdits.empty()) Event("chaos: %u of %zu enemy template(s) hunt the players again", back, chaosEdits.size());
+    chaosEdits.clear();
+}
+// The held ones run on: their end kept a minute away.
+void HeldBuffsTick(uint32_t now) {
+    for (int b = 1; b < survival_buffs::kBuffEnd; ++b)
+        if (heldBuffs[b] && buffdrops::host.On(b, now)) buffdrops::host.until[b] = now + 60000;
+}
+void ChaosTick(uint32_t now) {
+    const bool on = buffdrops::host.On(survival_buffs::kChaos, now) && NetRole() != 2 && !run.versus && run.state != State::Off;
+    if (!on) {
+        if (chaosOn) { chaosOn = false; RestoreChaosGroups(); }
+        return;
+    }
+    if (!chaosOn) { chaosOn = true; InterlockedIncrement(&chaosRuns); Event("chaos: the enemies turn on each other"); }
+    for (const uint32_t attr : awarePackets) {
+        bool done = false;
+        for (const auto& e : chaosEdits) done = done || e.attr == attr;
+        if (done) continue;
+        ChaosEdit e{attr, {}};
+        if (!Read(attr + kAttrGroups, e.old, sizeof(e.old))) continue;
+        uint32_t want[4];
+        std::memcpy(want, e.old, sizeof(want));
+        // 26.11. (2): only the taker is spared (his machine takes him out of GroupPlayer): the
+        // others are still hunted, GroupNPC added beside them
+        // 26.11. (3): GroupNPC alone made no enemy go for another: every NPC-side group the game names
+        // (GroupNPC, GroupNPCBase, GroupSentient) beside GroupPlayer
+        bool changed = false;
+        for (const uint32_t add : {kGroupNpc, kGroupNpcBase, kGroupSentient}) {
+            bool has = false;
+            for (uint32_t g : want) has = has || g == add;
+            if (has) continue;
+            for (uint32_t& g : want) if (g != kGroupPlayer && g != kGroupNpc && g != kGroupNpcBase && g != kGroupSentient) { g = add; changed = true; break; }
+        }
+        if (!changed || !WriteBytes(attr + kAttrGroups, want, sizeof(want))) continue;
+        chaosEdits.push_back(e);
+        InterlockedIncrement(&chaosTemplates);
+        if (Budget(awareLines, 64))
+            Event("chaos template attr=%08X groups=[%08X %08X %08X %08X] -> [%08X %08X %08X %08X]", attr, e.old[0], e.old[1], e.old[2], e.old[3], want[0], want[1],
+                  want[2], want[3]);
+    }
+}
+// [Buffs] Cloak (26.11.): while it runs the enemies cannot see the players: every template of the run
+// loses GroupPlayer from the groups it hunts (checked again each tick: Chaos ending puts it back), and
+// the director forces nobody's awareness (Awareness). Back when it ends, the run ends or the level
+// is let go.
+struct CloakEdit { uint32_t attr; uint32_t old[4]; uint32_t wrote[4]; };
+std::vector<CloakEdit> cloakEdits;
+volatile LONG cloakTemplates = 0, cloakRuns = 0;
+void RestoreCloakGroups() {
+    unsigned back = 0;
+    for (const auto& e : cloakEdits) {
+        uint32_t now0[4]{};
+        if (Read(e.attr + kAttrGroups, now0, sizeof(now0)) && std::memcmp(now0, e.wrote, sizeof(now0)) == 0 && WriteBytes(e.attr + kAttrGroups, e.old, sizeof(e.old)))
+            ++back;
+    }
+    if (!cloakEdits.empty()) Event("see no evil: %u of %zu enemy template(s) see the players again", back, cloakEdits.size());
+    cloakEdits.clear();
+}
+void CloakTick(uint32_t now) {
+    // 26.11. (2): See No Evil is the taker's alone (his machine takes him out of GroupPlayer): no template
+    // edit here any more; what was edited goes back
+    const bool on = false;
+    (void)now;
+    if (!on) {
+        if (cloakOn) { cloakOn = false; RestoreCloakGroups(); }
+        return;
+    }
+    if (!cloakOn) { cloakOn = true; InterlockedIncrement(&cloakRuns); Event("see no evil: the enemies cannot see the players"); }
+    for (const uint32_t attr : awarePackets) {
+        uint32_t groups[4]{};
+        if (!Read(attr + kAttrGroups, groups, sizeof(groups))) continue;
+        uint32_t want[4];
+        std::memcpy(want, groups, sizeof(want));
+        bool changed = false;
+        for (uint32_t& g : want) if (g == kGroupPlayer) { g = 0xFFFFFFFFu; changed = true; }
+        if (!changed || !WriteBytes(attr + kAttrGroups, want, sizeof(want))) continue;
+        bool known = false;
+        for (auto& e : cloakEdits) if (e.attr == attr) { std::memcpy(e.wrote, want, sizeof(want)); known = true; }
+        if (!known) {
+            CloakEdit e{attr, {}, {}};
+            std::memcpy(e.old, groups, sizeof(groups));
+            std::memcpy(e.wrote, want, sizeof(want));
+            cloakEdits.push_back(e);
+            InterlockedIncrement(&cloakTemplates);
+        }
+    }
+}
 void TickInner(uint32_t now) {
+    directorNow = now;
     NameKnownSpawners();
     if (now - mapReadAt >= 1000 || !mapCache[0]) {
         mapReadAt = now;
@@ -5155,6 +6181,8 @@ void TickInner(uint32_t now) {
         uint32_t wave = 0;
         if (rewardsOwed.Take(wave)) DropRewards(viewers, viewerCount, wave);
     }
+    // Power-ups: the drops, who takes them, and Max Ammo here ([Buffs])
+    buffdrops::Tick(now, viewers, viewerCount, local, onMap && lm == kRunning && !InterlockedCompareExchange(&levelEndingAsked, 0, 0));
 
     // A level release point fired: end the run, then stay idle until a level
     // runs again (the flag clears once the level manager is back in RUNNING).
@@ -5217,7 +6245,13 @@ void TickInner(uint32_t now) {
             if (takeRewardWave) {
                 if (rewardsOwed.count == rewardsOwed.waves.size()) return;
                 const int wave = takeRewardWave();
-                if (wave >= 0) GiveRewards(viewers, viewerCount, static_cast<unsigned>(wave));
+                if (wave >= 0 && (static_cast<uint32_t>(wave) & survival::kTenDrop)) {
+                    DropTen(viewers, viewerCount, static_cast<unsigned>(wave) & ~survival::kWaveFlags);
+                } else if (wave >= 0 && (static_cast<uint32_t>(wave) & survival::kNoSupplies)) {
+                    Event("co-op client: host's wave %u: no supplies this wave%s", static_cast<unsigned>(wave) & ~survival::kNoSupplies, cfg.packOn ? ": a supply pack" : "");
+                    DropPack(viewers, viewerCount, static_cast<unsigned>(wave) & ~survival::kNoSupplies);
+                }
+                else if (wave >= 0) GiveRewards(viewers, viewerCount, static_cast<unsigned>(wave));
                 return;
             }
             const int hostEvents = rewardEvents ? rewardEvents() : 0;
@@ -5428,6 +6462,7 @@ void TickInner(uint32_t now) {
         return;
     }
     case State::Intermission: {
+        const bool survivalBreak = !run.mercs && !run.objective && !run.zone;
         if (now - run.lastPoll >= 500) { run.lastPoll = now; PollTracked(now, viewers, viewerCount); LogVentGates(); }
         const uint32_t remaining = static_cast<int32_t>(run.pauseUntil - now) > 0 ? (run.pauseUntil - now + 999) / 1000 : 0;
         if ((remaining == 10 && run.countdownShown != 10) || (remaining == 5 && run.countdownShown != 5)) {
@@ -5435,6 +6470,27 @@ void TickInner(uint32_t now) {
             char text[80];
             std::snprintf(text, sizeof(text), "NEXT WAVE IN %u S", remaining);
             Notice(text, true);
+        }
+        // 0.189: nobody shopping: the break ends early (the user). From BreakNoticeSeconds a notice
+        // while nobody has the store open; from BreakEarlySeconds the next wave once nobody had it
+        // open for BreakIdleSeconds straight (the RIG's store page or the store panel, any player)
+        if (cfg.breakEarly && survivalBreak && remaining) {
+            const uint32_t since = now - run.stateAt;
+            const int ago = storeOpenAgoMs ? storeOpenAgoMs() : -1;
+            const uint32_t idle = ago < 0 || static_cast<uint32_t>(ago) > since ? since : static_cast<uint32_t>(ago);
+            const bool shopping = idle < 1500;
+            if (!run.breakNoticeShown && since >= cfg.breakNoticeS * 1000u && !shopping) {
+                run.breakNoticeShown = true;
+                char text[120];
+                std::snprintf(text, sizeof(text), "NOBODY HAS THE RIG STORE OPEN: THE BREAK ENDS EARLY");
+                Notice(text, true);
+                Event("break: %u s in, nobody shopping: notice shown", since / 1000u);
+            }
+            if (since >= cfg.breakEarlyS * 1000u && idle >= cfg.breakIdleS * 1000u) {
+                Event("break ended early: %u s in, nobody had the store open for %u s", since / 1000u, idle / 1000u);
+                StartWave(run.wave + 1, now);
+                return;
+            }
         }
         if (!remaining || pressed) StartWave(run.wave + 1, now);
         return;
@@ -5535,8 +6591,9 @@ void Tick(volatile LONG* driverCounter) {
     InterlockedIncrement(driverCounter);
     inTick = true;
     __try {
+        ConfigReload(now);   // also while the game clock stands (the main menu)
         if (paused) InterlockedIncrement(&pausedTicks);
-        else TickInner(now);
+        else { TickInner(now); TwitchTick(now); HeldBuffsTick(now); ChaosTick(now); CloakTick(now); }
         UpdateHud(now);
         AdminInfo(now);
     } __except (FaultFilter(GetExceptionInformation())) {
@@ -5609,12 +6666,12 @@ void Install(FILE* log, const std::string& directory) {
         return;
     }
     std::fprintf(log, "survival config map=%s start_delay_s=%u start_key=%u max_alive=%u interval_ms=%u pause_s=%u distance=%.0f..%.0f bot_min=%.0f ideal=%.0f floor_band=%.1f wall_clearance=%.1f other_floor_bonus=%.1f "
-                      "path_factor=%.1f vents=%d vent_share=%u vent_gap_ms=%u vent_los=%d vent_m=%.0f(-%.0f per extra player or bot)..%.0f vent_max_above=%.1f vent_must_reach=%d catch_up=%.0f..%.0fm/%us vent_cross_family=%d vent_ignore_vent_families=%d stuck_s=%u vent_stuck_s=%u inert_s=%u "
+                      "path_factor=%.1f vents=%d vent_share=%u vent_gap_ms=%u vent_los=%d vent_m=%.0f(-%.0f per extra player or bot)..%.0f vent_max_above=%.1f vent_must_reach=%d catch_up=%.0f..%.0fm/%us vent_shortcut=%.0fm/%.1fs(versus %d) vent_cross_family=%d vent_ignore_vent_families=%d stuck_s=%u vent_stuck_s=%u inert_s=%u "
                       "engage_m=%.0f timed_end_kill=%d super=%d nav_reserve_kib=%u rewards ammo=%u med=%u(size %u) credits=%u stasis=%u endless=%u..%u +%u%% "
                       "boss_every=%u waves=%zu notices=%d\n",
                  cfg.map.c_str(), cfg.startDelayS, cfg.startKey, cfg.maxAlive, cfg.intervalMs, cfg.pauseS, cfg.minDistance, cfg.maxDistance, cfg.botMinDistance, cfg.idealDistance,
                  cfg.floorBand, cfg.wallClearance, cfg.otherFloorBonus, cfg.maxPathFactor, cfg.ventSpawns ? 1 : 0, cfg.ventSharePercent, cfg.ventGapMs, cfg.ventLineOfSight ? 1 : 0, cfg.ventMinDistance, cfg.ventMinStep, cfg.ventMaxDistance,
-                 cfg.ventMaxAbove, cfg.ventMustReach ? 1 : 0, cfg.catchUpMeters, cfg.catchUpMetersFour, cfg.catchUpMs / 1000u, cfg.ventCrossFamily ? 1 : 0, cfg.ventIgnoreFamilyOff ? 1 : 0, cfg.stuckS, cfg.ventStuckS, cfg.inertS, cfg.engageMeters, cfg.timedEndKill ? 1 : 0, cfg.superVariants ? 1 : 0,
+                 cfg.ventMaxAbove, cfg.ventMustReach ? 1 : 0, cfg.catchUpMeters, cfg.catchUpMetersFour, cfg.catchUpMs / 1000u, cfg.ventShortcutMeters, cfg.ventShortcutMs / 1000.0f, cfg.ventShortcutVersus ? 1 : 0, cfg.ventCrossFamily ? 1 : 0, cfg.ventIgnoreFamilyOff ? 1 : 0, cfg.stuckS, cfg.ventStuckS, cfg.inertS, cfg.engageMeters, cfg.timedEndKill ? 1 : 0, cfg.superVariants ? 1 : 0,
                  cfg.navReserveKiB, cfg.rewardAmmoPerGun, cfg.rewardMedPacks, cfg.rewardMedSize, cfg.rewardCredits, cfg.rewardStasis, cfg.endlessFrom,
                  cfg.endlessTo, cfg.endlessGrowthPercent, cfg.bossEvery, cfg.waves.size(), cfg.notices ? 1 : 0);
     for (size_t i = 0; i < cfg.waves.size(); ++i) {
@@ -5708,7 +6765,7 @@ void Install(FILE* log, const std::string& directory) {
     }
     installed = missing.empty();
     // the escalation's speed rides on the variant runtime's SetAnimSpeed hook
-    if (installed && cfg.escSpeedPerWave) variant_runtime::InstallSpeedOnly(log);
+    if (installed && (cfg.escSpeedPerWave || cfg.curses.popSpeedPercent != 100)) variant_runtime::InstallSpeedOnly(log);   // and POP!'s
     std::fprintf(log, "survival %s; kill=%d rewards=%d vent_path=%d (VentRebinding=%d, binding hooks=%d); best wave file %s\n",
                  installed ? "ready" : ("NOT ready, missing:" + missing).c_str(), killReady ? 1 : 0, rewardsReady ? 1 : 0, VentPathOn() ? 1 : 0,
                  settings.ventRebinding ? 1 : 0, bindingOwnerHook && bindingConstructorHook ? 1 : 0, bestPath.c_str());
@@ -5739,6 +6796,7 @@ void Install(FILE* log, const std::string& directory) {
 void WriteDiagnostics(FILE* log) {
     if (!installed) return;
     cleanup::WriteDiagnostics(log);
+    buffdrops::WriteDiagnostics(log);
     static char copy[kRingLines][kLineSize];
     unsigned count = 0;
     AcquireSRWLockExclusive(&ringLock);
@@ -5776,8 +6834,8 @@ void WriteDiagnostics(FILE* log) {
                  static_cast<unsigned long>(streamProbeThread), InterlockedCompareExchange(&tickFaults, 0, 0),
                  InterlockedCompareExchange(&faults, 0, 0), lastFaultAddress, InterlockedCompareExchange(&linesWritten, 0, 0),
                  InterlockedCompareExchange(&linesOverBudget, 0, 0), InterlockedCompareExchange(&linesLost, 0, 0));
-    std::fprintf(log, "survival placements replaced=%ld written_off_requeued_by_vent=%ld walked_not_placed=%ld engines_forgiven=%ld vents_retired=%ld vent_retired_skips=%ld engines_near_player_skipped=%ld | nav reports=%ld reached=%ld short=%ld no_path=%ld\n", InterlockedCompareExchange(&replacedSpawns, 0, 0),
-                 InterlockedCompareExchange(&requeuedToVent, 0, 0), InterlockedCompareExchange(&walkedNotPlaced, 0, 0),
+    std::fprintf(log, "survival placements replaced=%ld written_off_requeued_by_vent=%ld vent_shortcuts=%ld walked_not_placed=%ld engines_forgiven=%ld vents_retired=%ld vent_retired_skips=%ld engines_near_player_skipped=%ld | nav reports=%ld reached=%ld short=%ld no_path=%ld\n", InterlockedCompareExchange(&replacedSpawns, 0, 0),
+                 InterlockedCompareExchange(&requeuedToVent, 0, 0), InterlockedCompareExchange(&ventShortcuts, 0, 0), InterlockedCompareExchange(&walkedNotPlaced, 0, 0),
                  InterlockedCompareExchange(&enginesForgiven, 0, 0), InterlockedCompareExchange(&ventsRetired, 0, 0),
                  InterlockedCompareExchange(&ventRetiredSkips, 0, 0), InterlockedCompareExchange(&enginesNearSkipped, 0, 0),
                  InterlockedCompareExchange(&navReports, 0, 0), InterlockedCompareExchange(&navReached, 0, 0),

@@ -27,6 +27,7 @@ namespace gadgets {
 using coop_gadgets::V3;
 
 bool mineWanted = false, fieldWanted = false, installed = false;
+bool stasisHitOk = false;   // the stasis hit checked, mine or not (Super Stasis, runtime_coop_buffs.inc)
 bool stasisReady = false, healReady = false, bodyReady = false, castOn = false, bodyWanted = true;
 int mineKey = 103, fieldKey = 104;   // Numpad 7, Numpad 8
 coop_gadgets::MineConfig mineCfg;
@@ -839,6 +840,51 @@ void Forget(const char* why, bool worldKept) {
     for (Pending& p : pending) p = Pending{};
 }
 
+
+// The gadget menu ([Gadgets] PadGadgets; overlay::DrawGadgetMenu): up while the modifier (A) is
+// held with the left stick at rest for 0.3 s (A also runs: no menu while running), and for 1.5 s
+// after a gadget is pressed on the d-pad, that one lit.
+DWORD menuIdleSince = 0, menuPickedUntil = 0;
+int menuPicked = -1;
+WORD menuLastPad = 0;
+volatile LONG menuShows = 0;
+void MenuTick(WORD pad, bool play) {
+    const DWORD now = GetTickCount();
+    if (const WORD fresh = static_cast<WORD>(pad & ~menuLastPad)) {
+        menuPicked = (fresh & focusrate::padhold::kUp) ? 0 : (fresh & focusrate::padhold::kLeft) ? 1 : (fresh & focusrate::padhold::kRight) ? 2 : -1;
+        if (menuPicked >= 0) menuPickedUntil = now + 1500;
+    }
+    menuLastPad = pad;
+    bool idle = false;
+    const bool held = focusrate::padhold::gadgetPad && focusrate::padhold::GadgetModifier(idle);
+    if (held && idle) { if (!menuIdleSince) menuIdleSince = now; }
+    else menuIdleSince = 0;
+    const bool picked = static_cast<LONG>(menuPickedUntil - now) > 0;
+    if (!play || !focusrate::padhold::gadgetPad || (!(menuIdleSince && now - menuIdleSince >= 300) && !picked)) return;   // not told: it goes
+    coop_gadgets::Menu m{};
+    // up: the turret
+    std::snprintf(m.slot[0].name, sizeof(m.slot[0].name), "TURRET");
+    if (!turret::wanted) std::snprintf(m.slot[0].state, sizeof(m.slot[0].state), "OFF");
+    else std::snprintf(m.slot[0].state, sizeof(m.slot[0].state), "%s", turret::t.on ? "PLACED: TAKE BACK" : "READY");
+    m.slot[0].usable = turret::wanted;
+    // left: the stasis mine
+    std::snprintf(m.slot[1].name, sizeof(m.slot[1].name), "STASIS MINE");
+    if (!mineWanted) std::snprintf(m.slot[1].state, sizeof(m.slot[1].state), "OFF");
+    else coop_gadgets::MenuState(mineCharge.state, mineCharge.SecondsLeft(), m.slot[1].state, sizeof(m.slot[1].state));
+    m.slot[1].usable = mineWanted && mineCharge.state != coop_gadgets::ChargeState::Recharging;
+    // right: the heal field (out = healing now: nothing to take back)
+    std::snprintf(m.slot[2].name, sizeof(m.slot[2].name), "HEAL FIELD");
+    if (!fieldWanted) std::snprintf(m.slot[2].state, sizeof(m.slot[2].state), "OFF");
+    else if (fieldCharge.state == coop_gadgets::ChargeState::Out) std::snprintf(m.slot[2].state, sizeof(m.slot[2].state), "ACTIVE");
+    else coop_gadgets::MenuState(fieldCharge.state, fieldCharge.SecondsLeft(), m.slot[2].state, sizeof(m.slot[2].state));
+    m.slot[2].usable = fieldWanted && fieldCharge.state == coop_gadgets::ChargeState::Ready;
+    if (picked && menuPicked >= 0) m.slot[menuPicked].picked = true;
+    static DWORD shownAt = 0;
+    if (now - shownAt > 500) InterlockedIncrement(&menuShows);
+    shownAt = now;
+    overlay::SetGadgetMenu(m);
+}
+
 void TickInner() {
     const DWORD wall = GetTickCount();
     const LONG starts = InterlockedCompareExchange(&loadsync::levelStarts, 0, 0);
@@ -866,11 +912,16 @@ void TickInner() {
 
     const bool focused = necro::GameWindowFocused();
     const bool ready = player && turret::WorldReady() && !turret::CutsceneNow();
-    if (mineWanted && mineEdge.Pressed(mineKey && focused && !shop::HoldsKey(mineKey, coop_shop::Guard::StasisMine) && (GetAsyncKeyState(mineKey) & 0x8000) != 0))
+    if (ready && focused && !paused) focusrate::padhold::GadgetPlay();   // the d-pad may place gadgets (held A)
+    const WORD pad = focusrate::padhold::GadgetPad();
+    if (mineWanted && mineEdge.Pressed((pad & focusrate::padhold::kLeft) ||
+                                       (mineKey && focused && !shop::HoldsKey(mineKey, coop_shop::Guard::StasisMine) && (GetAsyncKeyState(mineKey) & 0x8000) != 0)))
         if (progress::GadgetAllowed("StasisMine", "STASIS MINE")) PressMine(player, ready);
-    if (fieldWanted && fieldEdge.Pressed(fieldKey && focused && !shop::HoldsKey(fieldKey, coop_shop::Guard::HealField) && (GetAsyncKeyState(fieldKey) & 0x8000) != 0))
+    if (fieldWanted && fieldEdge.Pressed((pad & focusrate::padhold::kRight) ||
+                                         (fieldKey && focused && !shop::HoldsKey(fieldKey, coop_shop::Guard::HealField) && (GetAsyncKeyState(fieldKey) & 0x8000) != 0)))
         if (progress::GadgetAllowed("HealField", "HEAL FIELD")) PressField(player, ready);
 
+    MenuTick(pad, ready && focused && !paused);
     WatchBody(mine, wall);
     WatchBody(field, wall);
     FollowPending(now);
@@ -957,6 +1008,9 @@ bool Install(FILE* log, const std::string& ini) {
     mineWanted = GetPrivateProfileIntA("Gadgets", "StasisMineEnabled", 1, ini.c_str()) != 0;
     fieldWanted = GetPrivateProfileIntA("Gadgets", "HealFieldEnabled", 1, ini.c_str()) != 0;
     if (!mineWanted && !fieldWanted) { std::fprintf(log, "gadgets off ([Gadgets] StasisMineEnabled=0 HealFieldEnabled=0)\n"); return false; }
+    focusrate::padhold::gadgetPad = GetPrivateProfileIntA("Gadgets", "PadGadgets", 1, ini.c_str()) != 0;
+    focusrate::padhold::gadgetModifier = static_cast<WORD>(GetPrivateProfileIntA("Gadgets", "PadModifier", focusrate::padhold::kA, ini.c_str()));
+    if (!focusrate::padhold::gadgetModifier || (focusrate::padhold::gadgetModifier & (focusrate::padhold::kUp | focusrate::padhold::kDown | focusrate::padhold::kLeft | focusrate::padhold::kRight))) focusrate::padhold::gadgetModifier = focusrate::padhold::kA;
     mineKey = GetPrivateProfileIntA("Gadgets", "StasisMineKey", 103, ini.c_str());
     fieldKey = GetPrivateProfileIntA("Gadgets", "HealFieldKey", 104, ini.c_str());
     bodyWanted = GetPrivateProfileIntA("Gadgets", "Body", 1, ini.c_str()) != 0;
@@ -1010,6 +1064,7 @@ bool Install(FILE* log, const std::string& ini) {
     const bool vtableOk = Read(base + kStasisFnVtableRva + 4, &slot, 4) && slot == base + kStasisHitRva;
     const bool valuesOk = Bytes(kProcessCollisionRva + 5, kSettingsRead, sizeof(kSettingsRead)) && Bytes(kProcessCollisionRva + 0x90, kFnVtableStore, sizeof(kFnVtableStore)) &&
                           Bytes(kProcessCollisionRva + 0xB9, kFlagsRead, sizeof(kFlagsRead)) && Bytes(kProcessCollisionRva + 0xDA, kValueReads, sizeof(kValueReads));
+    stasisHitOk = hitOk && entityOk && vtableOk && valuesOk;
     stasisReady = mineWanted && hitOk && entityOk && vtableOk && valuesOk;
 
     // SetHealth, through the slot hits::CallSetHealth checks on every call.

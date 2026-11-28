@@ -305,5 +305,16 @@ int main() {
     Geometry();
     Rows();
     std::printf("all coop_shop tests passed\n");
+    {   // a power node pays: FREE, the old price kept for the struck-through figure
+        Item freeItems[2]{};
+        SetItem(freeItems[0], Kind::UpgradeRig, 0, "RIG upgrade", 0);
+        freeItems[0].freeNode = true;
+        freeItems[0].listPrice = 1500;
+        SetItem(freeItems[1], Kind::UpgradeStasis, 0, "Stasis upgrade", 900);
+        View fv{};
+        BuildRows(freeItems, 2, 0, 0, 3, 0, fv);
+        assert(std::strcmp(fv.rows[0].right, "FREE") == 0 && fv.rows[0].struck[0] != 0 && std::strstr(fv.rows[0].struck, "1") != nullptr);
+        assert(fv.rows[1].struck[0] == 0);
+    }
     return 0;
 }

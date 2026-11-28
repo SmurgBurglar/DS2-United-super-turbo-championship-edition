@@ -60,7 +60,7 @@ void Template() {
     for (const auto& w : c.warnings) std::printf("template warning: %s\n", w.c_str());
     assert(c.warnings.empty());
     assert(EqualNoCase(c.map, "any"));   // every MP map, picked in the main menu
-    assert(c.startDelayS == 20 && c.startKey == 107 && c.maxAlive == 11 && c.pauseS == 20 && c.minDistance == 12.0f && c.maxDistance == 25.0f);
+    assert(c.startDelayS == 20 && c.startKey == 107 && c.maxAlive == 11 && c.pauseS == 40 && c.minDistance == 12.0f && c.maxDistance == 25.0f);
     assert(c.twitcherPercent == 10 && c.severedFromWave == 6);
     assert(c.waves.size() == 10);
     // the wave table the task asked for
@@ -292,7 +292,8 @@ void Rewards() {
 }
 
 void Escalation() {
-    const Config c = ParseConfig("[Survival]\nEnabled=1\nBossEvery=10\n[Wave1]\nEnemies=Zombie:3\n");
+    const Config c = ParseConfig("[Survival]\nEnabled=1\nBossEvery=10\n[Wave1]\nEnemies=Zombie:3\n[Escalation]\nEnabled=1\n");
+    assert(EscLevel(40, ParseConfig("[Survival]\nEnabled=1\n[Wave1]\nEnemies=Zombie:3\n")) == 0);   // off by default (28.11.)
     // nothing before wave 11; the boss wave 10 is the last normal one
     assert(EscLevel(10, c) == 0 && EscLevel(11, c) == 1 && EscLevel(20, c) == 10);
     assert(EnhancedChance(10, c) == 0 && EnhancedChance(11, c) == 5 && EnhancedChance(16, c) == 30 && EnhancedChance(22, c) == 60 && EnhancedChance(40, c) == 60);   // +5 % a step, capped at 60 %
@@ -304,7 +305,7 @@ void Escalation() {
     Wave boss;
     boss.enhanced = 50;
     assert(ClockEnhancedChance(10, Wave{}, c) == 0 && ClockEnhancedChance(33, Wave{}, c) == 5 && ClockEnhancedChance(90, Wave{}, c) == 25 && ClockEnhancedChance(10, boss, c) == 25);
-    const Config one = ParseConfig("[Survival]\nEnabled=1\n[Wave1]\nEnemies=Zombie:3\n[Escalation]\nClockStagesPerWave=1\nClockEnhancedMax=100\n");
+    const Config one = ParseConfig("[Survival]\nEnabled=1\n[Wave1]\nEnemies=Zombie:3\n[Escalation]\nEnabled=1\nClockStagesPerWave=1\nClockEnhancedMax=100\n");
     assert(ClockEscWave(12, one) == 12 && ClockEnhancedChance(12, Wave{}, one) == 10);
     assert(std::fabs(SpeedFactor(11, c) - 1.01f) < 1e-5f && std::fabs(SpeedFactor(40, c) - 1.3f) < 1e-5f && std::fabs(SpeedFactor(60, c) - 1.4f) < 1e-5f);   // +1 % a step, capped at +40 %
     assert(PauseFor(10, 20, c) == 20 && PauseFor(11, 20, c) == 20 && PauseFor(12, 20, c) == 19 && PauseFor(13, 20, c) == 19 && PauseFor(30, 20, c) == 10 &&
@@ -319,10 +320,10 @@ void Escalation() {
     assert(BossStasisResist(9, c) == 0 && BossStasisResist(10, c) == 20 && BossStasisResist(25, c) == 40 && BossStasisResist(90, c) == 80);
     assert(Scaled(2, 40) == 1 && Scaled(2, 100) == 2 && Scaled(0, 100) == 0 && Scaled(3, 50) == 2);
     // the section is read
-    const Config d = ParseConfig("[Survival]\nEnabled=1\n[Escalation]\nFromWave=5\nEnhancedPerWave=25\nEnhancedMax=100\nBossStasisResistMax=60\n[Wave1]\nEnemies=Zombie:3\n");
+    const Config d = ParseConfig("[Survival]\nEnabled=1\n[Escalation]\nEnabled=1\nFromWave=5\nEnhancedPerWave=25\nEnhancedMax=100\nBossStasisResistMax=60\n[Wave1]\nEnemies=Zombie:3\n");
     assert(EscLevel(5, d) == 1 && EnhancedChance(8, d) == 100 && BossStasisResist(40, d) == 60);
     // a wave's own Enhanced= raises the chance, never lowers the escalation's
-    const Config e = ParseConfig("[Survival]\nEnabled=1\n[Wave1]\nEnemies=Zombie:3\n[Wave2]\nEnemies=Hunter:1:direct, Zombie:3\nEnhanced=40\nTimeLimit=120\n");
+    const Config e = ParseConfig("[Survival]\nEnabled=1\n[Escalation]\nEnabled=1\n[Wave1]\nEnemies=Zombie:3\n[Wave2]\nEnemies=Hunter:1:direct, Zombie:3\nEnhanced=40\nTimeLimit=120\n");
     assert(e.waves.size() == 2 && e.waves[0].enhanced == -1 && e.waves[1].enhanced == 40 && e.waves[1].boss && e.waves[1].timeLimitS == 120);
     assert(EnhancedChanceFor(2, e.waves[1], e) == 40 && EnhancedChanceFor(1, e.waves[0], e) == 0 && EnhancedChanceFor(20, e.waves[1], e) == 50);
     assert(WaveFor(20, e).enhanced == 40);   // the repeated boss wave keeps it

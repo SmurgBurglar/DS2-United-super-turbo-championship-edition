@@ -12,7 +12,47 @@ namespace gamemode { extern volatile LONG mode; }   // runtime_coop_gamemode.inc
 namespace mpnative { uint32_t ProfileXp(); }        // runtime_coop_mpnative.inc
 namespace arena { bool Start(const char* name, DWORD now); extern volatile LONG stateMirror; }   // runtime_coop_arena.inc
 namespace matchend { bool Busy(); void EndNow(); bool Reusable(); }   // runtime_coop_matchend.inc
+// Join tickets (coop_ticket.h): the server browser publishes this game and knows its listing.
+namespace browser { bool TicketsRequired(); int CheckTicket(const char* ticket, const uint8_t ip[4], const char** why); }   // runtime_coop_browser.inc
 namespace lobby {
+// --- join tickets ---
+// A joiner that came through the server browser carries the directory's ticket for the host it
+// joins and sends it with every hello. A host published there with [Browser] RequireTicket=1
+// lets in only the addresses whose ticket checked out (the lobby here, and the first packet of
+// a new partner on the data channel: StrangerAllowed). LAN and VPN games that are not
+// published stay as open as before.
+char joinTicket[124] = "";
+uint32_t joinTicketIp = 0;
+unsigned joinTicketPort = 0;
+struct Ticketed { uint32_t ip; DWORD until; };
+Ticketed ticketed[16]{};
+volatile LONG ticketsOk = 0, ticketsRefused = 0, hellosDenied = 0, strangersDenied = 0, ticketLines = 0;
+// The browser, right before StartJoin: the ticket for the host at ip:port (network order ip).
+void SetJoinTicket(const char* ticket, uint32_t ip, unsigned port) {
+    std::snprintf(joinTicket, sizeof(joinTicket), "%s", ticket ? ticket : "");
+    joinTicketIp = ip;
+    joinTicketPort = port;
+}
+bool Ticketed_(uint32_t ip, DWORD now) {
+    for (const auto& t : ticketed)
+        if (t.ip == ip && t.until && static_cast<LONG>(t.until - now) > 0) return true;
+    return false;
+}
+void NoteTicketed(uint32_t ip, DWORD now) {
+    Ticketed* slot = &ticketed[0];
+    for (auto& t : ticketed) {
+        if (t.ip == ip) { slot = &t; break; }
+        if (!t.until || static_cast<LONG>(t.until - now) <= 0 || static_cast<LONG>(t.until - slot->until) < 0) slot = &t;
+    }
+    slot->ip = ip;
+    slot->until = (now + 4 * 3600 * 1000u) | 1;   // a game's evening
+}
+// The data channel (runtime_coop.inc): may a new partner from this address take a seat?
+bool StrangerAllowed(uint32_t ip) {
+    if (!browser::TicketsRequired() || Ticketed_(ip, GetTickCount())) return true;
+    InterlockedIncrement(&strangersDenied);
+    return false;
+}
 // Seats for joiners: eight players at most, the host's bots included.
 unsigned JoinerSeats() {
     const unsigned bots = bot::enabled ? (bot::wantedBots < coop_lobby::kMaxMembers ? bot::wantedBots : coop_lobby::kMaxMembers) : 0;
@@ -227,6 +267,9 @@ void HintRefusal(const char* refusal) {
     if (std::strstr(r, "full")) Hint("the host's lobby is full", "wait for a free seat, or ask the host to raise the player count");
     else if (std::strstr(r, "closed")) Hint("the host closed the lobby", "ask the host to pick host co-op again, then join");
     else if (std::strstr(r, "build")) Hint(r, "both PCs need the same DS2United.asi from the same update");
+    else if (std::strstr(r, "ticket"))
+        Hint("the host takes only players who join through the server browser",
+             "open the server browser (its key, [Browser] Key) and join from there, with the game's password or invite code");
     else Hint(r[0] ? r : "the host refused the join", "DS2United.log on both PCs has the reason");
 }
 
@@ -287,7 +330,8 @@ bool StartJoin(const char* address) {
     } else if (!address || !address[0] || !ParsePeer(address, ip, port)) {
         mpmap::Event("lobby: join REFUSED: [Coop] JoinAddress '%s' is not ip:port", address ? address : "");
         SetStatus("join co-op: set JoinAddress");
-        Hint("[Coop] JoinAddress is empty or not ip:port", "enter the host's address in DS2UnitedConfig.exe (Co-op page), for example 25.12.34.56:27015");
+        Hint("[Coop] JoinAddress is empty or not ip:port",
+             "pick a game in the server browser ([Browser] Key), or enter the host's address in DS2UnitedConfig.exe (Co-op page), for example 25.12.34.56:27015");
         return false;
     }
     level::ArmJoin();
@@ -480,6 +524,24 @@ void HostTick(DWORD now) {
     for (int i = 0; i < 32; ++i) {
         const int got = ::recvfrom(sock, buffer, sizeof(buffer), 0, reinterpret_cast<sockaddr*>(&from), &fromLen);
         if (got <= 0) break;
+        {
+            std::string ticketText;
+            if (coop_lobby::ParseTicket(buffer, got, ticketText)) {
+                uint8_t ip[4];
+                std::memcpy(ip, &from.sin_addr.s_addr, 4);
+                const char* why = "";
+                const int verdict = browser::CheckTicket(ticketText.c_str(), ip, &why);
+                if (verdict == 0) {
+                    if (!Ticketed_(from.sin_addr.s_addr, now)) mpmap::Event("lobby: join ticket from %u.%u.%u.%u checked: admitted", ip[0], ip[1], ip[2], ip[3]);
+                    NoteTicketed(from.sin_addr.s_addr, now);
+                    InterlockedIncrement(&ticketsOk);
+                } else {
+                    InterlockedIncrement(&ticketsRefused);
+                    if (InterlockedIncrement(&ticketLines) <= 20) mpmap::Event("lobby: join ticket from %u.%u.%u.%u REFUSED: %s", ip[0], ip[1], ip[2], ip[3], why);
+                }
+                continue;
+            }
+        }
         coop_lobby::Packet p;
         if (!coop_lobby::Parse(buffer, got, p)) {
             InterlockedIncrement(&rejected);
@@ -505,6 +567,14 @@ void HostTick(DWORD now) {
         }
         if (p.type != static_cast<uint8_t>(coop_lobby::Type::Hello)) { InterlockedIncrement(&rejected); continue; }
         InterlockedIncrement(&received);
+        // published with RequireTicket: only addresses whose directory ticket checked out
+        if (browser::TicketsRequired() && !Ticketed_(from.sin_addr.s_addr, now)) {
+            Send(coop_lobby::Make(coop_lobby::Type::Denied, token, ++seq, static_cast<uint16_t>(localPort), build, randomizer), from.sin_addr.s_addr, from.sin_port);
+            if (InterlockedIncrement(&hellosDenied) <= 10)
+                mpmap::Event("lobby: hello from %08X:%u DENIED: no valid join ticket (this game is published and takes only joiners from the server browser)",
+                             ntohl(from.sin_addr.s_addr), ntohs(from.sin_port));
+            continue;
+        }
         if (p.build != build || p.randomizer != randomizer) {
             Send(coop_lobby::Make(coop_lobby::Type::Mismatch, token, ++seq, static_cast<uint16_t>(localPort), build, randomizer), from.sin_addr.s_addr, from.sin_port);
             mpmap::Event("lobby: hello from %08X:%u REFUSED: build %08X randomizer %08X, ours %08X %08X", ntohl(from.sin_addr.s_addr), ntohs(from.sin_port),
@@ -803,6 +873,15 @@ void JoinTick(DWORD now) {
         hello.profile = OwnProfile(joiner.machine);
         helloSeq[seq & 7] = seq;
         helloAt[seq & 7] = now;
+        // the browser's join ticket, ahead of the hello it vouches for (only to the host it was issued for)
+        if (joinTicket[0] && joinTicketIp == hostIp && joinTicketPort == hostGamePort) {
+            const coop_lobby::TicketPacket t = coop_lobby::MakeTicket(joinTicket);
+            sockaddr_in to{};
+            to.sin_family = AF_INET;
+            to.sin_addr.s_addr = hostIp;
+            to.sin_port = htons(static_cast<u_short>(hostGamePort + coop_lobby::kLobbyPortOffset));
+            ::sendto(sock, reinterpret_cast<const char*>(&t), sizeof(t), 0, reinterpret_cast<sockaddr*>(&to), sizeof(to));
+        }
         Send(hello, hostIp, htons(static_cast<u_short>(hostGamePort + coop_lobby::kLobbyPortOffset)));
         // a launcher's client waits for whatever the host starts: no lobby answer is no fault
         if (joiner.state == coop_lobby::Joiner::State::Hello && now - startedAt > 3000)

@@ -37,6 +37,8 @@ GAME_FILES = [
     (r"randomizer\ds2_severed_*.toc", True, "TOCs of the Severed records"),
     (r"randomizer\ds2coop_frontend.str", True, "main menu copy: game mode row, title logo, map pictures, suit screens"),
     (r"randomizer\ds2coop_frontend_stock.str", True, "the same main menu in the game's own colours ([Menu] FrontendColours=stock)"),
+    (r"randomizer\ds2coop_curse_icons.str", False, "the curse icons as effects (tools/build_curse_icon_package.py; debug menu TEST tab)"),
+    (r"randomizer\ds2coop_marker.str", False, "the main menu's Marker alone (tools/build_marker_package.py; debug menu TEST tab)"),
     (r"randomizer\ds2coop_mpskins.lua", True, "suit list with the campaign suits"),
     (r"randomizer\ds2coop_global_assets.str", True, "red in-game menus"),
     (r"randomizer\ds2coop_global_mp_assets.str", True, "red multiplayer screens"),
@@ -85,7 +87,7 @@ games before you play.
    that clash with the mod (MarkerPatch_United_README.md lists them). Do not
    put the official one back: with it the mod stays off and says so.
    Without a MarkerPatch.ini it writes one with the MarkerPatch defaults on
-   the first start; an existing one is used as it is.
+   the first start (the intro video skipped); an existing one is used as it is.
 3. Start DS2UnitedConfig.exe to look through the settings (optional).
 4. Start the game. F1 in the game shows every key of the mod.
 

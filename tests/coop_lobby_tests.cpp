@@ -224,7 +224,42 @@ static void LobbyList() {
     std::printf("lobby list ok\n");
 }
 
+static void Tickets() {
+    // a published host's refusal of a joiner without a valid ticket
+    const uint32_t build = 0xBEEF, rnd = 0xCAFE;
+    Joiner j;
+    j.Start();
+    assert(!j.OnPacket(Make(Type::Denied, 0xAA, 1, 27015, build, rnd), build, rnd) && j.state == Joiner::State::Refused && j.refusal &&
+           std::strstr(j.refusal, "server browser"));
+    Packet denied = Make(Type::Denied, 1, 2, 27015, build, rnd), q;
+    assert(Parse(&denied, sizeof(denied), q) && q.type == static_cast<uint8_t>(Type::Denied));
+    Packet beyond = denied;
+    beyond.type = 8;
+    assert(!Parse(&beyond, sizeof(beyond), q));
+    // the ticket packet
+    const char* t = "v1.0123456789abcdef.1700000000.a1b2c3d4.203.0.113.7.97a323959fe4156421250f20a0a8590c";
+    const TicketPacket p = MakeTicket(t);
+    std::string back;
+    assert(ParseTicket(&p, sizeof(p), back) && back == t);
+    assert(!ParseTicket(&p, sizeof(p) - 1, back));
+    TicketPacket bad = p;
+    bad.magic = 0;
+    assert(!ParseTicket(&bad, sizeof(bad), back));
+    bad = p;
+    std::memset(bad.ticket, 'x', sizeof(bad.ticket));   // unterminated
+    assert(!ParseTicket(&bad, sizeof(bad), back));
+    bad = p;
+    bad.ticket[3] = '\n';
+    assert(!ParseTicket(&bad, sizeof(bad), back));
+    const TicketPacket empty = MakeTicket("");
+    assert(!ParseTicket(&empty, sizeof(empty), back));
+    // its size is no other lobby packet's
+    assert(sizeof(TicketPacket) != sizeof(Packet) && sizeof(TicketPacket) != sizeof(CampaignPacket) && sizeof(TicketPacket) != sizeof(StatePacket));
+    std::printf("tickets ok\n");
+}
+
 int main() {
+    Tickets();
     Campaign();
     Packets();
     HostTable();

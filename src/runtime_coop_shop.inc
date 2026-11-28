@@ -28,16 +28,31 @@
 #include "runtime_coop_overlay.inc"
 #include "runtime_coop_panelinput.inc"
 namespace escalation { unsigned PricePercent(); }   // runtime_coop_escalation.inc
-namespace mpnative { bool InVersus(); }             // runtime_coop_mpnative.inc: no terminal in Versus
+namespace mpnative { bool InVersus(); extern std::string profilePath; }   // runtime_coop_mpnative.inc: no terminal in Versus; DS2Profile.ini
 namespace gamemode { extern volatile LONG mode; }   // runtime_coop_gamemode.inc: 1 Mercenaries, 2 Objective, 3 Zone
 namespace survmusic { extern volatile LONG state, wave; }   // runtime_coop_survmusic.inc: the host's director state on a client
 namespace arena { bool RunningNow(); int ModeNow(int picked); }   // runtime_coop_arena.inc
 int NetRole();   // runtime_coop.inc
+namespace logprobe {   // runtime_coop_logprobe.inc: [Shop] LogProbe sees the Database page through the store's hooks
+bool Wanted(const std::string& ini);
+void ActionSeen(uint32_t esp, uint32_t sm);
+void RowSeen(uint32_t entry, uint32_t text, uint32_t esp);
+void SpawnSeen(uint32_t from, uint32_t parent, const uint32_t* guid);
+void TextSeen(uint32_t esp, uint32_t text);
+extern bool on;
+}
 namespace shop {
 using coop_shop::Item;
 using coop_shop::Kind;
 
 bool wanted = false, installed = false;
+bool patientSuit = false;   // [Shop] PatientSuit
+// Power nodes (the Player's own count, +0x42C: picked up, a drop of [Buffs] PowerNodePercent, the
+// debug menu's): each pays for one weapon upgrade at the store, no credits.
+int32_t NodesOf(uint32_t player) {
+    int32_t n = 0;
+    return player && Read(player + bot::kPlayerNodes, &n, 4) && n >= 0 && n < 100000 ? n : 0;
+}
 bool deliveryOk = false, gunsOk = false, upgradesOk = false, suitsOk = false;
 int key = 'V';
 bool campaignAllowed = false, duringWaves = false, escapeCloses = true, notices = true, requestStreams = false, intoInventory = true, replaceHeld = true;
@@ -222,6 +237,7 @@ volatile LONG botShops = 0;
 LONG terminalHintEpoch = -1;
 int terminalHintState = -1;
 volatile LONG terminalHints = 0;
+bool DbStoreOn();   // runtime_coop_shopdb.inc: the store on the RIG's Database page
 void TerminalHint(bool terminalHere) {
     const int state = survState;
     const bool arming = state == coop_shop::kSurvArming && terminalHintState != coop_shop::kSurvArming;
@@ -232,15 +248,17 @@ void TerminalHint(bool terminalHere) {
     char keyName[32] = "";
     const UINT scan = MapVirtualKeyA(static_cast<UINT>(key), MAPVK_VK_TO_VSC);
     if (!scan || !GetKeyNameTextA(static_cast<LONG>(scan << 16), keyName, sizeof(keyName))) std::snprintf(keyName, sizeof(keyName), "key %d", key);
-    char title[64], text[64];
-    std::snprintf(title, sizeof(title), "Supply terminal: press %s", keyName);
-    std::snprintf(text, sizeof(text), "SUPPLY TERMINAL: PRESS %s", keyName);
-    for (char* c = text; *c; ++c) *c = static_cast<char>(std::toupper(static_cast<unsigned char>(*c)));
-    notice::Enqueue(text);
-    overlay::ShowInfo(title, "Guns, ammo, med packs, suits and upgrades for your credits. You start with only the plasma cutter.",
+    char title[64];
+    // the store on the RIG (its Database page, titled STORE): the RIG is what to open
+    const bool rig = DbStoreOn();
+    if (rig) std::snprintf(title, sizeof(title), "%s", "Store: open your RIG (it replaces the log menu)");
+    else std::snprintf(title, sizeof(title), "Supply terminal: press %s", keyName);
+    // the card only (26.11.: the game's own message with the same words showed it twice)
+    overlay::ShowInfo(title, rig ? "Its STORE page: guns, ammo, med packs, suits and upgrades for your credits. You start with only the plasma cutter."
+                             : "Guns, ammo, med packs, suits and upgrades for your credits. You start with only the plasma cutter.",
                       duringWaves || ClockModeOpen() ? "It opens any time during the round." : "It opens between the waves and before the first one.", 7500);
     InterlockedIncrement(&terminalHints);
-    Line("terminal hint shown (key %d '%s', arrival %ld)", key, keyName, epoch);
+    Line("terminal hint shown (%s, key %d '%s', arrival %ld)", rig ? "open the RIG" : "the terminal key", key, keyName, epoch);
 }
 void BotShopping(DWORD now, bool survivalMap) {
     if (!botShopping || !survivalMap || (survState != coop_shop::kSurvArming && survState != coop_shop::kSurvIntermission)) return;
@@ -466,6 +484,8 @@ void BuildSuits(uint32_t player) {
         bool registered = false;
         const bool loaded = SuitHere(bot::kSuits[i].guid, registered);
         if (!registered) continue;   // every suit the UniformManager knows; ChangeToUniform streams one in
+        // [Shop] PatientSuit: the hospital gown (no armour, no air) only when asked for
+        if (!patientSuit && bot::kSuits[i].guid[0] == 0x30C9FF4E && bot::kSuits[i].guid[1] == 0x44D00498) continue;
         Item* it = Add(Kind::Suit, i, bot::kSuits[i].name, priceSuitOf[i] ? priceSuitOf[i] : priceSuit);
         if (!it) break;
         std::snprintf(it->detail, sizeof(it->detail), "%s", loaded ? "Loaded here: the change is immediate" : "Its stream loads first: a few seconds");
@@ -519,6 +539,16 @@ void Rebuild(uint32_t player) {
     // the survival escalation's prices
     if (const unsigned percent = escalation::PricePercent(); percent != 100)
         for (int i = 0; i < itemCount; ++i) items[i].price = static_cast<uint32_t>((static_cast<uint64_t>(items[i].price) * percent + 50) / 100);
+    // a power node picked up (a drop, [Buffs] PowerNodePercent): the next upgrade is free, a weapon's,
+    // the RIG's or stasis's (27.11. (9): every upgrade); its price shown struck through
+    if (const int32_t nodes = NodesOf(player); nodes > 0)
+        for (int i = 0; i < itemCount; ++i)
+            if ((items[i].kind == Kind::UpgradeGun || items[i].kind == Kind::UpgradeRig || items[i].kind == Kind::UpgradeStasis) && items[i].available) {
+                items[i].listPrice = items[i].price;
+                items[i].price = 0;
+                items[i].freeNode = true;
+                std::snprintf(items[i].detail, sizeof(items[i].detail), "Free: one of your %d power node(s) pays for it", static_cast<int>(nodes));
+            }
     coop_shop::Fit(cursor, itemCount, rowsWanted);
     rebuiltAt = GetTickCount();
     dirty = false;
@@ -760,6 +790,14 @@ void BuyUpgrade(const Item& it, uint32_t player, int32_t before) {
         LogBuy(it, price, before, after, result);
         return;
     }
+    // paid with a power node: one must still be there (spent at a bench meanwhile: the list again)
+    if (it.freeNode && NodesOf(player) <= 0) {
+        InterlockedIncrement(&failed);
+        dirty = true;
+        SetStatus(coop_shop::kStatusBad, "No power node left: the price is back");
+        LogBuy(it, price, before, after, "no power node left, nothing filled");
+        return;
+    }
     const float healthBefore = it.kind == Kind::UpgradeRig ? MaxHealth(player) : -1.0f;
     int filled = 0;
     char keys[96] = "";
@@ -778,6 +816,13 @@ void BuyUpgrade(const Item& it, uint32_t player, int32_t before) {
         return;
     }
     InterlockedExchangeAdd(&nodesFilled, filled);
+    // paid with a power node: one used
+    bool nodeUsed = false;
+    if (it.freeNode) {
+        const int32_t nodes = NodesOf(player), left = nodes > 0 ? nodes - 1 : 0;
+        nodeUsed = nodes > 0 && WriteBytes(player + bot::kPlayerNodes, &left, 4);
+        dirty = true;
+    }
     // Trees are global per item kind: every gun of that kind gains, the bots' too.
     bool recalced = true;
     if (it.kind == Kind::UpgradeGun) {
@@ -802,8 +847,8 @@ void BuyUpgrade(const Item& it, uint32_t player, int32_t before) {
     char name[48];
     std::snprintf(name, sizeof(name), "%s", it.label);
     if (char* colon = std::strchr(name, ':')) *colon = 0;
-    SetStatus(coop_shop::kStatusGood, "%s: %s upgraded", name, stat);
-    Announce("%s: %s upgraded", name, stat);
+    SetStatus(coop_shop::kStatusGood, nodeUsed ? "%s: %s upgraded with your power node" : "%s: %s upgraded", name, stat);
+    Announce(nodeUsed ? "%s: %s UPGRADED (POWER NODE)" : "%s: %s upgraded", name, stat);
     LogBuy(it, price, before, after, result);
 }
 void BuySuit(const Item& it, uint32_t player, int32_t before) {
@@ -835,6 +880,11 @@ void BuySuit(const Item& it, uint32_t player, int32_t before) {
     Paid(it.price);
     SetStatus(coop_shop::kStatusGood, "Changing into the %s", suit.name);
     LogBuy(it, it.price, before, after, "ChangeToUniform called; checking the body");
+    {   // 27.11. (7): the texture probe marks the suit change, so its uploads can be told apart
+        char note[96];
+        std::snprintf(note, sizeof(note), "store suit %s", suit.name);
+        rigcolor::ProbeNote(note, player);
+    }
 }
 void BuyGadget(const Item& it, uint32_t player, int32_t before) {
     int32_t after = before;
@@ -988,6 +1038,7 @@ void Close(const char* why, coop_shop::GateOut gate, bool automatic) {
     overlay::SetPointer(false, 0, 0);
     published = false;
     focusrate::PanelHolds(1, false);
+    focusrate::padhold::SwallowHeld();   // the pad's B (or A) never reaches the game
     for (int vk = 0x60; vk <= 0x6F; ++vk)
         if (GetAsyncKeyState(vk) & 0x8000) swallow.Take(vk);
     InterlockedIncrement(automatic ? &autoCloses : &closes);
@@ -1062,11 +1113,14 @@ void PublishView(uint32_t player, bool mpMap, DWORD now) {
     }
     char keyName[16];
     std::snprintf(v.hint, sizeof(v.hint), "A/D TAB   W/S SELECT   SPACE OR CLICK BUY   %s%s CLOSE", coop_shop::KeyName(key, keyName), escapeCloses ? "/ESC" : "");
+    if (input.padLast) std::snprintf(v.hint, sizeof(v.hint), "LB/RB TAB   D-PAD SELECT   A BUY   B CLOSE");
     if (published && std::memcmp(&v, &lastView, sizeof(v)) == 0) return;
     lastView = v;
     published = true;
     overlay::Publish(v);
 }
+
+#include "runtime_coop_shopdb.inc"   // [Shop] RigDatabase: the store on the RIG menu's Database page
 
 void TickInner() {
     const DWORD now = GetTickCount();
@@ -1147,10 +1201,12 @@ void TickInner() {
             coop_shop::Fit(cursor, itemCount, rowsWanted);
             if (buy) Buy(player);
             if (dirty) Rebuild(player);
-            PublishView(player, mpMap, now);
+            if (f.back) Close("the pad's B", gate, false);
+            else PublishView(player, mpMap, now);
         }
     }
     PollPending(now);
+    DbTick(player, mpMap, now);
 }
 int TickFilter(unsigned code) {
     InterlockedIncrement(&tickFaults);
@@ -1202,6 +1258,7 @@ bool Install(FILE* log, const std::string& ini) {
     intoInventory = GetPrivateProfileIntA("Shop", "Inventory", 1, ini.c_str()) != 0;
     replaceHeld = GetPrivateProfileIntA("Shop", "ReplaceHeldGun", 1, ini.c_str()) != 0;
     botShopping = GetPrivateProfileIntA("Shop", "BotShopping", 1, ini.c_str()) != 0;
+    patientSuit = GetPrivateProfileIntA("Shop", "PatientSuit", 0, ini.c_str()) != 0;
     rowsWanted = GetPrivateProfileIntA("Shop", "Rows", 10, ini.c_str());
     if (rowsWanted < 3) rowsWanted = 3;
     if (rowsWanted > coop_shop::kMaxRows) rowsWanted = coop_shop::kMaxRows;
@@ -1290,6 +1347,7 @@ bool Install(FILE* log, const std::string& ini) {
     for (int i = 0; i < coop_shop::kGunCount && used > 0 && used < static_cast<int>(sizeof(prices)); ++i)
         used += std::snprintf(prices + used, sizeof(prices) - used, " %s %u/%u", coop_shop::kGuns[i].key, priceGun[i], priceAmmo[i]);
     std::fprintf(log, "%s (gun/ammo)\n", prices);
+    if (installed) InstallDb(log, ini);
     return installed;
 }
 
@@ -1311,6 +1369,7 @@ void WriteDiagnostics(FILE* log) {
                      nodesFilled, suitChanges, gadgetBuys, guardRefused[0], guardRefused[1], guardRefused[2], guardRefused[3], guardRefused[4], guardRefused[5],
                      guardRefused[6], survivalFn ? 1 : 0, survState, survWave, tickFaults, notDrawn);
     }
+    WriteDbDiagnostics(log);
     overlay::WriteDiagnostics(log);
 }
 }  // namespace shop

@@ -22,26 +22,29 @@ namespace DS2CoopConfig
         public const string Enemies = "Enemies & Families";
         public const string More = "More Enemies";
         public const string Loot = "Loot";
+        public const string Stats = "Player Stats";
         public const string Schematics = "Schematics & Bench";
         public const string Loading = "Loading & Performance";
         public const string Watchdog = "Watchdog & Advanced";
         public const string Diagnostics = "Diagnostics";
         public const string Expert = "Expert";
 
-        public static readonly string[] Groups = { Curated.Coop, Curated.Bots, Curated.Survival, Curated.Multiplayer, Curated.Extras,
+        public static readonly string[] Groups = { Curated.Coop, Curated.Bots, Curated.Survival, Curated.Curses, Curated.Multiplayer, Curated.Extras, Stats,
             General, Enemies, More, Loot, Schematics, Loading, Watchdog, Diagnostics, Expert };
 
         // the side bar draws a divider after these entries: play, randomizer, technical
-        public static readonly int[] GroupBreaks = { 4, 9, 12 };
+        public static readonly int[] GroupBreaks = { 6, 11, 14 };
 
         public static readonly Dictionary<string, string> GroupIntro = new Dictionary<string, string>
         {
             { Curated.Coop, "Online co-op between several copies of the game. Most switches have to match on every machine; the host decides levels, checkpoints and enemies." },
             { Curated.Bots, "Companion bots: up to three extra Isaacs the game itself runs. They follow you, fight, loot, shop and heal. Their personalities are the [Bot1] to [Bot3] sections on the Expert page." },
             { Curated.Survival, "Survival waves on the multiplayer maps and in the campaign arenas, and the clock modes Mercenaries, Objective and Hold the Zone. The waves themselves ([Wave1] to [Wave10]) are on the Expert page." },
+            { Curated.Curses, "Cursed waves, power-up drops and poison enemies in the game modes (DS2Survival.ini [Curses], [Buffs], [Poison]). The host's settings decide; partners should keep the same ones. The rest of these sections is on the Expert page." },
             { Curated.Multiplayer, "Necromorph players in story co-op, the pre-game lobby, the multiplayer character setup and the multiplayer map visit. Experimental." },
             { Curated.Extras, "How it looks and what you carry: colours, menus, the turret and gadgets, voice packs, Dementia, the difficulty question and the debug menu." },
             { Expert, "Every other key in DS2United.ini, grouped by section, with the note from its template. Most of these are tuning values, experiments and diagnostics: change one only when you know what the line does. A key marked \"not in file\" uses the plugin's built-in value until you add it." },
+            { Stats, "Change what your guns and your suit can do: magazine size, damage, reload and fire rate, and the most health, stasis energy and air you can have. Percent of what the game gives: 100 changes nothing. Your own guns and suit only." },
             { General, "The enemy randomizer's main switches: it replaces the campaign's enemies by seed. Restart the game after saving: the plugin reads this file only at startup. Back up your saves." },
             { Enemies, "Which enemies may be replaced, what may replace them, and how often each kind is picked." },
             { More, "More enemies per spawn point, and hordes. These cost performance; the defaults are tested." },
@@ -55,6 +58,10 @@ namespace DS2CoopConfig
         // Family lists as the INI files carry them. Kinds without enemy catalog
         // records (HiddenFamilies) are left out: their lines do nothing, and
         // saving keeps them as they are.
+        // The guns of the stat tables, as the INI files name them (src/stats.h kStatGunKeys).
+        static readonly string[] StatGuns = { "PlasmaCutter", "PulseRifle", "LineGun", "Flamethrower", "ContactBeam", "Ripper", "ForceGun", "Javelin", "Detonator", "RivetGun", "SeekerRifle" };
+        static readonly string[] StatKeys = { "WeaponClip", "WeaponDamage", "WeaponReload", "WeaponFireRate", "SuitHealth", "SuitStasis", "SuitAir" };
+
         static readonly string[] AllFamilies = {
             "Zombie", "Exploder", "Leaper", "Lurker", "PackEnemy", "Pregnant", "Puker", "TubeBeetle", "Brute",
             "Infector", "Stalker", "Hunter", "Guardian", "GuardianPod", "GuardianTentacle", "Nest", "NestProjectile",
@@ -299,6 +306,40 @@ namespace DS2CoopConfig
             add(I(Loot, "Loot", "CreditsPercent", 100, 25, 500, "Credits in pickups (%)",
                 "Credits in every credit pickup, in percent of what the level placed. 100 = unchanged.")
                 .Note("Affects every credit pickup in the game."));
+
+            // ---- Player Stats
+            add(B(Stats, "PlayerStats", "Enabled", 0, "Change weapon and suit stats",
+                "Applies the percents below to your guns and your suit, four times a second, so an upgrade, a weapon switch or a new suit keeps its effect. Restart the game after saving.")
+                .Note("Back up your saves: if the game keeps a raised maximum in a save, a save made with a stat raised can start from the raised value. The log (plugins\\DS2Randomizer.log) shows what each gun held and every suit change.")
+                .Warn(m => m.On("PlayerStats.Enabled") && StatKeys.All(k => m.Int("PlayerStats." + k) == 100) &&
+                           !new[] { "WeaponClip", "WeaponDamage", "WeaponReload", "WeaponFireRate" }.Any(t => StatGuns.Any(g => m.Int(t + "." + g) >= 0 && m.Int(t + "." + g) != 100))
+                    ? "Everything is at 100, so nothing changes." : null));
+            add(I(Stats, "PlayerStats", "WeaponClip", 100, 10, 1000, "All guns: magazine size (%)",
+                "Magazine size of every gun, in percent of what the game works out for it (upgrades included). A bigger magazine comes filled by the difference."));
+            add(I(Stats, "PlayerStats", "WeaponDamage", 100, 10, 1000, "All guns: damage (%)",
+                "The damage multiplier of every gun, in percent of the game's own."));
+            add(I(Stats, "PlayerStats", "WeaponReload", 100, 10, 1000, "All guns: reload speed (%)",
+                "200 = reloads twice as fast."));
+            add(I(Stats, "PlayerStats", "WeaponFireRate", 100, 10, 1000, "All guns: fire rate (%)",
+                "200 = twice as many shots a second."));
+            add(I(Stats, "PlayerStats", "SuitHealth", 100, 10, 1000, "Suit: most health (%)",
+                "The most health you can have. A bigger maximum fills your health by the difference; a dead Isaac stays dead."));
+            add(I(Stats, "PlayerStats", "SuitStasis", 100, 10, 1000, "Suit: most stasis energy (%)",
+                "The most stasis energy you can hold. A bigger maximum fills what you hold by the difference."));
+            add(I(Stats, "PlayerStats", "SuitAir", 100, 10, 1000, "Suit: most air (%)",
+                "How long the air lasts in a vacuum. A bigger maximum fills what you hold by the difference."));
+            Table(list, Stats, "WeaponClip", "Magazine size per gun",
+                "One gun's magazine size in percent, in place of the value for all guns. -1 = use the value for all guns.",
+                null, StatGuns, Kind.Int, -1, -1, 1000, false, "Magazine size of this gun in percent: -1 = the value for all guns, 100 = unchanged.");
+            Table(list, Stats, "WeaponDamage", "Damage per gun",
+                "One gun's damage in percent, in place of the value for all guns. -1 = use the value for all guns.",
+                null, StatGuns, Kind.Int, -1, -1, 1000, false, "Damage of this gun in percent: -1 = the value for all guns, 100 = unchanged.");
+            Table(list, Stats, "WeaponReload", "Reload speed per gun",
+                "One gun's reload speed in percent, in place of the value for all guns. -1 = use the value for all guns.",
+                null, StatGuns, Kind.Int, -1, -1, 1000, false, "Reload speed of this gun in percent: -1 = the value for all guns, 100 = unchanged.");
+            Table(list, Stats, "WeaponFireRate", "Fire rate per gun",
+                "One gun's fire rate in percent, in place of the value for all guns. -1 = use the value for all guns.",
+                null, StatGuns, Kind.Int, -1, -1, 1000, false, "Fire rate of this gun in percent: -1 = the value for all guns, 100 = unchanged.");
 
             // ---- Schematics & Bench
             add(B(Schematics, "SchematicRandomizer", "Enabled", 0, "Schematic randomizer",

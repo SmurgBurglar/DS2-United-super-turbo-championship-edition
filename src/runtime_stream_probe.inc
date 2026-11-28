@@ -518,6 +518,7 @@ void OnStreamServiceRetired(SafetyHookContext&) {
     streamSelectionHoldoff = 0;
     ClearHordeSilence();   // the enemies those counts belonged to are gone
     ResetExtraAreas();     // and the area rules may fire again in the next level
+    if (broodReset) broodReset();   // a Pregnant's brood: every pointer of this level goes
     ClearKnownSpawners();  // the old level's spawners are freed with it
     InterlockedExchange(&survivalLevelSpawns, 0);
     uint32_t service = 0;

@@ -63,9 +63,22 @@ void __fastcall OnUndismember(void* sm, void*) {
         gate::Event("coop_regen %08X-%08X regrew its limbs (cut state %08X): sent to the clients", p.guid[0], p.guid[1], before);
 }
 
+// The curse REGENERATION (runtime_coop_regrow.inc): an enemy regrew on the host; its copy on
+// every client does the same (reserved[0] = 1).
+void ReportRegrowth(uint32_t npc, uint32_t before) {
+    if (!network || !IsHost() || !peerTable.Count() || !npc) return;
+    Packet p{kMagic, kVersion, peerReadiness.token, ++sequence, {}, before, {}};
+    p.reserved[0] = 1;
+    if (!Read(npc + 0x24, p.guid, 16) || !(p.guid[0] | p.guid[1] | p.guid[2] | p.guid[3])) return;
+    unsigned slot = 0;
+    for (unsigned i = 1; i < std::size(outbox); ++i)
+        if (outbox[i].sends >= 3 || static_cast<LONG>(outbox[i].at - outbox[slot].at) < 0) slot = i;
+    outbox[slot] = Outgoing{p, GetTickCount(), 0};
+    InterlockedIncrement(&reported);
+}
 // Sent at once and again after 100 and 400 ms; a client folds the copies.
 void Tick(DWORD now) {
-    if (!installed || !peerTable.Count()) return;
+    if (!peerTable.Count()) return;   // (the curse REGENERATION's reports go out without the share hook too)
     static const DWORD kAfter[] = {0, 100, 400};
     for (auto& o : outbox) {
         if (!o.packet.magic || o.sends >= std::size(kAfter) || now - o.at < kAfter[o.sends]) continue;   // empty slot
@@ -82,7 +95,9 @@ void Apply(uint32_t npc) {
     reinterpret_cast<void(__thiscall*)(void*, uint32_t)>(base + kSetStateRva)(reinterpret_cast<void*>(health), 0u);
     if (const uint32_t ragdoll = Component(npc, kRagdollTypeRva))
         reinterpret_cast<void(__thiscall*)(void*, uint32_t)>(base + kRestoreCollisionRva)(reinterpret_cast<void*>(ragdoll), before);
-    reinterpret_cast<void(__thiscall*)(void*)>(base + kUpdateLastRva)(reinterpret_cast<void*>(npc));
+    uint32_t vt = 0;
+    if (Read(npc, &vt, 4) && vt == base + 0x176EAD8)   // CadaverousNPC's own bookkeeping: the Ubermorph alone
+        reinterpret_cast<void(__thiscall*)(void*)>(base + kUpdateLastRva)(reinterpret_cast<void*>(npc));
     InterlockedIncrement(&applied);
     if (InterlockedIncrement(&lines) <= 40)
         gate::Event("coop_regen the host's Hunter %08X regrew: its ghost here has every limb back (was %08X)", npc, before);
@@ -90,7 +105,9 @@ void Apply(uint32_t npc) {
 
 // Game thread, from the receive loop.
 void OnPacket(const Packet& p) {
-    if (!installed || !enabled || IsHost() || !inLevel) return;
+    // reserved[0] 1: the curse REGENERATION's regrowth (any enemy), taken whether or not the
+    // Ubermorph's is shared ([Coop] ShareRegeneration)
+    if (IsHost() || !inLevel || (p.reserved[0] != 1 && (!installed || !enabled))) return;
     for (const auto& s : seen) if (s.token == p.token && s.sequence == p.sequence) return;
     seen[seenNext] = Seen{p.token, p.sequence};
     seenNext = (seenNext + 1) % std::size(seen);
@@ -105,7 +122,53 @@ void OnPacket(const Packet& p) {
     }
 }
 
+// When the Ubermorph regrows (26.11., [Regen] in DS2United.ini). CadaverousNPC::ShouldRegenerate
+// is its vtable slot +0x368 (0x00FE6C70, thiscall(npc), bool): parts gone are counted through
+// +0x3A0 (one), +0x39C(1/0) and +0x394(1/0) (two pairs); it says yes when three or more are gone,
+// when both of a pair are gone, when one is gone and more than RegenerationTimeout (attributes
+// +0x1E0, 45 s) passed since the last cut (game time [0x0204D3C4] minus npc +0x920), or, unless
+// +0x390 says otherwise, when its target (+0x304) is farther than RegenerationDistance
+// (attributes +0x1E4, 100, compared squared: 10 m). Yes starts CadaverousRegenerationSM
+// (dormant fall, regenerate: Undismember, the get-up). Mode 0 = the game's rule, 1 = never
+// (limbs stay off), 2 = at once (yes whenever a part is gone); DelaySeconds: no regrowth until
+// that long after the last cut, whatever the rule says. The host's (it runs the NPC).
+int regenMode = 0;
+float regenDelay = 0.0f;
+safetyhook::InlineHook shouldHook;
+volatile LONG asks = 0, refusedNever = 0, refusedDelay = 0, forced = 0, allowed = 0, ruleLines = 0;
+constexpr uint32_t kGameTimeRva = 0x1C4D3C4, kLastCut = 0x920;
+bool __fastcall OnShouldRegenerate(void* npc, void*) {
+    const bool rule = shouldHook.thiscall<bool>(npc);
+    InterlockedIncrement(&asks);
+    const uint32_t self = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(npc));
+    uint32_t cut = 0;
+    const uint32_t health = Component(self, kHealthTypeRva);
+    const bool partsGone = health && Read(health + kHealthState, &cut, 4) && cut != 0;
+    float now = 0.0f, lastCut = 0.0f;
+    const bool timed = Read(base + kGameTimeRva, &now, 4) && Read(self + kLastCut, &lastCut, 4) && std::isfinite(now) && std::isfinite(lastCut);
+    const float since = timed ? now - lastCut : 1e9f;
+    bool answer = rule;
+    const char* why = nullptr;
+    if (regenMode == 1) { if (rule) { answer = false; why = "never ([Regen] Mode=1)"; InterlockedIncrement(&refusedNever); } }
+    else if (regenMode == 2 && partsGone && !rule) { answer = true; why = "at once ([Regen] Mode=2)"; InterlockedIncrement(&forced); }
+    if (answer && regenDelay > 0.0f && since < regenDelay) { answer = false; why = "delayed ([Regen] DelaySeconds)"; InterlockedIncrement(&refusedDelay); }
+    if (answer) InterlockedIncrement(&allowed);
+    if (why && InterlockedIncrement(&ruleLines) <= 40)
+        gate::Event("regen: Ubermorph %08X: the game says %s, cut state %08X, %.1f s since the last cut: %s", self, rule ? "regrow" : "not yet", cut, since, why);
+    return answer;
+}
 bool Install(FILE* log, const std::string& ini) {
+    regenMode = static_cast<int>(GetPrivateProfileIntA("Regen", "Mode", 0, ini.c_str()));
+    if (regenMode < 0 || regenMode > 2) regenMode = 0;
+    regenDelay = static_cast<float>(GetPrivateProfileIntA("Regen", "DelaySeconds", 0, ini.c_str()));
+    if (regenMode || regenDelay > 0.0f) {
+        // push ebp / mov ebp,esp / and esp,-16 / sub esp,14h / push ebx / push esi / mov esi,ecx / mov eax,[esi+0Ch]
+        static const unsigned char kShould[] = {0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0, 0x83, 0xEC, 0x14, 0x53, 0x56, 0x8B, 0xF1, 0x8B, 0x46, 0x0C};
+        const bool ok = hook_site::Install(log, "regen CadaverousNPC::ShouldRegenerate", base + 0xBE6C70, kShould, sizeof(kShould),
+                                           reinterpret_cast<void*>(OnShouldRegenerate), shouldHook);
+        std::fprintf(log, "regen: the Ubermorph regrows %s%s (%s)\n", regenMode == 1 ? "never" : regenMode == 2 ? "as soon as a part is gone" : "by the game's rule",
+                     regenDelay > 0.0f ? (", not before " + std::to_string(static_cast<int>(regenDelay)) + " s after a cut").c_str() : "", ok ? "hooked" : "HOOK MISSING: the game's rule");
+    }
     enabled = GetPrivateProfileIntA("Coop", "ShareRegeneration", 0, ini.c_str()) != 0;
     if (enabled) {
         // push esi / mov esi,ecx / mov ecx,[esi+6Ch] / test ecx,ecx / je / movzx
@@ -118,11 +181,13 @@ bool Install(FILE* log, const std::string& ini) {
 }
 
 void WriteDiagnostics(FILE* log) {
-    if (!installed) return;
+    if (!installed && !regenMode && !(regenDelay > 0.0f)) return;
     static LONG last = -1;
-    const LONG n = reported + received;
+    const LONG n = reported + received + asks / 30 + refusedNever * 3 + refusedDelay * 5 + forced * 7;
     if (n == last) return;
     last = n;
+    if (regenMode || regenDelay > 0.0f)
+        std::fprintf(log, "regen asks=%ld allowed=%ld refused_never=%ld refused_delay=%ld forced=%ld\n", asks, allowed, refusedNever, refusedDelay, forced);
     std::fprintf(log, "coop_regen reported=%ld received=%ld applied=%ld not_found=%ld not_ghost=%ld no_component=%ld faults=%ld\n", reported, received,
                  applied, notFound, notGhost, noComponent, faults);
 }

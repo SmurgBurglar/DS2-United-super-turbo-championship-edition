@@ -46,6 +46,13 @@ personality: name, favourite weapons and suits, aim, courage, pace and a bit of
 trolling. Orders sit on the numpad (follow or hold, go there, attack target,
 hold fire, attack or cover formation).
 
+With `[Bot] Mortal=1` the bots can die. A dead bot is back at the end of the
+survival wave, at the next checkpoint in the story, or after `MortalRespawnMs` in
+the modes without waves; a checkpoint restart or a new level brings it back too.
+
+A partner or bot standing between your camera and Isaac fades out on your screen
+(`[Coop] FadeBlockingPlayers`).
+
 ### Story mode
 
 - **Co-op** for up to four players through the whole campaign, over LAN or a
@@ -62,7 +69,12 @@ hold fire, attack or cover formation).
   type, with a hard cap and a budget. Off by default.
 - **Severed enemies** from the DLC: twitchers and the Severed pregnant can show
   up in the campaign.
+- **Pregnant broods**: a Pregnant's swarmers can come out as Lurkers, crawlers or
+  a pack instead (`[DS2Randomizer] PregnantBroodChance`, 25 % by default).
 - **Schematic and workbench shuffle**, scaled ammo and credit pickups.
+- **Player stats** (off by default): your guns' magazine size, damage, reload and fire
+  rate, and your suit's most health, stasis and air, in percent; per gun if you like.
+  In co-op the host's settings apply to everyone, and joining players are told.
 
 ### Game modes
 
@@ -87,6 +99,9 @@ them while any player lacks the file.
 - **Supply terminal** (V): suits, weapons, upgrades and gadgets for your
   credits, between waves or at any time if you allow it.
 - **Gadgets**: a turret, a stasis mine and a heal field.
+- **Power-ups** as in CoD zombies (`[Buffs]` in `DS2Survival.ini`): kills sometimes
+  leave a glowing person-tall beacon; walk into it for Max Ammo, a Nuke, Double
+  Points or Invulnerability for the whole team, or the Hand Cannon for yourself.
 - **Progression** like the original multiplayer: XP for nearly everything that
   matters, unlocking suits and weapons as you play.
 - **Dementia**, an optional survival mutator with a sanity meter and
@@ -267,12 +282,57 @@ with the amount the tree authored for its new stat.
 
 ---
 
+## Online games (experimental)
+
+The **in-game server browser** opens with the key left of 1 (`[Browser] Key`, `` ` `` on US
+keyboards). SERVERS lists the public games of an online directory and joins one from the main
+menu (asking for the password when it has one), JOIN CODE joins with a friend's invite code, and
+HOST publishes your game while you host; the game sends the heartbeats itself. The directory's
+address is `[Browser] MasterUrl` (default `https://ds2-master.duckdns.org`, the DS2 United directory; `http://127.0.0.1:8787` for one on the same PC) or
+the last row of the HOST tab.
+
+The directory itself, a desktop (Tkinter) browser and a command-line helper are in
+`tools/master_server/`: `run_master_server.cmd` for this PC only, `run_master_server_lan.cmd` for
+your LAN or VPN. See its README for the security model and public deployment (HTTPS reverse
+proxy). It lists games and checks passwords; it relays no traffic. While a game is published:
+
+- **Join tickets** (`[Browser] RequireTicket=1`): the directory hands each joiner whose password
+  or invite code checks out a short-lived ticket signed for that game and that joiner's address,
+  and the host's game lets in only joiners with a good ticket. Typing a published host's address
+  past the directory is refused.
+- **Version check**: the directory refuses a join between two different DS2 United builds (and
+  says which build the host runs), and the host's lobby refuses it too.
+- **Same network**: a player behind the host's own router is given the host's LAN address (home
+  routers rarely loop traffic to their own public address back inside), so browser joins work at
+  home too.
+- **Router ports** (`[Browser] OpenRouterPorts=1`): the host's game asks the router by UPnP to
+  forward the three UDP ports, and takes the forwards down when it stops publishing. Routers with
+  UPnP off, or behind CGNAT, still need the ports forwarded by hand (or a VPN overlay).
+
+Joining connects your game to the host's PC and shares your IP address with it: only join hosts
+you trust.
+
 ## Building
 
 Visual Studio 2022 with the x86 toolchain and Python 3. `build_ds2coop.cmd`
 builds `build\DS2United.asi`; `scripts\build_tests.cmd` and the other
 `scripts\build_*_tests.cmd` build the unit tests. `tools\vcvars32.cmd` finds whichever edition is installed. safetyhook
 needs `std::expected`, hence `/std:c++latest`.
+
+`install_ds2united.cmd` does it all for your own game: it builds the plugin, the settings
+window, the merged `DS2United.ini` and (the first time, or with `full`) the Marker Patch
+edition, then copies them into the game folder, the replaced files backed up under
+`DS2United_backup\`. It finds the game in the usual Steam, EA app and Origin folders or asks
+once (kept in `install_path.txt`). Your `plugins\DS2United.ini` is updated, not replaced
+(`tools\update_united_ini.py`): the settings you changed stay, new settings arrive with their
+defaults, and a default the new version changed reaches the settings you had left alone (each
+install's defaults are kept as `DS2United_backup\defaults.ini` to tell them apart). `keepini`
+leaves the file untouched, `freshini` replaces it with the new defaults.
+
+`update_ds2united.cmd` goes one step further for a new version as a zip: it takes the newest
+`DS2-United-main*.zip` in your Downloads folder (or the zip you name), unpacks it over the
+source folder (`build\`, `.git\` and `install_path.txt` stay as they are) and runs
+`install_ds2united.cmd` with the same options (`keepini`, `freshini`, `full`, a game folder).
 
 `build_configurator.cmd` builds `DS2UnitedConfig.exe` with the C# compiler
 that ships with Windows (.NET Framework 4), no SDK needed.
@@ -296,6 +356,10 @@ Made by Richard Hafer.
 - [safetyhook](https://github.com/cursey/safetyhook) and [Zydis](https://github.com/zyantific/zydis) for hooking
 - Wemino's [Marker Patch](https://github.com/Wemino/MarkerPatch), which the release ships in its own edition (GPL-2.0, source and patch in `third_party/MarkerPatch-United`)
 - Mark de Rune's [Dead Space 2 Multiplayer](https://www.nexusmods.com/deadspace2/mods/181) for the Outbreak maps, the game mode row's menu screen and the work on bringing console data to the PC build
+- The power-up drops' Marker: the "Dead Space Marker" model from
+  [Thingiverse thing:3497406](https://www.thingiverse.com/thing:3497406), licensed
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); reduced to about 6,000 triangles,
+  rescaled and recoloured per power-up (`tools/build_marker_mesh.py`, `src/generated_marker_mesh.h`)
 - Everyone who played test runs and sent logs
 
 ## Licence

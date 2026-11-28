@@ -37,3 +37,4 @@ __pycache__/
 /voices/_example_pack/**/*.wav
 /tools/package_friends.py
 /assets/CoopMod_Logo.png
+install_path.txt

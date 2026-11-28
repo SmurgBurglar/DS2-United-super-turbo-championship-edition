@@ -28,8 +28,11 @@
 // and, as the host, its bots' names in a 132-byte 'NAME' packet every 2 s. A
 // ghost's owner is the machine byte of its sub-key (MachineOf: 0..15 the humans,
 // 0xF0 + n the host's bots).
+#pragma comment(lib, "advapi32.lib")   // the Steam name in the registry
 namespace nameplate {
 bool enabled = true, bots = true, installed = false;
+bool needsName = false;   // an EA App copy without [Nameplate] Name: asked at the main menu (chat::NameTick)
+std::string iniFile;      // DS2United.ini, where the name asked for is written
 char ownName[24] = "";   // [Nameplate] Name, cleaned; empty: "PLAYER n" by the machine index of the moment
 
 constexpr uint32_t kHelperGuid[4] = {0x58CA14A4u, 0xD14CE79Cu, 0x3532554Cu, 0x58583337u};
@@ -89,10 +92,12 @@ static_assert(sizeof(NamePacket) == 132, "name packet size");
 char names[256][24]{};   // by machine byte; game thread
 DWORD namesSentAt = 0;
 volatile LONG namePacketsSent = 0, namePacketsIn = 0, namesChanged = 0;
-// Printable ASCII only (the font has no more), at most 20 characters, never empty.
-void Clean(const char* in, char (&out)[24], const char* fallback) {
+// Printable ASCII only (the font has no more), at most `most` characters, never empty. A player's
+// name: at most kNameChars (a longer one, a Steam name too, is cut off); a bot's: 20.
+constexpr size_t kNameChars = 8;
+void Clean(const char* in, char (&out)[24], const char* fallback, size_t most = kNameChars) {
     size_t n = 0;
-    for (const char* c = in; c && *c && n < 20; ++c)
+    for (const char* c = in; c && *c && n < most && n < 20; ++c)
         if (*c >= 32 && *c <= 126) out[n++] = *c;
     while (n && out[n - 1] == ' ') --n;
     out[n] = 0;
@@ -330,7 +335,7 @@ bool NameFor(uint32_t player, char (&out)[24], bool& isBot, unsigned& key) {
         if (bot::units[i].entity == player) {
             isBot = true;
             key = 0xF0 + i;
-            Clean(bot::units[i].name, out, "BOT");
+            Clean(bot::units[i].name, out, "BOT", 20);
             return bots;
         }
     if (!IsGhostPlayer(player)) return false;
@@ -537,6 +542,67 @@ void Install(FILE* log, const std::string& ini) {
     char text[64]{};
     GetPrivateProfileStringA("Nameplate", "Name", "", text, sizeof(text), ini.c_str());
     Clean(text, ownName, "");
+    // no name set: the Steam profile name (Steam keeps the last one in the registry); else
+    // "PLAYER n" (never the PC's user name: that is private)
+    const char* nameFrom = ownName[0] ? "[Nameplate] Name" : nullptr;
+    // the Steam name only for the Steam game (a Steam install path, or Steam's API loaded): an EA
+    // App copy on a PC that also has Steam must not take a Steam name that is not its player's
+    char exe[MAX_PATH]{};
+    GetModuleFileNameA(nullptr, exe, MAX_PATH);
+    for (char* c = exe; *c; ++c) if (*c >= 'A' && *c <= 'Z') *c = static_cast<char>(*c - 'A' + 'a');
+    const bool steamGame = std::strstr(exe, "steamapps") || GetModuleHandleA("steam_api.dll");
+    // the persona name of Steam's most recent login (config\\loginusers.vdf: Steam writes it at
+    // every login, 26.11.: LastGameNameUsed kept an old name after a rename)
+    if (!ownName[0] && steamGame) {
+        char steamPath[MAX_PATH]{};
+        DWORD size = sizeof(steamPath) - 1;
+        if (RegGetValueA(HKEY_CURRENT_USER, "Software\\Valve\\Steam", "SteamPath", RRF_RT_REG_SZ, nullptr, steamPath, &size) == ERROR_SUCCESS) {
+            const std::string file = std::string(steamPath) + "/config/loginusers.vdf";
+            if (FILE* f = std::fopen(file.c_str(), "rb")) {
+                std::string text;
+                char chunk[4096];
+                size_t got = 0;
+                while ((got = std::fread(chunk, 1, sizeof(chunk), f)) > 0 && text.size() < 1000000) text.append(chunk, got);
+                std::fclose(f);
+                // each account a block: "PersonaName" "...", "MostRecent" "1"
+                auto value = [](const std::string& block, const char* key) {
+                    const std::string k = std::string("\"") + key + "\"";
+                    size_t at = block.find(k);
+                    if (at == std::string::npos) return std::string();
+                    at = block.find('"', at + k.size());
+                    const size_t end = at == std::string::npos ? at : block.find('"', at + 1);
+                    return end == std::string::npos ? std::string() : block.substr(at + 1, end - at - 1);
+                };
+                std::string newest, first;
+                for (size_t open = text.find('{'); open != std::string::npos; open = text.find('{', open + 1)) {
+                    const size_t close = text.find('}', open);
+                    if (close == std::string::npos) break;
+                    const std::string block = text.substr(open, close - open);
+                    const std::string persona = value(block, "PersonaName");
+                    if (persona.empty()) continue;
+                    if (first.empty()) first = persona;
+                    if (value(block, "MostRecent") == "1" || value(block, "mostrecent") == "1") newest = persona;
+                }
+                const std::string pick = newest.empty() ? first : newest;
+                if (!pick.empty()) {
+                    Clean(pick.c_str(), ownName, "");
+                    if (ownName[0]) nameFrom = "the Steam login (loginusers.vdf)";
+                }
+            }
+        }
+    }
+    if (!ownName[0] && steamGame) {
+        char steam[128]{};
+        DWORD size = sizeof(steam) - 1;
+        if (RegGetValueA(HKEY_CURRENT_USER, "Software\\Valve\\Steam", "LastGameNameUsed", RRF_RT_REG_SZ, nullptr, steam, &size) == ERROR_SUCCESS) {
+            Clean(steam, ownName, "");
+            if (ownName[0]) nameFrom = "the Steam profile";
+        }
+    }
+    iniFile = ini;
+    needsName = !ownName[0] && !steamGame;
+    std::fprintf(log, "nameplate: this player is called '%s' (%s; %s copy of the game)\n", ownName[0] ? ownName : "PLAYER n", nameFrom ? nameFrom : "no name found",
+                 steamGame ? "a Steam" : "not a Steam");
     if (!enabled) { std::fprintf(log, "nameplate off ([Nameplate] Enabled=0)\n"); return; }
     sitesOk = true;
     for (const Site& s : kSites) {

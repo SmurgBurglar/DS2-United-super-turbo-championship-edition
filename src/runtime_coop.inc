@@ -44,16 +44,31 @@
 #include "coop_camtools.h"
 #include "coop_debug.h"
 #include "coop_voices.h"
+#include "coop_voip.h"          // proximity voice chat (runtime_coop_voip.inc)
+#include "united_version.h"     // DS2UNITED_VERSION (the debug menu title, the menu card)
 #include "coop_dementia.h"
 #include "generated_dementia_records.h"
 #include "coop_client_progress.h"
 #include "coop_difficulty.h"
+#include "coop_browser.h"
+#include "coop_bot_revive.h"
+#include "survival_buffs.h"
+#include "survival_curses.h"
+#include "generated_curse_icons.h"   // 0.195: the curse icon effects (tools/build_curse_icon_package.py)
+#include "coop_killstats.h"
+#include "coop_chat.h"
+#include "coop_buff_air.h"     // [Buffs] AirTimer: a buff on the vacuum air counter (runtime_coop_buffs.inc)
+#include "coop_stats_sync.h"
+#include "coop_camfade.h"     // [Coop] FadeBlockingPlayers (runtime_coop_bot.inc)
 #include <algorithm>
 #include <memory>
 #include <xaudio2.h>
 #include <x3daudio.h>
+#include <mmsystem.h>             // the microphone (waveIn, loaded at run time: runtime_coop_voip.inc)
 #undef small   // rpcndr.h, pulled in by xaudio2.h, makes it "char"
 #pragma comment(lib, "ws2_32.lib")
+#include <winhttp.h>              // the in-game server browser (runtime_coop_browser.inc)
+#pragma comment(lib, "winhttp.lib")
 
 namespace coop_uniform { bool Arm(); bool BotBody(uint32_t player, uint32_t* out); bool BotSuit(uint32_t* out); bool BotDress(uint32_t player, const uint32_t* guid); int BotOtherSuit(unsigned n, uint32_t* out); int SuitIndex(const uint32_t* guid);
                          bool ArmBirth(const uint32_t* guid, const char* why); void DisarmBirth(bool countMiss); int Preload(const uint32_t* guid); }   // runtime_coop_uniform.inc
@@ -988,6 +1003,7 @@ namespace versus { bool OnBytes(const void* data, int size); }     // runtime_co
 namespace botnet { constexpr int kBotSuitBytes = 32; bool OnBotSuitBytes(const void* data, int size); }   // bot suits, below
 namespace nameplate { bool OnNameBytes(const void* data, int size); }   // runtime_coop_nameplate.inc
 namespace voices { bool OnPacket(const coop_voices::Packet& p, bool fromHost); bool OnEventPacket(const void* data, int size); }   // runtime_coop_voices.inc
+namespace voices { namespace voip { bool OnPacket(const void* data, int size); } }   // runtime_coop_voip.inc: a partner's voice
 namespace respawn { bool OnLifeBytes(const void* data, int size, uint32_t now); }   // runtime_coop_respawn.inc
 namespace uselock { bool RefuseLocal(uint32_t player); void Started(uint32_t player, bool started); bool OnBytes(const void*, int, unsigned, DWORD, bool); void ResetClaims(); }   // runtime_coop_uselock.inc
 namespace marks { void SetEnemies(const float* xyz, int count); }   // runtime_coop_marks.inc
@@ -1008,6 +1024,16 @@ bool SetPick(int row);
 int PickValue();
 const char* PickName();
 }
+// Power-up drops (runtime_coop_buffs.inc): the survival channel hands their packets over.
+namespace buffs { void OnRemoteMarks(const survival_buffs::MarksWire& w); void Activate(int buff, int ms, bool remote, int target); bool Shielded(); bool AimBlocked();
+                  int MarksNow(float (*xyz)[3], uint8_t* kinds, int max); bool BeaconShownAt(const float* xyz); extern volatile LONG shieldHits, aimMuted;
+                  void OnHit(const void* damage, uint32_t component, float before, float after); }
+namespace buffs { void ShowBox(const char* title, const char* body, const char* footer, DWORD ms); void OnStats(const coop_killstats::StatsPacket& p); bool CheatToggle(int b); bool CheatHeld(int b); }
+namespace chat { void OnPacket(const coop_chat::Packet& p); }   // runtime_coop_chat.inc   // runtime_coop_buffs.inc: the game's tutorial box ([Buffs] TutorialBox)
+namespace statsync { void OnHost(const void* data, size_t size); }   // runtime_coop_statsync.inc: the host's Player Stats
+namespace lobby { bool StrangerAllowed(uint32_t ip); }   // runtime_coop_lobby.inc: a published host takes ticketed addresses only
+namespace shop { extern bool open; extern volatile LONG dbPageActionAt; }
+namespace cursepick { void OnPacket(const char* text, size_t size); }   // runtime_coop_cursepick.inc   // runtime_coop_shop.inc: the store panel, the RIG's store page
 namespace survnet {
 constexpr uint32_t kMagic = 0x544E5653;   // 'SVNT'
 constexpr uint8_t kVersion = 1;
@@ -1072,7 +1098,7 @@ bool ReceiveReward(const survival::RewardWire& p, unsigned slot, bool hostEndpoi
         bool added = false;
         ok = rewardReceiver.Accept(p, peerReadiness.token, receivedRewards, added);
         if (added) {
-            InterlockedExchange(&lastRewardWave, static_cast<LONG>(p.wave));
+            InterlockedExchange(&lastRewardWave, static_cast<LONG>(p.wave & ~survival::kWaveFlags));
             InterlockedIncrement(&rewardEvents);
         }
         if (ok) {
@@ -1254,6 +1280,63 @@ void QueueAdmin(int command, int value, const float* pos) {
     }
     ReleaseSRWLockExclusive(&lock);
 }
+// Kind 15: the host's power-up beacons (survival_buffs::MarksWire), on a change and once a
+// second. Kind 16: a power-up taken (survival_buffs::ActivationWire), three sends 100 ms apart.
+survival_buffs::MarksWire buffMarksSent;
+DWORD buffMarksAt = 0;
+volatile LONG buffMarksOut = 0, buffMarksIn = 0, buffsOut = 0, buffsIn = 0;
+void QueueBuffMarks(const survival_buffs::MarksWire& w) {
+    if (!network || !IsHost()) return;
+    const DWORD now = GetTickCount();
+    if (std::memcmp(&w, &buffMarksSent, sizeof(w)) == 0 && (!w.count || now - buffMarksAt < 1000)) return;
+    buffMarksSent = w;
+    buffMarksAt = now;
+    AcquireSRWLockExclusive(&lock);
+    for (auto& p : pending) {
+        if (p.left > 0) continue;
+        p.packet = Packet{kMagic, kVersion, 15, 0, 0, ++seqOut, {}};
+        std::memcpy(p.packet.text, &w, sizeof(w));
+        p.at = 0;
+        p.left = 1;
+        InterlockedIncrement(&queued);
+        InterlockedIncrement(&buffMarksOut);
+        break;
+    }
+    ReleaseSRWLockExclusive(&lock);
+}
+// Kind 17: the host's Player Stats (coop_stats_sync::Wire), every 2 s, three sends when a partner joins.
+volatile LONG statsOut = 0, statsIn = 0;
+void QueueStats(const coop_stats_sync::Wire& w, int repeats) {
+    if (!network || !IsHost()) return;
+    AcquireSRWLockExclusive(&lock);
+    for (auto& p : pending) {
+        if (p.left > 0) continue;
+        p.packet = Packet{kMagic, kVersion, 17, 0, 0, ++seqOut, {}};
+        std::memcpy(p.packet.text, &w, sizeof(w));
+        p.at = 0;
+        p.left = repeats < 1 ? 1 : repeats > 3 ? 3 : repeats;
+        InterlockedIncrement(&queued);
+        InterlockedIncrement(&statsOut);
+        break;
+    }
+    ReleaseSRWLockExclusive(&lock);
+}
+void QueueBuff(int buff, int ms, int target) {
+    if (!network || !IsHost()) return;
+    const survival_buffs::ActivationWire w{buff, ms, target};
+    AcquireSRWLockExclusive(&lock);
+    for (auto& p : pending) {
+        if (p.left > 0) continue;
+        p.packet = Packet{kMagic, kVersion, 16, 0, 0, ++seqOut, {}};
+        std::memcpy(p.packet.text, &w, sizeof(w));
+        p.at = 0;
+        p.left = 3;
+        InterlockedIncrement(&queued);
+        InterlockedIncrement(&buffsOut);
+        break;
+    }
+    ReleaseSRWLockExclusive(&lock);
+}
 // Kind 13: the host's difficulty (coop_difficulty::HostWire, value (generation << 8) | d),
 // three times on a change and once every 2 s. Kind 14 is a client's request the other way;
 // the difficulty module sends that one itself.
@@ -1312,10 +1395,36 @@ bool TakeCapsule(CapsuleEvent& out) {
     return any;
 }
 // Game thread, with the side channel's poll.
+// 0.189: the break between waves ends early while nobody shops (the user: "if no player has their
+// RIG open"). The RIG's store (its Database page) or the store panel open on this machine is noted
+// each tick; a partner sends kind 31 once a second while its own is open, and the host notes the
+// time. DS2Coop_StoreOpenAgoMs gives the director the time since any player had one open.
+volatile LONG storeLocalAt = 0, storePartnerAt = 0, storeSent = 0, storeIn = 0;
+bool LocalStoreOpen(DWORD now) {
+    const LONG at = InterlockedCompareExchange(&shop::dbPageActionAt, 0, 0);
+    return shop::open || (at && now - static_cast<DWORD>(at) < 2000);
+}
+int StoreOpenAgoMs(DWORD now) {
+    const LONG a = InterlockedCompareExchange(&storeLocalAt, 0, 0), b = InterlockedCompareExchange(&storePartnerAt, 0, 0);
+    DWORD best = 0xFFFFFFFFu;
+    if (a) best = std::min(best, now - static_cast<DWORD>(a));
+    if (b) best = std::min(best, now - static_cast<DWORD>(b));
+    return best == 0xFFFFFFFFu ? -1 : static_cast<int>(std::min<DWORD>(best, 0x7FFFFFFF));
+}
 void Tick(DWORD now) {
+    const bool storeNow = LocalStoreOpen(now);
+    if (storeNow) InterlockedExchange(&storeLocalAt, static_cast<LONG>(now | 1));
     if (!network) return;
     TickRewards(now);
-    if (!IsHost()) return;
+    if (!IsHost()) {
+        static DWORD storeSentAt = 0;
+        if (storeNow && now - storeSentAt >= 1000) {
+            storeSentAt = now;
+            Packet q{kMagic, kVersion, 31, 0, peerReadiness.token, ++seqOut, {}};
+            if (SendToPeers(&q, sizeof(q)) > 0) InterlockedIncrement(&storeSent);
+        }
+        return;
+    }
     AcquireSRWLockExclusive(&lock);
     const bool clockMode = latest[0].have && (latest[0].value & 0xff) == 5;
     if (hadCapsules && (capsuleRepeats || hostCapsules.count || clockMode) &&
@@ -1343,10 +1452,15 @@ bool OnPacket(const Packet& p) {
         std::memcpy(&value, p.text + sizeof(p.text) - 4, 4);
         return difficulty::OnSurvnet(p.kind, p.token, p.text, value);
     }
+    if (p.kind == 31 && p.version == kVersion) {   // a partner's store is open (host only)
+        if (IsHost()) { InterlockedExchange(&storePartnerAt, static_cast<LONG>(GetTickCount() | 1)); InterlockedIncrement(&storeIn); }
+        return true;
+    }
     if (p.version != kVersion || IsHost()) return false;
     InterlockedIncrement(&received);
     if (seenToken != p.token) { seen = {}; seenToken = p.token; }
     if (!seen.Fresh(p.seq)) { InterlockedIncrement(&duplicates); return true; }
+    if (p.kind == 32) { cursepick::OnPacket(p.text, sizeof(p.text)); return true; }   // 0.192: the host's cursed enemies
     if (p.kind == 3) {
         uint32_t value = 0, run = 0;
         std::memcpy(&run, p.text, 4);
@@ -1371,7 +1485,7 @@ bool OnPacket(const Packet& p) {
         AcquireSRWLockExclusive(&lock);
         if (!receivedRewards.Push(wave)) InterlockedIncrement(&rewardOverflow);
         ReleaseSRWLockExclusive(&lock);
-        InterlockedExchange(&lastRewardWave, static_cast<LONG>(wave));
+        InterlockedExchange(&lastRewardWave, static_cast<LONG>(wave & ~survival::kWaveFlags));
         InterlockedIncrement(&rewardEvents);
         return true;
     }
@@ -1402,6 +1516,27 @@ bool OnPacket(const Packet& p) {
         std::memcpy(&w, p.text, sizeof(w));
         progress::FromHost(w.run, w.wave, w.xp, w.flags);
         InterlockedIncrement(&progressReceived);
+        return true;
+    }
+    if (p.kind == 17) {
+        statsync::OnHost(p.text, sizeof(coop_stats_sync::Wire));
+        InterlockedIncrement(&statsIn);
+        return true;
+    }
+    if (p.kind == 15) {
+        survival_buffs::MarksWire w{};
+        std::memcpy(&w, p.text, sizeof(w));
+        if (!survival_buffs::Valid(w)) return false;
+        buffs::OnRemoteMarks(w);
+        InterlockedIncrement(&buffMarksIn);
+        return true;
+    }
+    if (p.kind == 16) {
+        survival_buffs::ActivationWire w{};
+        std::memcpy(&w, p.text, sizeof(w));
+        if (!survival_buffs::Valid(w)) return false;
+        buffs::Activate(w.buff, w.ms, true, w.target);
+        InterlockedIncrement(&buffsIn);
         return true;
     }
     if (p.kind == 12) {
@@ -2300,11 +2435,13 @@ namespace bot { void WritePad(); bool TakesDamage(uint32_t entity, const void* d
 #include "runtime_coop_spawnwin.inc"
 namespace arena { bool RunningNow(); bool BlocksHallucination(uint32_t hash); }   // runtime_coop_arena.inc
 #include "runtime_coop_gate.inc"
+namespace overlay { void SetGadgetMenu(const coop_gadgets::Menu& m); void HideGadgetMenu(); }   // runtime_coop_overlay.inc: the d-pad's gadget menu
 namespace overlay { void ShowHint(const char* what, const char* why, const char* fix, DWORD ms);
                     bool ShowPage(const char* title, const char* const* lines, int count, DWORD ms); }   // runtime_coop_overlay.inc
 namespace lobby { int SurvivalCheck(const char* map, int mode, char (&why)[240], char (&fix)[200]); }   // runtime_coop_lobby.inc
 #include "runtime_coop_notice.inc"
 namespace mirror { void OnLocalDirect(uint32_t hash, const void* message, uint32_t target); void OnLocalCall(const uint32_t* guid, uint32_t callId, uint32_t a0, uint32_t a1, const char* what, bool anyMachine, bool journal); }
+namespace buffs { namespace probe { void Message(uint32_t hash, uint32_t target); } }   // runtime_coop_buffs.inc: [Buffs] AirProbe
 #include "runtime_coop_ghosttrigger.inc"
 #include "runtime_coop_guidfix.inc"
 namespace level { uint32_t GameMainLoop(); }   // defined in runtime_coop_level.inc
@@ -2323,6 +2460,7 @@ namespace worldcalls { bool ReplayCall(uint32_t callId, const uint32_t* guid, co
 #include "runtime_coop_mirror.inc"
 #include "runtime_coop_lights.inc"
 #include "runtime_coop_worldcalls.inc"
+namespace buffs { namespace superk { void InputFilter(); } }   // runtime_coop_buffs.inc: Super Kinesis's grab after a kill (cutscene's input filter)
 #include "runtime_coop_cutscene.inc"
 #include "runtime_coop_scenepartner.inc"
 namespace necro { void OnWorldClose(); }   // runtime_coop_necro.inc
@@ -2333,8 +2471,12 @@ static_assert(sizeof(PoolPacket) == 16, "Unexpected necro pool wire layout");
 void OnPoolPacket(const PoolPacket& p, unsigned slot);
 }
 #include "runtime_coop_persistguard.inc"
+// Super Kinesis (runtime_coop_buffs.inc): what a grab of this Isaac takes, and the launch power of his throws.
+namespace buffs { namespace superk { void SeeGrab(uint32_t sm); void BeforeLaunch(uint32_t sm); void AfterLaunch(); } }
 #include "runtime_coop_tk.inc"
 namespace mpmap { bool HoldStartForEarlySpawn(DWORD now); }   // runtime_coop_mpmap.inc
+// The panels at a loading screen, where the frame tick may stand still (defined after the browser).
+namespace padpanels { void LoadingTick(DWORD now); }
 #include "runtime_coop_loadsync.inc"
 #include "runtime_coop_ghostclock.inc"
 #include "runtime_coop_crashdump.inc"
@@ -2384,7 +2526,7 @@ void ExchangePlayerState() {
     // Receive first, so the host learns the partner address before replying.
     sockaddr_in from{};
     unsigned drained = 0;
-    for (; drained < 16; ++drained) {
+    for (; drained < 48; ++drained) {
         unsigned char buffer[512]{};   // the Versus roster is 272 bytes, the level announcement 168; a larger datagram fails as WSAEMSGSIZE
         int fromLen = sizeof(from);
         const int got = ::recvfrom(dataSock, reinterpret_cast<char*>(buffer), sizeof(buffer), 0, reinterpret_cast<sockaddr*>(&from), &fromLen);
@@ -2399,14 +2541,19 @@ void ExchangePlayerState() {
         // was told about; one that was not (the host) learns them from their
         // first packet.
         coop_peers::Peer* source = nullptr;
+        // A published host (server browser, RequireTicket) seats only addresses whose join ticket checked out.
         if (from.sin_family == AF_INET)
-            source = peerTable.ReceiveSource(from.sin_addr.s_addr, from.sin_port, now, IsHost(),
+            source = peerTable.ReceiveSource(from.sin_addr.s_addr, from.sin_port, now,
+                                             IsHost() && (peerTable.Find(from.sin_addr.s_addr, from.sin_port) || lobby::StrangerAllowed(from.sin_addr.s_addr)),
                                              peerReadiness.token, buffer, got);
         if (!source) { InterlockedIncrement(&dataRejected); continue; }
         const unsigned slot = PeerSlot(source);
         const bool fromHostEndpoint = !IsHost() && peerPort &&
             source->Is(peerIp, htons(static_cast<u_short>(peerPort + kDataPortOffset)));
         bool accepted = false;
+        uint32_t statsMagic = 0, chatMagic = 0;
+        if (got == static_cast<int>(sizeof(coop_killstats::StatsPacket))) std::memcpy(&statsMagic, buffer, 4);
+        if (got == static_cast<int>(sizeof(coop_chat::Packet))) std::memcpy(&chatMagic, buffer, 4);
         uint32_t rewardMagic = 0, capsuleMagic = 0, leadMagic = 0, worldMagic = 0, poolMagic = 0, aimMagic = 0, survMagic = 0, voiceMagic = 0, voiceEventMagic = 0;
         if (got == static_cast<int>(sizeof(survival::RewardWire))) std::memcpy(&rewardMagic, buffer, 4);
         if (got == static_cast<int>(sizeof(survival_capsules::Snapshot))) std::memcpy(&capsuleMagic, buffer, 4);
@@ -2433,6 +2580,24 @@ void ExchangePlayerState() {
                 accepted = survnet::remoteCapsules.Receive(snapshot);
                 if (accepted) survnet::capsuleTail = survnet::capsuleHead;
                 ReleaseSRWLockExclusive(&survnet::lock);
+            }
+        } else if (chatMagic == coop_chat::kMagic) {
+            // a chat line: shown, and the host passes it on to the others
+            coop_chat::Packet line{};
+            std::memcpy(&line, buffer, sizeof(line));
+            accepted = coop_chat::Valid(line) && KnownPeerToken(line.token);
+            if (accepted) {
+                chat::OnPacket(line);
+                RelayToOthers(buffer, got, slot);
+            }
+        } else if (statsMagic == coop_killstats::kStatsMagic) {
+            // a player's wave stats (the wave-end box): kept, and the host passes them on
+            coop_killstats::StatsPacket stats{};
+            std::memcpy(&stats, buffer, sizeof(stats));
+            accepted = coop_killstats::Valid(stats) && KnownPeerToken(stats.token);
+            if (accepted) {
+                buffs::OnStats(stats);
+                RelayToOthers(buffer, got, slot);
             }
         } else if (survMagic == survnet::kMagic) {
             survnet::Packet packet{};
@@ -2488,6 +2653,9 @@ void ExchangePlayerState() {
             if (IsHost()) RelayToOthers(buffer, got, slot);
         } else if (voiceEventMagic == 0x45584F56u && voices::OnEventPacket(buffer, got)) {
             accepted = true;   // a partner's death or reload, for his voice pack
+            if (IsHost()) RelayToOthers(buffer, got, slot);
+        } else if (got == static_cast<int>(sizeof(coop_voip::Packet)) && voices::voip::OnPacket(buffer, got)) {
+            accepted = true;   // a partner's voice (proximity chat)
             if (IsHost()) RelayToOthers(buffer, got, slot);
         } else if (voiceEventMagic == 0x52475542u && bugreport::OnBytes(buffer, got)) {
             accepted = true;   // a partner pressed the bug key: this machine saves its own report
@@ -2640,7 +2808,7 @@ void ExchangePlayerState() {
         } else if (got == sizeof(regen::Packet)) {
             regen::Packet packet{};
             std::memcpy(&packet, buffer, sizeof(packet));
-            accepted = regen::installed && regen::Valid(packet) && KnownPeerToken(packet.token);
+            accepted = regen::Valid(packet) && KnownPeerToken(packet.token);
             if (accepted) regen::OnPacket(packet);
         } else if (got == sizeof(restsync::Packet)) {
             restsync::Packet packet{};
@@ -3422,6 +3590,7 @@ bool OnBotSuitBytes(const void* data, int size) {
 #include "runtime_coop_nameplate.inc"
 #include "runtime_coop_laserdiag.inc"
 #include "runtime_coop_voices.inc"
+#include "runtime_coop_voip.inc"
 #include "runtime_coop_dementia.inc"
 #include "runtime_coop_survmusic.inc"
 #include "runtime_coop_respawn.inc"
@@ -3435,6 +3604,7 @@ bool OnBotSuitBytes(const void* data, int size) {
 #include "runtime_coop_patrolhelmet.inc"
 #include "runtime_coop_credits.inc"
 #include "runtime_coop_escalation.inc"
+#include "runtime_coop_cursepick.inc"   // 0.192: the host's cursed enemies, the same on every machine
 #include "runtime_coop_pcmcodec.inc"
 #include "runtime_coop_bankheap.inc"
 #include "runtime_coop_outbreakdraw.inc"
@@ -3601,14 +3771,43 @@ int NetRole() { return !network ? 0 : IsHost() ? 1 : 2; }
 #include "runtime_coop_mesh.inc"
 #include "runtime_coop_lobby.inc"
 #include "runtime_coop_arena.inc"
+namespace phasing { extern bool cheat; }   // runtime_coop_phasing.inc: the debug menu's toggle
 #include "runtime_coop_debugmenu.inc"
+#include "runtime_coop_phasing.inc"     // phasing enemies: the curse PHANTOM, the debug toggle
+#include "runtime_coop_poison.inc"      // poison enemies: a cloud that hurts Isaac within 3 m ([Poison])
+#include "runtime_coop_regrow.inc"      // the curse REGENERATION: chosen enemies regrow their limbs
+#include "runtime_coop_buffs.inc"
+namespace shop { bool buffs_curseicons_StoreIcon(int row, uint32_t* out) { return buffs::curseicons::StoreIcon(row, out); } }   // 0.203: the store's curse icon test
+#include "runtime_coop_statsync.inc"
 #include "runtime_coop_menu.inc"
 #include "runtime_coop_gamemode.inc"
 #include "runtime_coop_mpnative.inc"
 #include "runtime_coop_nativelobby.inc"
+#include "runtime_coop_upnp.inc"
+#include "runtime_coop_browser.inc"
+#include "runtime_coop_chat.inc"         // text chat between the players ([Chat])
+namespace padpanels {
+DWORD pollAt = 0;   // Poll's last run
+volatile LONG loadingTicks = 0;
+// The loading screen's LevelManager tick (loadsync::OkToStart): when Poll has not run for 100 ms
+// the debug menu and the server browser tick from here, so the controller's holds (and the keys)
+// open them at a loading screen too.
+void LoadingTick(DWORD now) {
+    static bool inside = false;
+    if (inside || now - pollAt < 100) return;
+    inside = true;
+    InterlockedIncrement(&loadingTicks);
+    debugmenu::Tick();
+    browser::Tick();
+    inside = false;
+}
+}  // namespace padpanels
 #include "runtime_coop_difficulty.inc"
 #include "runtime_coop_mappictures.inc"
 #include "runtime_coop_loadout.inc"
+#include "runtime_coop_suitstats.inc"   // [Suits] DlcLikeEngineering
+#include "runtime_coop_uiprobe.inc"     // [Shop] UiProbe (research)
+#include "runtime_coop_logprobe.inc"    // [Shop] LogProbe (research)
 #include "runtime_coop_matchend.inc"
 #include "runtime_coop_versus.inc"
 #include "runtime_coop_progress.inc"
@@ -3740,6 +3939,24 @@ void WatchGhostGuns() {
 
 // The partners' Isaacs where their last state packets put them (fresh ones only),
 // count x {x, y, z}: the host's director lets them take a Mercenaries capsule.
+// The same partners with their machine numbers (a personal power-up goes to who took it).
+int PartnerTargets(float* out, int* machines, int max) {
+    if (!network || !out || !machines || max <= 0) return 0;
+    const DWORD now = GetTickCount();
+    int n = 0;
+    for (unsigned i = 0; i < coop_peers::kMaxPeers && n < max; ++i) {
+        if (!peerTable.peers[i].used || !peerTable.peers[i].token) continue;
+        const auto& r = peerRuntime[i];
+        if (!r.lastState || now - r.lastState > 2000) continue;
+        if (mpmap::InVisit() && !mpmap::UsableAnchor(r.pos)) continue;
+        out[n * 3] = r.pos[0];
+        out[n * 3 + 1] = r.pos[1];
+        out[n * 3 + 2] = r.pos[2];
+        machines[n] = static_cast<int>(peerTable.peers[i].machine);
+        ++n;
+    }
+    return n;
+}
 int PartnerPositions(float* out, int max) {
     if (!network || !out || max <= 0) return 0;
     const DWORD now = GetTickCount();
@@ -3782,6 +3999,7 @@ volatile LONG connectNoticesSkipped = 0;
 
 void Poll() {
     if (!installed || faulted) return;
+    padpanels::pollAt = GetTickCount();
     ExchangePlayerState();
     gate::Tick(GetTickCount());   // repeat votes, release what everybody reached
     laserdiag::Tick(GetTickCount());
@@ -3831,6 +4049,10 @@ void Poll() {
     arenarec::Tick(GetTickCount());   // the arena recorder ([Arena] RecordKey)
     arena::Tick(GetTickCount());      // a running campaign arena: doors locked, rooms held
     debugmenu::Tick();                // the debug menu ([Debug] Key, Insert)
+    browser::Tick();                  // the in-game server browser ([Browser] Key)
+    chat::Tick(GetTickCount());       // text chat ([Chat] Key)
+    buffs::Tick(GetTickCount());      // power-up drops: a timed buff that ran out says so
+    statsync::Tick(GetTickCount());   // [PlayerStats]: the host's for everyone, and the join messages
     lifetime::Tick(GetTickCount());   // how many corpses and body parts stay ([Lifetime])
     if (!IsHost()) {               // a client's music follows the host's state
         static LONG musicSeen = 0;
@@ -3847,6 +4069,15 @@ void Poll() {
     clientprog::Tick(GetTickCount());  // a client's own progress per host, Isaac's state across a necro transform
     bugreport::Tick(GetTickCount());   // the bug key's picture of the game thread
     escalation::Tick(GetTickCount());   // the survival escalation's factors for the wave
+    cursepick::Tick(GetTickCount());    // 0.192: the host tells the partners its cursed enemies
+    hits::AfterHits();                  // the hits since the last tick: scaled amounts back, kills seen
+    // game time (stands still in the pause): neither phases nor poisons while the game is paused
+    phasing::Tick(turret::SimMs());     // the curse PHANTOM: enemies phase in and out of sight
+    translucent::Tick(GetTickCount());  // [Debug] EnemyAlpha: the translucency probe
+    poison::Tick(turret::SimMs());      // [Poison]: the pale ones' cloud
+    regrow::Tick(GetTickCount());       // the curse REGENERATION
+    poison::LiveReload(GetTickCount()); // DS2Survival.ini saved: read again at the menu or a loading screen
+    buffs::LiveReload(GetTickCount());
     mpmap::Tick(GetTickCount());   // a multiplayer map in single player, on the double key press
     shop::Tick(GetTickCount());    // the supply terminal: keys, purchases, the panel's View
     zone::Tick(GetTickCount());    // Hold the Zone: ring, locator line, the partners' copy
@@ -3859,6 +4090,8 @@ void Poll() {
     hud::Tick(GetTickCount());     // the survival status line at the top centre
     nameplate::Tick(GetTickCount());   // names over the partners' and bots' heads
     voices::Tick(GetTickCount());      // the voice packs' lines, in 3D
+    fxcolor::CycleTick(GetTickCount());   // [Visuals] RgbCycle: the holograms' colours go round
+    voices::voip::Tick(GetTickCount());   // proximity voice chat
     dementia::Tick(GetTickCount());    // the Dementia mutator: sanity meter and hallucinations, this machine only
     notice::DrainQueued(GetTickCount());   // notices other plugins queued (DS2Coop_QueueNotice)
     helmet::Mirror();
@@ -4467,6 +4700,13 @@ bool Install(FILE* log, const std::string& ini) {
     peerText = peer;
     // the host the main menu's "join co-op" says hello to (ip:port, the host's [Coop] Port)
     GetPrivateProfileStringA("Coop", "JoinAddress", "", joinAddress, sizeof(joinAddress), ini.c_str());
+    {
+        // the desktop browser's join ticket for that host (tools/master_server): good for 10 minutes
+        char ticket[128]{};
+        GetPrivateProfileStringA("Coop", "JoinTicket", "", ticket, sizeof(ticket), ini.c_str());
+        unsigned ticketIp = 0, ticketPort = 0;
+        if (ticket[0] && joinAddress[0] && ParsePeer(joinAddress, ticketIp, ticketPort)) lobby::SetJoinTicket(ticket, ticketIp, ticketPort);
+    }
     lobby::build = lobby::BuildId();
     lobby::randomizer = lobby::RandomizerId();   // the randomizer loads before or after us; read again at the first lobby use
     if (fromEnvironment) {
@@ -4680,6 +4920,7 @@ bool Install(FILE* log, const std::string& ini) {
     necro::Install(log, ini);
     catchup::Install(log, ini);
     bot::Install(botlog::Or(log), ini);
+    bot::InstallPlayerFade(log, ini);   // players in the way of the camera fade, bots or none
     if (botlog::side.file) std::fprintf(log, "bot lines go to DS2Bots.log (install, events, counters)\n");
     botnet::enabled = GetPrivateProfileIntA("Bot", "GhostToClients", 0, ini.c_str()) != 0;
     std::fprintf(log, "coop bot_ghosts=%d (the host's bots reach the partners as ghost Players, machine byte 0xF0+n)\n", botnet::enabled ? 1 : 0);
@@ -4691,6 +4932,8 @@ bool Install(FILE* log, const std::string& ini) {
     hud::Install(log, ini);
     nameplate::Install(log, ini);
     voices::Install(log, ini);
+    voices::voip::Install(log, ini);
+    translucent::Install(log, ini);
     dementia::Install(log, ini);
     mpmap::Install(log, ini);
     menu::Install(log, ini);
@@ -4701,6 +4944,7 @@ bool Install(FILE* log, const std::string& ini) {
     lifetime::Install(log, ini);
     arena::Install(log, ini);
     debugmenu::Install(log, ini);
+    browser::Install(log, ini);
     survmusic::Install(log, ini);
     respawn::Install(log, ini);
     spectate::Install(log, ini);
@@ -4708,6 +4952,10 @@ bool Install(FILE* log, const std::string& ini) {
     bugreport::Install(log, ini);
     objectives::Install(log, ini);
     zone::Install(log, ini);
+    buffs::Install(log, ini);
+    poison::Install(log, ini);
+    regrow::Install(log, poison::settingsFile);
+    chat::Install(log, ini);
     marks::Install(log, ini);
     npcwatch::Install(log, ini);
     patrolhelmet::Install(log, ini);
@@ -4721,6 +4969,9 @@ bool Install(FILE* log, const std::string& ini) {
     nativelobby::Install(log, ini);
     mappictures::Install(log, ini);
     loadout::Install(log, ini);
+    suitstats::Install(log, ini);
+    uiprobe::Install(log, ini);
+    logprobe::Install(log, ini);
     versus::Install(log, ini);
     progress::Install(log, ini);
     mpsuit::Install(log, ini);
@@ -4769,6 +5020,16 @@ void WriteDiagnostics(FILE* log) {
     necro::WriteDiagnostics(log);
     catchup::WriteDiagnostics(log);
     bot::WriteDiagnostics(botlog::Or(log));
+    {
+        static LONG last = -1;
+        const LONG sum = bot::playerFades / 60 + bot::fadeNoComponent * 3 + bot::fadeNoClass / 60 + bot::fadeFaults * 7 + bot::fadeScans * 11;
+        if (bot::playerFade && sum != last) {
+            last = sum;
+            std::fprintf(log, "coop fade_blocking_players frames_faded=%ld no_component=%ld class_not_learned_yet=%ld scans=%ld faults=%ld class=%08lX offset=%X\n",
+                         bot::playerFades, bot::fadeNoComponent, bot::fadeNoClass, bot::fadeScans, bot::fadeFaults,
+                         static_cast<unsigned long>(InterlockedCompareExchange(&bot::camInteractionVtable, 0, 0)), bot::camComponentOffset);
+        }
+    }
     botlog::side.Flush();
     turret::WriteDiagnostics(log);
     uselock::WriteDiagnostics(log);
@@ -4777,6 +5038,7 @@ void WriteDiagnostics(FILE* log) {
     hud::WriteDiagnostics(log);
     nameplate::WriteDiagnostics(log);
     voices::WriteDiagnostics(log);
+    voices::voip::WriteDiagnostics(log);
     dementia::WriteDiagnostics(log);
     mpmap::WriteDiagnostics(log);
     menu::WriteDiagnostics(log);
@@ -4787,6 +5049,26 @@ void WriteDiagnostics(FILE* log) {
     lifetime::WriteDiagnostics(log);
     arena::WriteDiagnostics(log);
     debugmenu::WriteDiagnostics(log);
+    phasing::WriteDiagnostics(log);
+    translucent::WriteDiagnostics(log);
+    poison::WriteDiagnostics(log);
+    regrow::WriteDiagnostics(log);
+    chat::WriteDiagnostics(log);
+    { static LONG last = -1; const LONG n = InterlockedCompareExchange(&padpanels::loadingTicks, 0, 0);
+      if (n != last) { last = n; std::fprintf(log, "panels ticked at a loading screen %ld time(s) (no frame tick there)\n", n); } }
+    browser::WriteDiagnostics(log);
+    buffs::WriteDiagnostics(log);
+    statsync::WriteDiagnostics(log);
+    upnp::WriteDiagnostics(log);
+    {
+        static LONG last = -1;
+        const LONG sum = lobby::ticketsOk + lobby::ticketsRefused * 3 + lobby::hellosDenied * 7 + lobby::strangersDenied * 11;
+        if (sum != last) {
+            last = sum;
+            std::fprintf(log, "join tickets checked ok=%ld refused=%ld hellos_denied=%ld strangers_denied=%ld (required now=%d)\n", lobby::ticketsOk,
+                         lobby::ticketsRefused, lobby::hellosDenied, lobby::strangersDenied, browser::TicketsRequired() ? 1 : 0);
+        }
+    }
     survmusic::WriteDiagnostics(log);
     respawn::WriteDiagnostics(log);
     spectate::WriteDiagnostics(log);
@@ -4807,10 +5089,14 @@ void WriteDiagnostics(FILE* log) {
     nativelobby::WriteDiagnostics(vlog::Or(log));
     mappictures::WriteDiagnostics(log);
     loadout::WriteDiagnostics(vlog::Or(log));
+    suitstats::WriteDiagnostics(vlog::Or(log));
+    uiprobe::WriteDiagnostics(vlog::Or(log));
+    logprobe::WriteDiagnostics(vlog::Or(log));
     versus::WriteDiagnostics(vlog::Or(log));
     progress::WriteDiagnostics(log);
     mpsuit::WriteDiagnostics(log);
     escalation::WriteDiagnostics(log);
+    cursepick::WriteDiagnostics(log);
     pcmcodec::WriteDiagnostics(log);
     bankheap::WriteDiagnostics(log);
     outbreakdraw::WriteDiagnostics(log);

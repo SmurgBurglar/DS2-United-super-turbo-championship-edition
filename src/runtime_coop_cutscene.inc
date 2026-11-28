@@ -963,6 +963,7 @@ void OnWorldReset() {
 
 bool __cdecl OnInputFilter() {
     bot::WritePad();   // the bot's controller, pad 14, before the ControllerManager reads it
+    buffs::superk::InputFilter();   // Super Kinesis: the grab after a kill, on the player's own pad
     leadinput::Tick();
     if (blockInput && (Following() || necro::WatchBlocks()) && !leadinput::injecting) { InterlockedIncrement(&inputBlockedFrames); return true; }
     // the curtain after a level start or restart holds the pad too (runtime_coop_streams.inc)

@@ -6,7 +6,7 @@
 // DS2Coop_SurvivalMarks (its own on the host or alone, its copies of the host's
 // on a partner). Game thread; the overlay draws on the render thread.
 namespace marks {
-bool enabled = true, zoneWanted = true, capsulesWanted = true;
+bool enabled = true, zoneWanted = true, capsulesWanted = true, buffsWanted = true;   // buffs: the power-up beacons ([Marks] Buffs)
 // [Nameplate] Overlay: the names over the partners' and bots' heads drawn here
 // wherever the game's own MP plate cannot be built (it lives in global_mp_assets).
 bool namesWanted = true;
@@ -317,6 +317,19 @@ void Tick(DWORD now) {
         if (c.at && now - c.at < kCapsuleFreshMs)
             for (int i = 0; i < c.count; ++i) add(c.pos[i], c.golden[i] ? kGoldenCapsule : kCapsule, c.golden[i] ? overlay::kMarkGolden : overlay::kMarkCapsule);
     }
+    // Power-ups (runtime_coop_buffs.inc): a person-tall beacon each, in the buff's colour.
+    if (enabled && buffsWanted) {
+        float xyz[survival_buffs::kMaxDrops][3]{};
+        uint8_t kinds[survival_buffs::kMaxDrops]{};
+        const int n = buffs::MarksNow(xyz, kinds, static_cast<int>(survival_buffs::kMaxDrops));
+        for (int i = 0; i < n; ++i) {
+            // 0.185: a drop shown as the menu Marker (buffs::beacon) keeps only its name, over the Marker
+            const bool marker = buffs::BeaconShownAt(xyz[i]);
+            float at[3] = {xyz[i][0], xyz[i][1] + (marker ? 2.2f : 0.0f), xyz[i][2]};
+            if (overlay::Mark* m = add(at, survival_buffs::Color(kinds[i]), marker ? overlay::kMarkName : overlay::kMarkBuff))
+                std::snprintf(m->text, sizeof(m->text), "%s", survival_buffs::Name(kinds[i]));
+        }
+    }
     if (enabled && enemiesWanted) {
         AcquireSRWLockShared(&lock);
         const Enemies e = enemies;
@@ -347,6 +360,7 @@ void Install(FILE* log, const std::string& ini) {
     enabled = GetPrivateProfileIntA("Marks", "Enabled", 1, ini.c_str()) != 0;
     zoneWanted = GetPrivateProfileIntA("Marks", "Zone", 1, ini.c_str()) != 0;
     capsulesWanted = GetPrivateProfileIntA("Marks", "Capsules", 1, ini.c_str()) != 0;
+    buffsWanted = GetPrivateProfileIntA("Marks", "Buffs", 1, ini.c_str()) != 0;
     enemiesWanted = GetPrivateProfileIntA("Marks", "Enemies", 1, ini.c_str()) != 0;
     InterlockedExchange(&showAll, GetPrivateProfileIntA("Marks", "AllEnemies", 0, ini.c_str()) != 0 ? 1 : 0);
     scalePercent = GetPrivateProfileIntA("Marks", "Scale", 100, ini.c_str());

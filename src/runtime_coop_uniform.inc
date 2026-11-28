@@ -329,6 +329,7 @@ uint32_t joinSuitWorn[4]{}, joinSuitPlayer = 0;
 int JoinSuitState(char* why, size_t whySize);   // below, for the loading barrier
 void __fastcall OnChange(void* self, void*, uint32_t player, const Guid* guid) {
     InterlockedIncrement(&changes);
+    coop::rigcolor::ProbeNote("a suit change starts (its textures follow)", player);
     const auto manager = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self));
     if (birth.armed && guid && static_cast<uint32_t>(reinterpret_cast<uintptr_t>(_ReturnAddress())) == base + kInitDressReturnRva && Player(player) &&
         !coop::IsGhostPlayer(player) && BirthTakes(player)) {

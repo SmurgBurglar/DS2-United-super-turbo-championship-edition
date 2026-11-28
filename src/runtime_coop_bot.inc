@@ -40,6 +40,7 @@ namespace arena { bool RunningNow(); int ModeNow(int picked); extern volatile LO
 namespace mpmap { bool RespawnSpot(const float* toward, float* out); }   // runtime_coop_mpmap.inc
 namespace mpmap { unsigned Run(); }                                     // runtime_coop_mpmap.inc: the arrival count of a visit
 namespace gamemode { extern volatile LONG mode; }                       // runtime_coop_gamemode.inc: 0 survival, 1 mercenaries, 2 objective, 3 zone, 4 versus
+namespace survmusic { extern volatile LONG state, wave; }               // runtime_coop_survmusic.inc: the director's state (2 = a wave runs)
 namespace turret { uint32_t SimMs(); }                                  // runtime_coop_turret.inc: game time, stands still in the pause
 namespace shop { extern uint32_t priceGun[coop_shop::kGunCount]; }      // runtime_coop_shop.inc: the supply terminal's gun prices
 namespace overlay { bool CameraNow(coop_marks::Camera& c, int W, int H); }   // runtime_coop_overlay.inc
@@ -221,6 +222,7 @@ struct Unit {
     DWORD ammoCheckAt = 0;
     bool died = false;   // its death state started: the body is replaced by a new one
     DWORD diedAt = 0;    // Versus: when it died; the body lies until the new one comes
+    coop_bot_revive::Down down;   // [Bot] Mortal: dead, and what brings it back
     DWORD zeroSince = 0, zeroCheckAt = 0;   // its health at zero without a death message (the fail-safe in TickUnit)
     uint32_t blockedBy = 0;   // whoever sits in its Player slot while it has no body
     DWORD blockedSince = 0;
@@ -777,6 +779,7 @@ bool camFadeFix = false;
 int camViewport = -1;
 safetyhook::InlineHook camNotifyHook;
 volatile LONG camFadeDropped = 0, camFadePassed = 0, camFadeBotSelf = 0;
+void FadeBlockers(const void* blender);   // below: [Coop] FadeBlockingPlayers
 void __fastcall OnBlenderUpdate(void* blender, void*) {
     const uint32_t cm = CameraManager();
     uint32_t blenders = 0;
@@ -785,19 +788,32 @@ void __fastcall OnBlenderUpdate(void* blender, void*) {
                       ? static_cast<int>((reinterpret_cast<uint32_t>(blender) - blenders) / kBlenderSize)
                       : -1;
     reinterpret_cast<void(__thiscall*)(void*)>(base + kBlenderUpdateRva)(blender);
+    if (camViewport == 0) FadeBlockers(blender);   // the local screen's camera has just moved
     camViewport = saved;
 }
+// The component's class, learned from the game's own first call (the camera touching anything).
+volatile LONG camInteractionVtable = 0;
 void __fastcall OnCamNotify(void* component, void*) {
-    if (camViewport >= 1) { InterlockedIncrement(&camFadeDropped); return; }
-    if (camViewport < 0) {
-        uint32_t owner = 0;
-        if (Read(reinterpret_cast<uintptr_t>(component) + kCamInteractionOwner, &owner, 4) && IsBotEntity(owner)) { InterlockedIncrement(&camFadeBotSelf); return; }
+    if (!InterlockedCompareExchange(&camInteractionVtable, 0, 0)) {
+        uint32_t vtable = 0;
+        if (component && Read(reinterpret_cast<uintptr_t>(component), &vtable, 4) && vtable >= base) InterlockedExchange(&camInteractionVtable, static_cast<LONG>(vtable));
+    }
+    if (camFadeFix) {
+        if (camViewport >= 1) { InterlockedIncrement(&camFadeDropped); return; }
+        if (camViewport < 0) {
+            uint32_t owner = 0;
+            if (Read(reinterpret_cast<uintptr_t>(component) + kCamInteractionOwner, &owner, 4) && IsBotEntity(owner)) { InterlockedIncrement(&camFadeBotSelf); return; }
+        }
     }
     InterlockedIncrement(&camFadePassed);
     camNotifyHook.thiscall<void>(component);
 }
-bool InstallCamFade(FILE* log) {
-    if (!camFadeFix) { std::fprintf(log, "bot camera_fade_fix=0\n"); return false; }
+// The camera update rerouted through OnBlenderUpdate, and NotifyInteraction hooked: once,
+// for whichever wants them (the bots' camera fade fix, the fade of players in the way).
+bool blenderRouted = false, blenderTried = false, notifyHooked = false, notifyTried = false;
+bool RouteBlender(FILE* log) {
+    if (blenderTried) return blenderRouted;
+    blenderTried = true;
     // mov ecx,[esi+10h] / add ecx,ebx / call CameraBlender::Update / mov eax,[esi+164h]
     unsigned char want[16] = {0x8B, 0x4E, 0x10, 0x03, 0xCB, 0xE8, 0, 0, 0, 0, 0x8B, 0x86, 0x64, 0x01, 0x00, 0x00};
     const int32_t rel = static_cast<int32_t>(kBlenderUpdateRva - (kBlenderCallRva + 5));
@@ -817,13 +833,145 @@ bool InstallCamFade(FILE* log) {
             routed = true;
         }
     }
+    blenderRouted = routed;
+    std::fprintf(log, "bot camera blender call %s\n", routed ? "routed" : (pristine ? "NOT routed (protect failed)" : "NOT routed (bytes differ)"));
+    return routed;
+}
+bool HookNotify(FILE* log) {
+    if (notifyTried) return notifyHooked;
+    notifyTried = true;
     // push esi / mov esi,ecx / mov eax,[esi+1Ch] / test eax,eax / jz
     static const unsigned char kNotify[] = {0x56, 0x8B, 0xF1, 0x8B, 0x46, 0x1C, 0x85, 0xC0, 0x74, 0x1C};
-    const bool notify = routed && hook_site::Install(log, "bot CameraInteractionComponent::NotifyInteraction", base + kCamNotifyRva, kNotify, sizeof(kNotify),
-                                                     reinterpret_cast<void*>(OnCamNotify), camNotifyHook);
-    std::fprintf(log, "bot camera_fade_fix=%d (blender_call=%s notify_hook=%d: a bot's camera fades nobody, its own body is not faded by it)\n",
-                 routed && notify ? 1 : 0, routed ? "routed" : (pristine ? "protect failed" : "bytes differ"), notify ? 1 : 0);
+    notifyHooked = hook_site::Install(log, "bot CameraInteractionComponent::NotifyInteraction", base + kCamNotifyRva, kNotify, sizeof(kNotify),
+                                      reinterpret_cast<void*>(OnCamNotify), camNotifyHook);
+    return notifyHooked;
+}
+bool InstallCamFade(FILE* log) {
+    if (!camFadeFix) { std::fprintf(log, "bot camera_fade_fix=0\n"); return false; }
+    const bool routed = RouteBlender(log), notify = routed && HookNotify(log);
+    std::fprintf(log, "bot camera_fade_fix=%d (blender_call=%d notify_hook=%d: a bot's camera fades nobody, its own body is not faded by it)\n",
+                 routed && notify ? 1 : 0, routed ? 1 : 0, notify ? 1 : 0);
     return routed && notify;
+}
+
+// [Coop] FadeBlockingPlayers: another player (a partner's ghost, a bot) between the camera and
+// the local Isaac, or right against the camera, is faded on this screen the way the game fades
+// a body the camera bumps into: his CameraInteractionComponent's NotifyInteraction, called
+// while the local viewport's camera updates (coop_camfade.h decides who is in the way). The
+// component is found on the Player by the class the game's own calls showed (OnCamNotify) and
+// its owner at +0x18; every Player is the same class, so its offset is learned once.
+bool playerFade = false;
+float fadeRadius = coop_camfade::kDefaultRadius;
+uint32_t camComponentOffset = 0;
+volatile LONG playerFades = 0, fadeNoComponent = 0, fadeNoClass = 0, fadeFaults = 0, fadeScans = 0;
+uint32_t CamComponentOf(uint32_t entity) {
+    const uint32_t vtable = static_cast<uint32_t>(InterlockedCompareExchange(&camInteractionVtable, 0, 0));
+    if (!vtable) return 0;
+    auto is = [&](uint32_t candidate) {
+        uint32_t vt = 0, owner = 0;
+        return candidate >= 0x10000 && Read(candidate, &vt, 4) && vt == vtable && Read(candidate + kCamInteractionOwner, &owner, 4) && owner == entity;
+    };
+    uint32_t candidate = 0;
+    if (camComponentOffset && Read(entity + camComponentOffset, &candidate, 4) && is(candidate)) return candidate;
+    InterlockedIncrement(&fadeScans);
+    for (uint32_t offset = 0; offset < 0x1000; offset += 4)
+        if (Read(entity + offset, &candidate, 4) && is(candidate)) { camComponentOffset = offset; return candidate; }
+    return 0;
+}
+__declspec(noinline) bool NotifyRaw(uint32_t component) {
+    __try {
+        if (notifyHooked) camNotifyHook.thiscall<void>(reinterpret_cast<void*>(static_cast<uintptr_t>(component)));
+        else reinterpret_cast<void(__thiscall*)(void*)>(base + kCamNotifyRva)(reinterpret_cast<void*>(static_cast<uintptr_t>(component)));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+// 26.11. (2): by their own alpha (Entity::SetAlpha 0x007D10F0, the float at +0x158), [Coop]
+// FadeBlockingMode 1 (default): one in the way goes down to FadeBlockingAlpha and comes back once
+// clear, smoothly (5 full fades a second), whatever the game's camera fade knows; mode 2 is the
+// game's own camera fade as before (it needs the component class learned first).
+int fadeMode = 1;
+float fadeAlpha = 0.25f;
+struct FadedPlayer { uint32_t entity; float alpha; };
+FadedPlayer fadedPlayers[8]{};
+DWORD fadeStepAt = 0;
+volatile LONG alphaFades = 0, alphaFaults = 0;
+__declspec(noinline) bool SetAlphaRaw(uint32_t entity, float a) {
+    __try {
+        reinterpret_cast<void(__thiscall*)(void*, float)>(base + 0x3D10F0)(reinterpret_cast<void*>(static_cast<uintptr_t>(entity)), a);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        InterlockedIncrement(&alphaFaults);
+        return false;
+    }
+}
+void FadeBlockers(const void* blender) {
+    if (!playerFade || InterlockedCompareExchange(&fadeFaults, 0, 0) >= 5) return;
+    if (fadeMode == 1) {
+        const uint32_t local = LocalSlotZeroEntity();
+        float cam[3]{}, me[3]{};
+        if (!local || !Read(reinterpret_cast<uintptr_t>(blender) + kBlenderCameraPos, cam, sizeof(cam)) || !Read(local + 0xC0, me, sizeof(me))) return;
+        uint32_t pm = 0, slots = 0, capacity = 0;
+        if (!Read(base + kPlayerManagerRva, &pm, 4) || !pm || !Read(pm + 4, &slots, 4) || !slots || !Read(pm + 8, &capacity, 4) || capacity > 8) return;
+        const DWORD now = GetTickCount();
+        const DWORD dt = fadeStepAt && now - fadeStepAt < 500 ? now - fadeStepAt : 16;
+        fadeStepAt = now;
+        const float step = 5.0f * static_cast<float>(dt) / 1000.0f;
+        for (uint32_t id = 1; id < capacity && id < 8; ++id) {
+            uint32_t bp = 0, vtable = 0;
+            float feet[3]{};
+            FadedPlayer& f = fadedPlayers[id];
+            uint32_t entity = 0;
+            if (Read(slots + id * 4, &bp, 4) && bp >= 0x10000 + kBasePlayer) entity = bp - kBasePlayer;
+            if (!entity || entity == local || !Read(entity, &vtable, 4) || vtable != base + placement::kPlayerPrimaryVtableRva || !Read(entity + 0xC0, feet, sizeof(feet))) {
+                f = FadedPlayer{};
+                continue;
+            }
+            if (f.entity != entity) f = FadedPlayer{entity, 1.0f};
+            const float target = coop_camfade::Blocks(cam, me, feet, fadeRadius) ? fadeAlpha : 1.0f;
+            if (f.alpha == target) continue;
+            f.alpha = f.alpha < target ? (f.alpha + step > target ? target : f.alpha + step) : (f.alpha - step < target ? target : f.alpha - step);
+            if (SetAlphaRaw(entity, f.alpha) && target < 1.0f) InterlockedIncrement(&alphaFades);
+        }
+        return;
+    }
+    const uint32_t local = LocalSlotZeroEntity();
+    float cam[3]{}, me[3]{};
+    if (!local || !Read(reinterpret_cast<uintptr_t>(blender) + kBlenderCameraPos, cam, sizeof(cam)) || !Read(local + 0xC0, me, sizeof(me))) return;
+    uint32_t pm = 0, slots = 0, capacity = 0;
+    if (!Read(base + kPlayerManagerRva, &pm, 4) || !pm || !Read(pm + 4, &slots, 4) || !slots || !Read(pm + 8, &capacity, 4) || capacity > 8) return;
+    for (uint32_t id = 1; id < capacity; ++id) {
+        uint32_t bp = 0, vtable = 0;
+        if (!Read(slots + id * 4, &bp, 4) || bp < 0x10000 + kBasePlayer) continue;
+        const uint32_t entity = bp - kBasePlayer;
+        float feet[3]{};
+        if (entity == local || !Read(entity, &vtable, 4) || vtable != base + placement::kPlayerPrimaryVtableRva || !Read(entity + 0xC0, feet, sizeof(feet))) continue;
+        if (!coop_camfade::Blocks(cam, me, feet, fadeRadius)) continue;
+        if (!InterlockedCompareExchange(&camInteractionVtable, 0, 0)) { InterlockedIncrement(&fadeNoClass); continue; }
+        const uint32_t component = CamComponentOf(entity);
+        if (!component) { InterlockedIncrement(&fadeNoComponent); continue; }
+        if (NotifyRaw(component)) InterlockedIncrement(&playerFades);
+        else if (InterlockedIncrement(&fadeFaults) == 5) gate::Event("bot: fading players in the way faulted five times; off for this session");
+    }
+}
+// From coop's install, bots or none: partners' ghosts get in the way too.
+void InstallPlayerFade(FILE* log, const std::string& ini) {
+    playerFade = GetPrivateProfileIntA("Coop", "FadeBlockingPlayers", 1, ini.c_str()) != 0;
+    char text[32] = "";
+    GetPrivateProfileStringA("Coop", "FadeRadius", "0.55", text, sizeof(text), ini.c_str());
+    const float r = static_cast<float>(std::atof(text));
+    fadeRadius = r >= 0.2f && r <= 2.0f ? r : coop_camfade::kDefaultRadius;
+    fadeMode = GetPrivateProfileIntA("Coop", "FadeBlockingMode", 1, ini.c_str()) == 2 ? 2 : 1;
+    {
+        const int a = static_cast<int>(GetPrivateProfileIntA("Coop", "FadeBlockingAlpha", 25, ini.c_str()));
+        fadeAlpha = static_cast<float>(a < 0 ? 0 : a > 95 ? 95 : a) / 100.0f;
+    }
+    if (!playerFade) { std::fprintf(log, "coop fade_blocking_players=0\n"); return; }
+    const bool routed = RouteBlender(log), notify = routed && fadeMode == 2 && HookNotify(log);
+    if (!routed) playerFade = false;
+    std::fprintf(log, "coop fade_blocking_players=%d radius=%.2f m (blender_call=%d notify_hook=%d%s)\n", playerFade ? 1 : 0, fadeRadius, routed ? 1 : 0,
+                 notify ? 1 : 0, notify ? ", the component class is learned from the game's first camera fade" : ": without the hook the class cannot be learned, nothing fades");
 }
 
 // Pickup prompts. Every
@@ -1187,9 +1335,21 @@ bool NecroInGame() {
     }
     return false;
 }
+// [Bot] Mortal=1: the bots can die everywhere else too. A dead one stays down until the
+// end of the wave (survival), the next checkpoint (the story) or MortalRespawnMs (the
+// modes without waves); coop_bot_revive.h decides. The host's setting counts: the bots
+// live on the host, a partner's ghosts only show them.
+bool mortalMode = false;
+DWORD mortalRespawnMs = 30000;
+volatile LONG mortalDowns = 0, mortalRevives = 0, mortalRevivesForced = 0;
+constexpr uint32_t kReviveGuidRva = 0x1C8FCC4;   // the death restart GUID, 0x0208FCC4 (see the save snapshots below)
 // A Versus round on its map keeps its own rule (VersusDeaths); InVersus alone outlives the visit.
-bool MortalNow() { return VersusMortal() || (!(mpnative::InVersus() && mpmap::InVisit()) && NecroInGame()); }
-const char* MortalWhy() { return VersusMortal() ? "in Versus" : "with a necro player in the game"; }
+bool VersusRound() { return mpnative::InVersus() && mpmap::InVisit(); }
+bool MortalByChoice() { return mortalMode && !VersusRound(); }
+bool MortalNow() { return VersusMortal() || (!VersusRound() && (NecroInGame() || mortalMode)); }
+const char* MortalWhy() { return VersusMortal() ? "in Versus" : mortalMode ? "with [Bot] Mortal=1" : "with a necro player in the game"; }
+bool SurvivalMapNow() { return mpmap::InVisit() || arena::RunningNow(); }
+bool ReviveGuid(uint8_t (&guid)[16]) { return Read(base + kReviveGuidRva, guid, 16); }
 int mortalState = -1;   // the tick's last answer, for the diagnostics thread
 volatile LONG mortalChanges = 0, zeroHealthBodies = 0;
 void NoteMortal() {
@@ -1262,13 +1422,30 @@ bool TakesDamage(uint32_t entity, const void* damage) {
 // anything reads it.
 constexpr uint32_t kHealthApplyRva = 0xB74D60;
 safetyhook::InlineHook healthApplyHook;
+bool healthApplyInstalled = false;
 volatile LONG healthFloorCatches = 0, healthFloorLines = 0;
+// The curse REGENERATION (runtime_coop_regrow.inc) sets this: before a hit lands it may lower the
+// amount so a chosen enemy keeps 1 health (the death comes from SetHealth(0) inside this call,
+// too late to undo afterwards). True when it changed `amount`.
+bool (*regrowClamp)(uint32_t owner, uint32_t component, float before, float& amount) = nullptr;
 void __fastcall OnHealthApply(void* component, void*, const void* damage) {
     const uint32_t c = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(component));
     uint32_t owner = 0;
     float before = 0.0f, max = 0.0f;
     const bool ownerRead = Read(c + hits::kComponentOwner, &owner, 4) && owner;
     if (ownerRead && RefuseHitOnHuman(owner, damage, "HealthComponent::HandleDamage")) return;   // the second net behind the player's gate
+    if (ownerRead && regrowClamp && !IsBotEntity(owner)) {
+        float now = 0.0f, amount = 0.0f;
+        const uintptr_t at = reinterpret_cast<uintptr_t>(damage) + 0x50;
+        if (Read(c + hits::kHealthCurrent, &now, 4) && Read(at, &amount, 4) && std::isfinite(now) && std::isfinite(amount)) {
+            const float original = amount;
+            if (regrowClamp(owner, c, now, amount) && WriteBytes(at, &amount, 4)) {
+                healthApplyHook.thiscall<void>(component, damage);
+                WriteBytes(at, &original, 4);   // an explosion hands the same data to the next body
+                return;
+            }
+        }
+    }
     const bool ghost = ownerRead && !IsBotEntity(owner) && IsBotGhost(owner);
     const bool bot = ownerRead && (IsBotEntity(owner) || ghost) && Read(c + hits::kHealthCurrent, &before, 4) &&
                      Read(c + hits::kHealthMax, &max, 4) && max > 0.0f && std::isfinite(before);
@@ -1294,6 +1471,14 @@ void __fastcall OnHealthApply(void* component, void*, const void* damage) {
     InterlockedIncrement(&healthFloorCatches);
     if (InterlockedIncrement(&healthFloorLines) <= 30)
         gate::Event("bot: a hit took the bot %08X from %.0f to %.0f of %.0f health past its damage gate; put back to %.0f", owner, before, after, max, keep);
+}
+// Without bots the hook still serves the curse REGENERATION (runtime_coop_regrow.inc).
+bool EnsureHealthApply(FILE* log) {
+    if (healthApplyInstalled) return true;
+    static const unsigned char kHealthApply[] = {0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0, 0x0F, 0x57, 0xD2, 0x83, 0xEC, 0x74, 0x53, 0x56, 0x8B, 0xF1};
+    healthApplyInstalled = hook_site::Install(log, "HealthComponent::HandleDamage (curse REGENERATION)", base + kHealthApplyRva, kHealthApply, sizeof(kHealthApply),
+                                              reinterpret_cast<void*>(OnHealthApply), healthApplyHook);
+    return healthApplyInstalled;
 }
 // Once per ControllerManager update, from the pad filter hook.
 // Input trace, to find how the human's keys reach the bot (26.09.: space made
@@ -1508,6 +1693,7 @@ void OnRestart() {
     for (Unit& unit : units) {
         u = &unit;
         if (u->entity) Let("a checkpoint restart deletes it with the other Players");
+        if (u->down.Active()) { u->down.Clear(); InterlockedIncrement(&mortalRevivesForced); }   // [Bot] Mortal: back with the restart
     }
     u = saved;
     ResetOrders("a checkpoint restart");
@@ -4828,8 +5014,17 @@ struct CenterPointSwap {
         if (point) WriteBytes(point, saved, sizeof(saved));
     }
 };
+// The human's own kinesis may want the point moved too (runtime_coop_buffs.inc: the grab after a
+// Super Kinesis kill aims at the body, wherever the crosshair is).
+bool (*humanTkRedirect)(void* sm, Vec3& to) = nullptr;
+bool tkAttackInstalled = false;
 uint32_t __fastcall OnTkAttack(void* sm, void*) {
     Unit* unit = RedirectFor(sm);
+    Vec3 to{};
+    if (!unit && humanTkRedirect && humanTkRedirect(sm, to)) {
+        CenterPointSwap swap(to);
+        return tkAttackHook.thiscall<uint32_t>(sm);
+    }
     if (!unit) return tkAttackHook.thiscall<uint32_t>(sm);
     CenterPointSwap swap(unit->tkRedirectTo);
     return tkAttackHook.thiscall<uint32_t>(sm);
@@ -5376,6 +5571,14 @@ uint32_t __fastcall OnTkTransition(void* sm, void*, uint32_t a, uint32_t b, uint
     }
     return (result & ~0xFFu) | 1u;
 }
+// Without bot kinesis the human's redirect still needs ExecuteAttack (Super Kinesis's grab after a kill).
+bool EnsureTkAttack(FILE* log) {
+    if (tkAttackInstalled) return true;
+    static const unsigned char kAttack[] = {0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0, 0x83, 0xEC, 0x18, 0x56, 0x8B, 0xF1};
+    tkAttackInstalled = hook_site::Install(log, "PlayerFireTKSM::ExecuteAttack (Super Kinesis: the grab after a kill aims at the body)", base + kTkAttackRva, kAttack,
+                                           sizeof(kAttack), reinterpret_cast<void*>(OnTkAttack), tkAttackHook);
+    return tkAttackInstalled;
+}
 bool InstallKinesis(FILE* log) {
     if (!kinesisWanted) { std::fprintf(log, "bot kinesis=0\n"); return false; }
     unsigned char type = 0;
@@ -5384,8 +5587,8 @@ bool InstallKinesis(FILE* log) {
     static const unsigned char kAttack[] = {0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0, 0x83, 0xEC, 0x18, 0x56, 0x8B, 0xF1};
     // push ebp / mov ebp,esp / and esp,-16 / sub esp,0F4h / push ebx / push esi / push edi
     static const unsigned char kKeyframe[] = {0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0, 0x81, 0xEC, 0xF4, 0x00, 0x00, 0x00, 0x53, 0x56, 0x57};
-    const bool attack = hook_site::Install(log, "bot PlayerFireTKSM::ExecuteAttack", base + kTkAttackRva, kAttack, sizeof(kAttack),
-                                           reinterpret_cast<void*>(OnTkAttack), tkAttackHook);
+    const bool attack = tkAttackInstalled || (tkAttackInstalled = hook_site::Install(log, "bot PlayerFireTKSM::ExecuteAttack", base + kTkAttackRva, kAttack, sizeof(kAttack),
+                                                                                       reinterpret_cast<void*>(OnTkAttack), tkAttackHook));
     const bool keyframe = attack && hook_site::Install(log, "bot PlayerFireTKSM::ApplyKeyframeToTarget", base + kTkKeyframeRva, kKeyframe, sizeof(kKeyframe),
                                                        reinterpret_cast<void*>(OnTkKeyframe), tkKeyframeHook);
     // push ebp / mov ebp,esp / and esp,-16 / sub esp,2Ch / push esi / mov esi,ecx / mov ecx,[ebp+10h]
@@ -7670,6 +7873,25 @@ void TickUnit(uint32_t leader, const Vec3& leaderPos, DWORD now, bool callPresse
         if (userOff || u->failedForGood || u->state == State::Off || u->state == State::Failed || !IsHost()) return;
         if (!leader) return;   // spawned from the leader's own template
         if (u->index >= BotSeats(now)) return;   // a human has this seat
+        // [Bot] Mortal: a dead bot stays down until its wave ends, the next checkpoint or its timer.
+        if (u->down.Active()) {
+            uint8_t guid[16]{};
+            const bool known = ReviveGuid(guid);
+            const bool survivalMap = SurvivalMapNow();
+            const int state = static_cast<int>(InterlockedCompareExchange(&survmusic::state, 0, 0));
+            const bool ready = !mortalMode || coop_bot_revive::Ready(u->down, survivalMap, state, InterlockedCompareExchange(&survnet::rewardEvents, 0, 0),
+                                                                    known ? guid : nullptr, now, mortalRespawnMs);
+            if (!ready) { u->settledSince = 0; return; }
+            InterlockedIncrement(&mortalRevives);
+            gate::Event("bot %u: comes back after %lu s down (%s)", u->index + 1, static_cast<unsigned long>((now - u->down.since) / 1000),
+                        !mortalMode ? "Mortal was switched off" : coop_bot_revive::RuleName(u->down.rule));
+            char text[96];
+            std::snprintf(text, sizeof(text), "Bot %u is back", u->index + 1);
+            notice::Show(text);
+            u->down.Clear();
+            u->settledSince = 0;
+            return;   // the usual spawn delay from here
+        }
         // a partner's ghost may have taken the slot first; the explicit
         // registration would overwrite it. After a second there it moves up.
         if (const uint32_t other = SlotOccupant(u->slotId)) {
@@ -7711,7 +7933,24 @@ void TickUnit(uint32_t leader, const Vec3& leaderPos, DWORD now, bool callPresse
             if (!u->diedAt) {
                 u->diedAt = Stamp(now);
                 InterlockedIncrement(&versusBotDeaths);
-                gate::Event("bot %u: died %s; back in %lu ms", u->index + 1, MortalWhy(), static_cast<unsigned long>(versusRespawnMs));
+                if (MortalByChoice()) {
+                    uint8_t guid[16]{};
+                    const bool known = ReviveGuid(guid);
+                    const bool survivalMap = SurvivalMapNow();
+                    const int state = static_cast<int>(InterlockedCompareExchange(&survmusic::state, 0, 0));
+                    u->down = coop_bot_revive::Start(survivalMap, state, InterlockedCompareExchange(&survnet::rewardEvents, 0, 0), known ? guid : nullptr, now);
+                    InterlockedIncrement(&mortalDowns);
+                    gate::Event("bot %u: died %s (%s, director state %d); back at %s", u->index + 1, MortalWhy(), survivalMap ? "survival map" : "story",
+                                state, coop_bot_revive::RuleName(u->down.rule));
+                    char text[96];
+                    if (u->down.rule == coop_bot_revive::Rule::Timer)
+                        std::snprintf(text, sizeof(text), "Bot %u is down: back in %lu s", u->index + 1, static_cast<unsigned long>(mortalRespawnMs / 1000));
+                    else
+                        std::snprintf(text, sizeof(text), "Bot %u is down: back at %s", u->index + 1, coop_bot_revive::RuleName(u->down.rule));
+                    notice::Show(text);
+                } else {
+                    gate::Event("bot %u: died %s; back in %lu ms", u->index + 1, MortalWhy(), static_cast<unsigned long>(versusRespawnMs));
+                }
                 // the hit stamp comes from the damage hook and may be a few ms newer than this tick
                 const DWORD hitAge = !u->lastHitAt ? 0xFFFFFFFFu : static_cast<LONG>(now - u->lastHitAt) > 0 ? now - u->lastHitAt : 0;
                 if (VersusMortal()) versus::CreditBotKill(u->index, u->lastHitRef, u->lastHitFlags, hitAge);
@@ -8119,6 +8358,12 @@ void TickInner() {
             if (u->entity) Let(inLevel ? "the level is changing" : "the level is gone");
             u->settledSince = 0;
             u->diedAt = 0;
+            // A checkpoint restart or a new level brings a dead bot back ([Bot] Mortal).
+            if (u->down.Active()) {
+                u->down.Clear();
+                InterlockedIncrement(&mortalRevivesForced);
+                gate::Event("bot %u: back with the %s (it was down)", i + 1, inLevel ? "restart or level change" : "next level");
+            }
             // A new level, a new try for a bot that left for good.
             if (u->failedForGood) {
                 u->failedForGood = false;
@@ -8987,8 +9232,8 @@ void Install(FILE* log, const std::string& ini) {
         std::fprintf(log, "bot necro_grab_escape=%d hooked=%d (a bot held by a necro player mashes its way out like a human)\n", grabEscape ? 1 : 0, pacHooked ? 1 : 0);
         // push ebp / mov ebp,esp / and esp,-16 / xorps xmm2,xmm2 / sub esp,74h / push ebx / push esi / mov esi,ecx
         static const unsigned char kHealthApply[] = {0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0, 0x0F, 0x57, 0xD2, 0x83, 0xEC, 0x74, 0x53, 0x56, 0x8B, 0xF1};
-        if (!hook_site::Install(log, "bot HealthComponent::HandleDamage floor", base + kHealthApplyRva, kHealthApply, sizeof(kHealthApply),
-                                reinterpret_cast<void*>(OnHealthApply), healthApplyHook))
+        if (!healthApplyInstalled && !(healthApplyInstalled = hook_site::Install(log, "bot HealthComponent::HandleDamage floor", base + kHealthApplyRva, kHealthApply, sizeof(kHealthApply),
+                                reinterpret_cast<void*>(OnHealthApply), healthApplyHook)))
             std::fprintf(log, "bot: without the health floor a blast can still kill a bot (a new body follows)\n");
         // push ecx / push ebp / mov ebp,ecx / movzx ecx,byte [esp+0Ch] / imul ecx,ecx,168h / push edi
         static const unsigned char kEvaluate[] = {0x51, 0x55, 0x8B, 0xE9, 0x0F, 0xB6, 0x4C, 0x24, 0x0C, 0x69, 0xC9, 0x68, 0x01, 0x00, 0x00, 0x57};
@@ -9157,6 +9402,11 @@ void Install(FILE* log, const std::string& ini) {
         versusRespawnMs = static_cast<DWORD>(respawnMs < 1000 ? 1000 : respawnMs > 60000 ? 60000 : respawnMs);
         std::fprintf(log, "bot survival_distance_teleport=%d (0: on the MP maps and arenas only a stuck bot is put by the leader) versus_deaths=%d respawn_ms=%lu\n",
                      survivalDistanceTeleport ? 1 : 0, versusDeaths ? 1 : 0, static_cast<unsigned long>(versusRespawnMs));
+        mortalMode = GetPrivateProfileIntA("Bot", "Mortal", 0, ini.c_str()) != 0;
+        const int mortalMs = GetPrivateProfileIntA("Bot", "MortalRespawnMs", 30000, ini.c_str());
+        mortalRespawnMs = static_cast<DWORD>(mortalMs < 5000 ? 5000 : mortalMs > 300000 ? 300000 : mortalMs);
+        std::fprintf(log, "bot mortal=%d (1: the bots can die; back at the end of the wave, the next checkpoint, or after %lu ms in the modes without waves)\n",
+                     mortalMode ? 1 : 0, static_cast<unsigned long>(mortalRespawnMs));
         moveGhostsOut = GetPrivateProfileIntA("Bot", "MoveGhostsOut", 1, ini.c_str()) != 0;
         leaderless = GetPrivateProfileIntA("Bot", "Leaderless", 1, ini.c_str()) != 0;
         std::fprintf(log, "bot move_ghosts_out=%d (a partner's ghost in a bot's Player slot is registered again from slot 4 up) leaderless=%d (the bots go on "
@@ -9211,12 +9461,14 @@ void WriteDiagnostics(FILE* log) {
     {
         // Its own line: it used to print only with ChaseFollow on and a chase count changed.
         static LONG lastMortal = -1;
-        const LONG mortal = distanceTeleportsSkipped + versusBotDeaths + versusBotRespawns + versusSpawnPoints + humanFriendlyBlocked + bot_sense::necroTargetsSeen;
+        const LONG mortal = distanceTeleportsSkipped + versusBotDeaths + versusBotRespawns + versusSpawnPoints + humanFriendlyBlocked + bot_sense::necroTargetsSeen +
+                            mortalDowns * 7 + mortalRevives * 13 + mortalRevivesForced * 17;
         if (mortal != lastMortal) {
             lastMortal = mortal;
             std::fprintf(log, "bot survival maps: distance catch-ups skipped=%ld; mortal deaths=%ld respawns=%ld at_spawn_points=%ld human_hits_refused=%ld; "
-                              "necro targets seen=%ld\n",
-                         distanceTeleportsSkipped, versusBotDeaths, versusBotRespawns, versusSpawnPoints, humanFriendlyBlocked, bot_sense::necroTargetsSeen);
+                              "necro targets seen=%ld; [Bot] Mortal downs=%ld back=%ld back_with_restart_or_level=%ld\n",
+                         distanceTeleportsSkipped, versusBotDeaths, versusBotRespawns, versusSpawnPoints, humanFriendlyBlocked, bot_sense::necroTargetsSeen,
+                         mortalDowns, mortalRevives, mortalRevivesForced);
         }
     }
     {

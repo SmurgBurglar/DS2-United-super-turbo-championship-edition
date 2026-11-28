@@ -1,0 +1,50 @@
+; The defaults settings had in earlier versions of DS2 United (tools/update_united_ini.py).
+; A value listed here counts as one the player left alone: an update replaces it with the new
+; default. A value never listed (one the player typed) is always kept. Add a line whenever a
+; default changes: [Section] then Key = old default, older default, ...
+
+[Buffs]
+AirTimer = 0, 1, 2
+TimerBars = 1
+AirTimerBox = 1
+AirTimerLabel = 1
+AirTimerTextScale = 60
+Berserk = 0
+Invulnerable = 2
+MaxAmmo = 4
+Nuke = 2
+BerserkMeleeSpeedPercent = 125
+
+[Shop]
+RigDatabaseIconPlace = 250, 340, 360
+RigDatabaseIconRaise = 20
+RigObjectives = 1
+
+[Bot]
+Enabled = 1
+
+[Hud]
+Enabled = 1
+
+[Survival]
+Notices = 1
+
+[Visuals]
+RgbCycle = 0, 1
+RgbCycleMode = 1
+
+[Browser]
+Native = 0
+
+[Poison]
+Enabled = 1
+
+[Curses]
+Miasma = 1
+
+[Debug]
+MarkerStream = frontend\frontend
+MarkerGuid = 58CB6A5A-054D0F28-324E4559-58343632
+
+[Survival]
+PauseSeconds = 20

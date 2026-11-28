@@ -13,6 +13,8 @@ struct Frame {
     int hoverRow = -1;   // the row of the view the pointer moved onto
     int clickRow = -1;   // the row of the view clicked
     int scroll = 0;      // an arrow clicked: -1 up, +1 down
+    bool back = false;   // the pad's B: close (or cancel)
+    bool refresh = false;   // the pad's X
 };
 volatile LONG clicks = 0, hovers = 0, pointerMisses = 0;
 
@@ -41,22 +43,51 @@ bool MousePos(int& x, int& y) {
 struct Reader {
     coop_shop::Repeat rep[6];   // W S A D Q E
     coop_shop::Edge use, click;
+    // the controller: d-pad or left stick up/down the row, LB/RB the tab, d-pad left/right the
+    // page (a chapter, a value), A use, B close, X refresh
+    coop_shop::Repeat padRep[6];
+    coop_shop::Edge padA, padB, padX;
+    bool padLast = false;   // the pad was used last (the hint line names its buttons)
     int lastX = -1, lastY = -1;
-    void Reset() { *this = Reader{}; }
+    void Reset() {
+        const bool pad = padLast;
+        *this = Reader{};
+        padLast = pad;
+        // the buttons down now (the one that opened the panel) act only once let go
+        const WORD b = focusrate::padhold::Pad();
+        padA.was = (b & focusrate::padhold::kA) != 0;
+        padB.was = (b & focusrate::padhold::kB) != 0;
+        padX.was = (b & focusrate::padhold::kX) != 0;
+    }
     Frame Read(DWORD now, bool focused) {
         Frame f;
         auto down = [&](int vk) { return focused && (GetAsyncKeyState(vk) & 0x8000) != 0; };
         static const int kKeys[6] = {'W', 'S', 'A', 'D', 'Q', 'E'};
         bool step[6];
-        for (int i = 0; i < 6; ++i) step[i] = rep[i].Step(down(kKeys[i]), now);
+        bool keyUsed = false;
+        for (int i = 0; i < 6; ++i) { step[i] = rep[i].Step(down(kKeys[i]), now); keyUsed |= step[i]; }
+        f.use = use.Pressed(down(VK_SPACE));
+        keyUsed |= f.use;
+        namespace ph = focusrate::padhold;
+        const WORD pad = focused ? ph::Pad() : 0;
+        static const WORD kPadBits[6] = {ph::kUp, ph::kDown, ph::kLb, ph::kRb, ph::kLeft, ph::kRight};
+        bool padUsed = false;
+        for (int i = 0; i < 6; ++i) {
+            if (padRep[i].Step((pad & kPadBits[i]) != 0, now)) { step[i] = true; padUsed = true; }
+        }
+        if (padA.Pressed((pad & ph::kA) != 0)) { f.use = true; padUsed = true; }
+        if (padB.Pressed((pad & ph::kB) != 0)) { f.back = true; padUsed = true; }
+        if (padX.Pressed((pad & ph::kX) != 0)) { f.refresh = true; padUsed = true; }
+        if (padUsed) padLast = true;
+        else if (keyUsed) padLast = false;
         f.up = step[0];
         f.down = step[1];
         f.left = step[2];
         f.right = step[3];
         f.pageUp = step[4];
         f.pageDown = step[5];
-        f.use = use.Pressed(down(VK_SPACE));
         const bool pressed = click.Pressed(down(VK_LBUTTON));
+        if (pressed) padLast = false;
         int x = 0, y = 0;
         if (!focused || !MousePos(x, y)) { overlay::SetPointer(false, 0, 0); return f; }
         overlay::SetPointer(true, x, y);

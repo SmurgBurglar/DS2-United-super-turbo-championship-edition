@@ -282,6 +282,14 @@ void Tri(float ax, float ay, float bx, float by, float cx, float cy, uint32_t co
     p[2] = Vertex{cx - 0.5f, cy - 0.5f, 0.0f, 1.0f, color, u, v};
     vertexCount += 3;
 }
+// A triangle with a colour per corner (the overlay draws Gouraud shaded).
+void TriColors(const float* xs, const float* ys, const uint32_t* colors) {
+    if (vertexCount + 3 > kMaxVertices) Flush();
+    const float u = font.whiteU, v = font.whiteV;
+    Vertex* p = vertices + vertexCount;
+    for (int k = 0; k < 3; ++k) p[k] = Vertex{xs[k] - 0.5f, ys[k] - 0.5f, 0.0f, 1.0f, colors[k], u, v};
+    vertexCount += 3;
+}
 void Rect(int x, int y, int w, int h, uint32_t color) {
     if (w <= 0 || h <= 0) return;
     Quad(static_cast<float>(x), static_cast<float>(y), static_cast<float>(x + w), static_cast<float>(y + h), color, font.whiteU, font.whiteV, font.whiteU, font.whiteV);
@@ -441,8 +449,17 @@ void DrawView(int W, int H) {
         }
         const uint32_t labelColor = style == coop_shop::kRowUnavailable ? kUnavailable : style == coop_shop::kRowTooPoor ? kPoorLabel : selected ? kTitle : kText;
         const uint32_t priceColor = style == coop_shop::kRowUnavailable ? kUnavailable : style == coop_shop::kRowTooPoor ? kPoorPrice : kPrice;
-        const int priceW = TextWidth(r.right);
+        int priceW = TextWidth(r.right);
         Text(right - priceW, y, r.right, priceColor);
+        if (r.struck[0]) {   // paid by a power node: the price it would have cost, faded and struck through
+            const int gapW = TextWidth(" ");
+            const int struckW = TextWidth(r.struck);
+            const int sx = right - priceW - gapW - struckW;
+            const uint32_t faded = (priceColor & 0x00FFFFFFu) | 0x70000000u;
+            Text(sx, y, r.struck, faded);
+            Rect(sx - px / 16, y + (l.line - px / 4) / 2, struckW + px / 8, thick > 1 ? thick : 1, faded);
+            priceW += gapW + struckW;
+        }
         TextFit(left + px / 2, y, r.label, right - priceW - px - (left + px / 2), labelColor);
     }
     if (view.rowCount == 0) Text(left + px / 2, l.rowsY, "Nothing on offer here", kUnavailable);
@@ -492,6 +509,29 @@ bool TakeBanner() {
     return bannerView.until && static_cast<LONG>(bannerView.until - GetTickCount()) > 0;
 }
 constexpr uint32_t kBannerBand = 0xB4000000, kBannerTitle = 0xFFFF5A48;
+// A power-up's notice in the top right corner, above its timer ([Buffs] Notice=1): the band
+// across the middle (ShowBanner) was in the way of the fight (user, 25.11.).
+struct CornerNotice { char title[48]; char line[96]; uint32_t color; DWORD until, ms; };
+SRWLOCK cornerLock = SRWLOCK_INIT;
+CornerNotice cornerShared{}, cornerView{};
+volatile LONG cornerShows = 0;
+void ShowCornerNotice(const char* title, const char* line, uint32_t color, DWORD ms) {
+    AcquireSRWLockExclusive(&cornerLock);
+    std::snprintf(cornerShared.title, sizeof(cornerShared.title), "%s", title ? title : "");
+    std::snprintf(cornerShared.line, sizeof(cornerShared.line), "%s", line ? line : "");
+    cornerShared.color = color;
+    cornerShared.ms = ms ? ms : 1;
+    cornerShared.until = GetTickCount() + cornerShared.ms;
+    if (!cornerShared.until) cornerShared.until = 1;
+    ReleaseSRWLockExclusive(&cornerLock);
+    InterlockedIncrement(&cornerShows);
+}
+bool TakeCornerNotice() {
+    AcquireSRWLockShared(&cornerLock);
+    cornerView = cornerShared;
+    ReleaseSRWLockShared(&cornerLock);
+    return cornerView.until && static_cast<LONG>(cornerView.until - GetTickCount()) > 0;
+}
 // A one-line note in the top left corner for the trailer camera's speed and state changes:
 // a new note replaces the last one at once, so stepping through values never stacks up.
 struct CornerNote { char text[64]; DWORD until; };
@@ -636,6 +676,65 @@ void DrawHint(int W, int H) {
     InterlockedIncrement(&hintFrames);
 }
 
+// The chat (runtime_coop_chat.inc): the last lines at the lower left, each for ChatSeconds and then
+// faded, all of them while typing, with the line being typed under them ("SAY: ...").
+struct ChatView {
+    char lines[8][148];
+    uint32_t colors[8];
+    DWORD at[8];
+    int count;
+    bool typing;
+    char input[128];
+    DWORD showMs;
+    char prompt[16];   // before the line being typed ("SAY:" when empty)
+};
+SRWLOCK chatLock = SRWLOCK_INIT;
+ChatView chatShared{}, chatView{};
+volatile LONG chatFrames = 0;
+void SetChat(const ChatView& v) {
+    AcquireSRWLockExclusive(&chatLock);
+    chatShared = v;
+    ReleaseSRWLockExclusive(&chatLock);
+}
+bool TakeChat() {
+    AcquireSRWLockShared(&chatLock);
+    chatView = chatShared;
+    ReleaseSRWLockShared(&chatLock);
+    if (chatView.typing) return true;
+    const DWORD now = GetTickCount();
+    for (int i = 0; i < chatView.count; ++i)
+        if (now - chatView.at[i] < chatView.showMs + 1000) return true;
+    return false;
+}
+void DrawChat(int W, int H) {
+    const int lh = font.metrics.lineHeight, pad = font.px / 3, x = W / 50;
+    const int width = W * 2 / 5;
+    const DWORD now = GetTickCount();
+    int y = H * 3 / 4;   // the input line's top; the lines go up from it
+    if (chatView.typing) {
+        char line[160];
+        const bool caret = (now / 500) % 2 == 0;
+        std::snprintf(line, sizeof(line), "%s %s%s", chatView.prompt[0] ? chatView.prompt : "SAY:", chatView.input, caret ? "_" : "");
+        Rect(x - pad, y - pad / 2, width, lh + pad, 0xC8040D11u);
+        Rect(x - pad, y - pad / 2, width, 1, 0xFF39C8E0u);
+        Text(x, y, line, 0xFFFFC266u);
+    }
+    for (int i = chatView.count - 1, row = 1; i >= 0; --i, ++row) {
+        const DWORD age = now - chatView.at[i];
+        float fade = 1.0f;
+        if (!chatView.typing) {
+            if (age >= chatView.showMs + 1000) continue;
+            if (age > chatView.showMs) fade = 1.0f - static_cast<float>(age - chatView.showMs) / 1000.0f;
+        }
+        const int ly = y - row * lh;
+        const uint32_t a = static_cast<uint32_t>(fade * 255.0f) & 0xFF;
+        Rect(x - pad, ly, width, lh, (static_cast<uint32_t>(fade * 150.0f) << 24) | 0x040D11u);
+        Text(x + 1, ly + 1, chatView.lines[i], (a * 2 / 3) << 24);
+        Text(x, ly, chatView.lines[i], (a << 24) | (chatView.colors[i] & 0xFFFFFFu));
+    }
+    InterlockedIncrement(&chatFrames);
+}
+
 // A page card in the middle of the screen: a title and up to 16 lines, each wrapped to
 // two at most (the Multiplayer screen's records, how to play and about). The same page
 // again closes it, so does its time running out.
@@ -729,6 +828,7 @@ struct Veil {
 SRWLOCK veilLock = SRWLOCK_INIT;
 Veil veilShared, veilView;
 bool veilNow = false;   // render thread: this frame draws it
+bool vignetteNow = false;   // render thread: the power-ups' vignette this frame
 volatile LONG veilBursts = 0, veilFrames = 0;
 void VeilBurstStart(int kind, float strength, DWORD ms, uint32_t seed) {
     AcquireSRWLockExclusive(&veilLock);
@@ -839,6 +939,50 @@ void DrawVeil(int W, int H) {
     InterlockedIncrement(&veilFrames);
 }
 
+// The power-ups' vignette (runtime_coop_buffs.inc VignetteTick): a glow along the screen's edges in
+// each running power-up's colour, smooth (each edge a trapezoid, opaque at the edge, clear inside),
+// one layer per power-up, a little deeper each, breathing gently.
+struct Vignette { uint32_t rgb[8]; float alpha[8]; int count; };
+SRWLOCK vignetteLock = SRWLOCK_INIT;
+Vignette vignetteShared{}, vignetteView{};
+volatile LONG vignetteFrames = 0;
+void SetVignette(const uint32_t* rgb, const float* alpha, int count) {
+    AcquireSRWLockExclusive(&vignetteLock);
+    vignetteShared.count = count < 0 ? 0 : count > 8 ? 8 : count;
+    for (int i = 0; i < vignetteShared.count; ++i) { vignetteShared.rgb[i] = rgb[i] & 0xFFFFFF; vignetteShared.alpha[i] = alpha[i]; }
+    ReleaseSRWLockExclusive(&vignetteLock);
+}
+bool TakeVignette() {
+    AcquireSRWLockShared(&vignetteLock);
+    vignetteView = vignetteShared;
+    ReleaseSRWLockShared(&vignetteLock);
+    return vignetteView.count > 0;
+}
+void DrawVignette(int W, int H) {
+    const float breathe = 0.85f + 0.15f * std::sin(static_cast<float>(GetTickCount() % 100000) * 0.0035f);
+    const float w = static_cast<float>(W), h = static_cast<float>(H);
+    for (int i = 0; i < vignetteView.count; ++i) {
+        const float a = vignetteView.alpha[i] * breathe;
+        if (a <= 0.0f) continue;
+        const float d = static_cast<float>(std::min(W, H)) * (0.14f + 0.05f * static_cast<float>(i));
+        const uint32_t edge = VeilColor(vignetteView.rgb[i], a), clear = VeilColor(vignetteView.rgb[i], 0.0f);
+        auto band = [&](float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3) {
+            // x0/y0, x1/y1 on the screen's edge; x2/y2, x3/y3 inside (x3 next to x0)
+            const float ax[3] = {x0, x1, x2}, ay[3] = {y0, y1, y2};
+            const uint32_t ac[3] = {edge, edge, clear};
+            TriColors(ax, ay, ac);
+            const float bx[3] = {x0, x2, x3}, by[3] = {y0, y2, y3};
+            const uint32_t bc[3] = {edge, clear, clear};
+            TriColors(bx, by, bc);
+        };
+        band(0, 0, w, 0, w - d, d, d, d);          // top
+        band(w, h, 0, h, d, h - d, w - d, h - d);  // bottom
+        band(0, h, 0, 0, d, d, d, h - d);          // left
+        band(w, 0, w, h, w - d, h - d, w - d, d);  // right
+    }
+    InterlockedIncrement(&vignetteFrames);
+}
+
 // An arrow, tip at (x, y), one rect per pixel row, outlined so it shows on any background.
 constexpr uint32_t kPointerFill = 0xFFE8FDFF, kPointerEdge = 0xE0000000;
 void DrawPointer(int x, int y) {
@@ -906,6 +1050,67 @@ void DrawHud(int W, int H) {
     InterlockedIncrement(&hudFrames);
 }
 
+// The gadget menu (runtime_coop_gadgets.inc, held A on a controller): the d-pad's shape right of
+// the middle, as the game's weapon hologram stands by Isaac: up the turret, left the stasis mine,
+// right the heal field, each with its state; one that can be used now framed in the hologram's
+// cyan, one that cannot in grey, the one just pressed filled.
+SRWLOCK gadgetMenuLock = SRWLOCK_INIT;
+coop_gadgets::Menu gadgetMenuShared{}, gadgetMenuView{};
+volatile LONG gadgetMenuVisible = 0, gadgetMenuFrames = 0, gadgetMenuAt = 0;
+void SetGadgetMenu(const coop_gadgets::Menu& m) {
+    AcquireSRWLockExclusive(&gadgetMenuLock);
+    gadgetMenuShared = m;
+    ReleaseSRWLockExclusive(&gadgetMenuLock);
+    InterlockedExchange(&gadgetMenuAt, static_cast<LONG>(GetTickCount()));
+    InterlockedExchange(&gadgetMenuVisible, 1);
+}
+void HideGadgetMenu() { InterlockedExchange(&gadgetMenuVisible, 0); }
+bool TakeGadgetMenu() {
+    if (!InterlockedCompareExchange(&gadgetMenuVisible, 0, 0)) return false;
+    // not told again within 0.3 s (the gadgets' tick stopped: a menu, a load): gone
+    if (GetTickCount() - static_cast<DWORD>(InterlockedCompareExchange(&gadgetMenuAt, 0, 0)) > 300) { InterlockedExchange(&gadgetMenuVisible, 0); return false; }
+    AcquireSRWLockShared(&gadgetMenuLock);
+    gadgetMenuView = gadgetMenuShared;
+    ReleaseSRWLockShared(&gadgetMenuLock);
+    return true;
+}
+constexpr uint32_t kGadgetPanel = 0xB00A1A24, kGadgetLive = 0xFF5FD3FF, kGadgetDim = 0xFF55606A, kGadgetFill = 0xC02E8FB0, kGadgetName = 0xFFE8FBFF;
+void DrawGadgetMenu(int W, int H) {
+    const int px = font.px, lh = font.metrics.lineHeight, t = px / 12 < 2 ? 2 : px / 12;
+    int bw = px * 7;
+    for (const auto& sl : gadgetMenuView.slot) {
+        const int need = (TextWidth(sl.name) > TextWidth(sl.state) ? TextWidth(sl.name) : TextWidth(sl.state)) + px;
+        if (need > bw) bw = need;
+    }
+    const int bh = lh * 2 + px / 2;
+    const int cx = W * 68 / 100, cy = H * 55 / 100, arm = px * 3 / 4;
+    // the d-pad between the slots
+    Rect(cx - arm / 3, cy - arm, arm * 2 / 3, arm * 2, kGadgetDim);
+    Rect(cx - arm, cy - arm / 3, arm * 2, arm * 2 / 3, kGadgetDim);
+    const int gap = arm + px / 2;
+    const int xs[3] = {cx - bw / 2, cx - gap - bw, cx + gap};
+    const int ys[3] = {cy - gap - bh, cy - bh / 2, cy - bh / 2};
+    for (int i = 0; i < 3; ++i) {
+        const coop_gadgets::MenuSlot& sl = gadgetMenuView.slot[i];
+        if (!sl.name[0]) continue;
+        const int x = xs[i], y = ys[i];
+        const uint32_t frame = sl.usable ? kGadgetLive : kGadgetDim;
+        Rect(x, y, bw, bh, sl.picked ? kGadgetFill : kGadgetPanel);
+        Rect(x, y, bw, t, frame);
+        Rect(x, y + bh - t, bw, t, frame);
+        Rect(x, y, t, bh, frame);
+        Rect(x + bw - t, y, t, bh, frame);
+        Text(x + (bw - TextWidth(sl.name)) / 2, y + px / 4, sl.name, sl.usable ? kGadgetName : kGadgetDim);
+        Text(x + (bw - TextWidth(sl.state)) / 2, y + px / 4 + lh, sl.state, frame);
+    }
+    // which way is which on the d-pad
+    const int nub = arm / 3 > 2 ? arm / 3 : 2;
+    Rect(cx - nub / 2, cy - arm + 1, nub, nub, kGadgetLive);
+    Rect(cx - arm + 1, cy - nub / 2, nub, nub, kGadgetLive);
+    Rect(cx + arm - nub - 1, cy - nub / 2, nub, nub, kGadgetLive);
+    InterlockedIncrement(&gadgetMenuFrames);
+}
+
 // The voice packs' subtitles (runtime_coop_voices.inc): up to three rows at the
 // bottom centre, the speaker's pack name in its colour, the line in white.
 struct SubtitleRow { char who[24]; char text[100]; uint32_t color; DWORD until; };
@@ -963,7 +1168,8 @@ struct Mark { float pos[3]; uint32_t color; uint8_t kind; char text[24]; };
 // not available (the campaign, the arenas): text only, only while on the screen.
 // kMarkDebugEnemy: the debug menu's "show all enemies", only while on the screen.
 // kMarkHeart: a human a necro player hears (the heartbeat radar), through walls.
-enum : uint8_t { kMarkZone = 0, kMarkCapsule = 1, kMarkGolden = 2, kMarkName = 3, kMarkEnemy = 4, kMarkDebugEnemy = 5, kMarkHeart = 6 };
+// kMarkBuff: a power-up drop (runtime_coop_buffs.inc), a glowing beacon a person tall standing on the spot.
+enum : uint8_t { kMarkZone = 0, kMarkCapsule = 1, kMarkGolden = 2, kMarkName = 3, kMarkEnemy = 4, kMarkDebugEnemy = 5, kMarkHeart = 6, kMarkBuff = 7 };
 struct Marks { int count; int scalePercent; bool selfValid; float self[3]; DWORD enemyScanAt; Mark m[80]; };
 SRWLOCK marksLock = SRWLOCK_INIT;
 Marks marksShared{}, marksView{};
@@ -1016,6 +1222,68 @@ bool CameraNow(coop_marks::Camera& c, int W, int H) {
     return true;
 }
 uint32_t Alpha(uint32_t c, float f) { return (static_cast<uint32_t>(static_cast<float>(c >> 24) * f) << 24) | (c & 0x00FFFFFFu); }
+// Marker script over Isaac (runtime_coop_buffs.inc MarkerSkinTick, [Buffs] MarkerSkin, 26.11.):
+// while a power-up runs, glyphs crawl along every bone of his skeleton on this screen, two lanes a
+// bone, in the power-up's colour; they drift along the bone and change as they go.
+struct MarkerSkin { int count; float seg[96][6]; uint32_t colors[8]; int colorCount; };   // several power-ups: each glyph one of their colours
+SRWLOCK markerSkinLock = SRWLOCK_INIT;
+MarkerSkin markerSkinShared{}, markerSkinView{};
+volatile LONG markerSkinAt = 0, markerSkinFrames = 0;
+void SetMarkerSkin(const MarkerSkin& m) {
+    AcquireSRWLockExclusive(&markerSkinLock);
+    markerSkinShared = m;
+    ReleaseSRWLockExclusive(&markerSkinLock);
+    InterlockedExchange(&markerSkinAt, static_cast<LONG>(GetTickCount()));
+}
+bool TakeMarkerSkin() {
+    const DWORD at = static_cast<DWORD>(InterlockedCompareExchange(&markerSkinAt, 0, 0));
+    if (!at || GetTickCount() - at > 200) return false;   // not told lately: the power-up is over
+    AcquireSRWLockShared(&markerSkinLock);
+    markerSkinView = markerSkinShared;
+    ReleaseSRWLockShared(&markerSkinLock);
+    return markerSkinView.count > 0;
+}
+void DrawMarkerSkin(int W, int H) {
+    coop_marks::Camera cam{};
+    if (!CameraNow(cam, W, H) || !(cam.tanX > 0.0f) || !(cam.tanY > 0.0f)) return;
+    static const char kGlyphs[] = "/\\|<>^#=+%KXVYZNMWA";
+    const DWORD now = GetTickCount();
+    const float hw = W * 0.5f, hh = H * 0.5f;
+    for (int i = 0; i < markerSkinView.count; ++i) {
+        const float* sg = markerSkinView.seg[i];
+        float ax, ay, az, bx, by, bz;
+        coop_marks::ToView(cam, sg, ax, ay, az);
+        coop_marks::ToView(cam, sg + 3, bx, by, bz);
+        if (az < 0.2f || bz < 0.2f) continue;
+        const float x0 = hw * (1.0f - ax / az / cam.tanX), y0 = hh * (1.0f - ay / az / cam.tanY);
+        const float x1 = hw * (1.0f - bx / bz / cam.tanX), y1 = hh * (1.0f - by / bz / cam.tanY);
+        const float dx = x1 - x0, dy = y1 - y0, len = std::sqrt(dx * dx + dy * dy);
+        const float z = (az + bz) * 0.5f;
+        const float metre = hh / cam.tanY / z;                 // pixels per metre at this depth
+        const float scale = std::max(0.15f, std::min(2.0f, metre * 0.08f / static_cast<float>(font.cellH > 0 ? font.cellH : 16)));   // about 8 cm a glyph
+        const float step = std::max(4.0f, static_cast<float>(font.cellW) * scale * 0.7f);
+        if (len < 2.0f || len > static_cast<float>(W)) continue;
+        const float ux = dx / len, uy = dy / len, px = -uy, py = ux;
+        const float lane = metre * 0.045f;
+        const float drift = static_cast<float>(now % 100000u) / 1000.0f * step * 1.6f;   // 1.6 glyphs a second
+        const int n = static_cast<int>(len / step) + 1;
+        for (int side = -1; side <= 1; side += 2) {
+            for (int k = 0; k < n; ++k) {
+                const float along = std::fmod(k * step + drift + (side > 0 ? step * 0.5f : 0.0f), len + step);
+                if (along > len) continue;
+                const uint32_t cell = static_cast<uint32_t>((k * step + drift) / step);
+                const uint32_t h = (cell * 2654435761u) ^ (static_cast<uint32_t>(i) * 40503u) ^ static_cast<uint32_t>(side + 2) ^ (now / 180u * 97u);
+                const char g[2] = {kGlyphs[(h >> 7) % (sizeof(kGlyphs) - 1)], 0};
+                const uint32_t alpha = 0x60u + ((h >> 13) & 0x7Fu);
+                const int nc = markerSkinView.colorCount > 0 ? markerSkinView.colorCount : 1;
+                const uint32_t tint = markerSkinView.colorCount > 0 ? markerSkinView.colors[(h >> 19) % static_cast<uint32_t>(nc)] : 0xFF5FD3FFu;
+                const uint32_t color = (alpha << 24) | (tint & 0x00FFFFFFu);
+                TextAt(x0 + ux * along + px * lane * static_cast<float>(side), y0 + uy * along + py * lane * static_cast<float>(side), g, color, scale);
+            }
+        }
+    }
+    InterlockedIncrement(&markerSkinFrames);
+}
 void Diamond(float x, float y, float r, uint32_t c) {
     Tri(x, y - r, x + r, y, x, y + r, c);
     Tri(x, y - r, x, y + r, x - r, y, c);
@@ -1043,6 +1311,202 @@ float HeartBeat(float distance) {
     return std::max(pulse(phase, 0.0f, 0.14f), 0.7f * pulse(phase, 0.2f, 0.14f));
 }
 constexpr uint32_t kMarkEdge = 0xC8000000, kMarkShadow = 0xB0000000;
+void Band(float x0, float y0, float x1, float y1, uint32_t c) {
+    Tri(x0, y0, x1, y0, x1, y1, c);
+    Tri(x0, y0, x1, y1, x0, y1, c);
+}
+// A power-up beacon: a glowing pillar from the drop's spot to a person's height (1.9 m),
+// projected like the world, so it is as tall as a man standing there and shrinks with the
+// distance. Glow, a pulsing core, sparks rising along it, a diamond on top, a glow on the
+// floor, the buff's name and distance above, all in the buff's colour (survival_buffs::Color).
+// Off the screen: an arrow at the edge.
+constexpr float kBeaconHeight = 1.9f;
+constexpr float kModelMinPx = 60.0f;   // smaller than this on the screen: the pillar
+volatile LONG marksModels = 0, marksModelFaults = 0;
+// The Marker model: its triangles in the painter's order, a colour per corner. Render thread
+// only (the buffers are its own). False when it could not be drawn (behind the camera, too near).
+coop_marker_model::Scratch* modelScratch = nullptr;
+coop_marker_model::ScreenTri* modelTris = nullptr;
+bool DrawMarkerModel(const coop_marks::Camera& cam, const Mark& m, float w, float h, float alpha, DWORD now) {
+    if (!modelScratch) {
+        modelScratch = new (std::nothrow) coop_marker_model::Scratch;
+        modelTris = new (std::nothrow) coop_marker_model::ScreenTri[coop_marker_model::kMaxTriangles];
+        if (!modelScratch || !modelTris) { InterlockedIncrement(&marksModelFaults); return false; }
+    }
+    const int n = coop_marker_model::Build(cam, m.pos, kBeaconHeight, coop_marker_model::Angle(now, m.pos), m.color, alpha * 0.95f, w, h, *modelScratch,
+                                           modelTris, coop_marker_model::kMaxTriangles);
+    for (int i = 0; i < n; ++i) TriColors(modelTris[i].x, modelTris[i].y, modelTris[i].color);
+    return n > 0;
+}
+volatile LONG marksBeacons = 0;
+void DrawBeacon(const coop_marks::Camera& cam, const Mark& m, int W, int H, float r, float ts, float lh, float margin) {
+    const float w = static_cast<float>(W), h = static_cast<float>(H), hw = w * 0.5f, hh = h * 0.5f;
+    const float top[3] = {m.pos[0], m.pos[1] + kBeaconHeight, m.pos[2]};
+    float fx = 0, fy = 0, fz = 0, tx = 0, ty = 0, tz = 0;
+    coop_marks::ToView(cam, m.pos, fx, fy, fz);
+    coop_marks::ToView(cam, top, tx, ty, tz);
+    float distance = std::sqrt(fx * fx + fy * fy + fz * fz);
+    if (marksView.selfValid) {
+        const float dx = m.pos[0] - marksView.self[0], dy = m.pos[1] - marksView.self[1], dz = m.pos[2] - marksView.self[2];
+        distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+    }
+    const float fade = distance > 40.0f ? std::max(0.35f, 1.0f - (distance - 40.0f) / 60.0f) : 1.0f;
+    const float o = std::max(1.5f, r * 0.18f);
+    // behind the camera, too close, or off the screen: the arrow, as for a capsule
+    const float mid[3] = {m.pos[0], m.pos[1] + kBeaconHeight * 0.5f, m.pos[2]};
+    const coop_marks::Placed at = coop_marks::Place(cam, mid, w, h, margin);
+    if (fz < 0.4f || tz < 0.4f || !at.onScreen) {
+        if (!at.onScreen) {
+            Arrow(at.x, at.y, at.dirX, at.dirY, r, o, Alpha(kMarkEdge, fade));
+            Arrow(at.x, at.y, at.dirX, at.dirY, r, 0.0f, Alpha(m.color, fade));
+        }
+        return;
+    }
+    const float x = hw * (1.0f - fx / fz / cam.tanX);
+    const float footY = hh * (1.0f - fy / fz / cam.tanY), headY = hh * (1.0f - ty / tz / cam.tanY);
+    const float height = footY - headY;
+    if (!(height > 2.0f) || height > h * 3.0f) return;
+    InterlockedIncrement(&marksBeacons);
+    const float half = std::max(1.5f, height * 0.055f);
+    const DWORD now = GetTickCount();
+    const float pulse = 0.5f + 0.5f * std::sin(static_cast<float>(now % 1200u) / 1200.0f * 6.2831853f);
+    // out of the crosshair's way: dimmer when it stands right in the middle
+    float a = fade;
+    if (std::fabs(x - hw) < half * 4.0f && headY < hh && footY > hh) a *= 0.6f;
+    // a beam of light: brightest at the floor, fading toward the top, in kSegments slices
+    constexpr int kSegments = 8;
+    const auto beam = [&](float width, uint32_t color, float alpha) {
+        for (int k = 0; k < kSegments; ++k) {
+            const float y1 = footY - height * static_cast<float>(k) / kSegments, y0 = footY - height * static_cast<float>(k + 1) / kSegments;
+            const float f = 1.0f - 0.75f * (static_cast<float>(k) + 0.5f) / kSegments;
+            Band(x - width, y0, x + width, y1, Alpha(color, alpha * f));
+        }
+    };
+    // the floor: a glowing disc (a flat diamond, twice)
+    const auto disc = [&](float rx, float ry, uint32_t color) {
+        Tri(x - rx, footY, x, footY - ry, x + rx, footY, color);
+        Tri(x - rx, footY, x + rx, footY, x, footY + ry, color);
+    };
+    disc(half * 7.0f, half * 1.6f, Alpha(m.color, a * 0.22f));
+    disc(half * 4.0f, half * 0.9f, Alpha(m.color, a * 0.40f));
+    // Near enough: the Marker itself (coop_marker_model.h), turning slowly in a faint column of
+    // its light. Far off, or when it cannot be drawn: the pillar, which reads better small.
+    const bool model = height >= kModelMinPx && DrawMarkerModel(cam, m, w, h, a, now);
+    // the glow, wide and faint to narrow and strong
+    static const float kGlowWidth[4] = {4.5f, 3.2f, 2.2f, 1.5f}, kGlowAlpha[4] = {0.05f, 0.08f, 0.12f, 0.18f};
+    if (model) {
+        InterlockedIncrement(&marksModels);
+    } else {
+        for (int g = 0; g < 4; ++g) beam(half * kGlowWidth[g], m.color, a * kGlowAlpha[g] * (0.8f + 0.4f * pulse));
+        // the core and its white heart
+        beam(half, m.color, a * (0.75f + 0.2f * pulse));
+        beam(half * 0.35f, 0xFFFFFFFFu, a * (0.55f + 0.35f * pulse));
+    }
+    // sparks rising along it
+    for (int k = 0; k < 3; ++k) {
+        const float t = static_cast<float>((now + static_cast<DWORD>(k) * 600u) % 1800u) / 1800.0f;
+        const float sy = footY - height * t, sx = x + half * 2.6f * std::sin(t * 9.0f + static_cast<float>(k) * 2.1f);
+        Diamond(sx, sy, std::max(1.5f, half * 0.7f), Alpha(0xFFFFFFFFu, a * (1.0f - t)));
+    }
+    // the cap: a diamond in the buff's colour over the beam (the Marker's horns stand there instead)
+    const float cap = half * 2.4f, capY = headY - cap * 1.1f;
+    if (!model) {
+        Diamond(x, capY, cap + o, Alpha(kMarkEdge, a));
+        Diamond(x, capY, cap, Alpha(m.color, a));
+        Diamond(x, capY, cap * 0.45f, Alpha(0xFFFFFFFFu, a * (0.5f + 0.5f * pulse)));
+    }
+    // the name and the distance
+    const float ns = ts * 1.1f;
+    char dist[16] = "";
+    if (marksView.selfValid) std::snprintf(dist, sizeof(dist), "%.0f M", distance);
+    float textY = capY - cap - lh * (dist[0] ? 2.0f : 1.1f);
+    for (const char* line : {static_cast<const char*>(m.text), static_cast<const char*>(dist)}) {
+        if (!line[0]) continue;
+        const float s = line == m.text ? ns : ts * 0.85f, tw = static_cast<float>(TextWidth(line)) * s, lx = x - tw * 0.5f;
+        TextAt(lx + 1.0f, textY + 1.0f, line, Alpha(kMarkShadow, a), s);
+        TextAt(lx, textY, line, line == m.text ? Alpha(m.color, a) : Alpha(kHudText, a), s);
+        textY += lh * 0.95f;
+    }
+}
+// The power-up timers (runtime_coop_buffs.inc, [Buffs] TimerBars): a row per timed buff that
+// runs, top right under the corner: its name and the seconds left in its colour over a bar
+// that empties; the last 5 s pulse.
+struct BuffTimerRow { char name[24]; uint32_t leftMs, totalMs, color; };
+struct BuffTimers { int count; DWORD at; BuffTimerRow rows[6]; };
+SRWLOCK buffTimerLock = SRWLOCK_INIT;
+BuffTimers buffTimerShared{}, buffTimerView{};
+volatile LONG buffTimersVisible = 0, buffTimerFrames = 0;
+void SetBuffTimers(const BuffTimers& t) {
+    AcquireSRWLockExclusive(&buffTimerLock);
+    buffTimerShared = t;
+    ReleaseSRWLockExclusive(&buffTimerLock);
+    InterlockedExchange(&buffTimersVisible, t.count > 0 ? 1 : 0);
+}
+void HideBuffTimers() { InterlockedExchange(&buffTimersVisible, 0); }
+bool TakeBuffTimers() {
+    if (!InterlockedCompareExchange(&buffTimersVisible, 0, 0)) return false;
+    AcquireSRWLockShared(&buffTimerLock);
+    buffTimerView = buffTimerShared;
+    ReleaseSRWLockShared(&buffTimerLock);
+    // between two game ticks the time still runs; a list nobody refreshed for 2 s is stale
+    const DWORD now = GetTickCount(), since = now - buffTimerView.at;
+    if (since > 2000) return false;
+    int live = 0;
+    for (int i = 0; i < buffTimerView.count && i < 6; ++i) {
+        BuffTimerRow r = buffTimerView.rows[i];
+        if (r.leftMs <= since) continue;
+        r.leftMs -= since;
+        buffTimerView.rows[live++] = r;
+    }
+    buffTimerView.count = live;
+    return live > 0;
+}
+void DrawBuffTimers(int W, int H) {
+    const float s = std::max(0.45f, static_cast<float>(H) / 1080.0f * 0.62f), lh = static_cast<float>(font.metrics.lineHeight) * s;
+    const float right = static_cast<float>(W) * 0.975f, barW = static_cast<float>(W) * 0.17f, barH = std::max(3.0f, static_cast<float>(H) * 0.006f);
+    const float ns = s * 0.85f;   // the names a little smaller than the seconds
+    const float o = s < 1.0f ? 1.0f : s;
+    float y = static_cast<float>(H) * 0.16f;
+    const DWORD now = GetTickCount();
+    for (int i = 0; i < buffTimerView.count; ++i) {
+        const BuffTimerRow& r = buffTimerView.rows[i];
+        const float pulse = r.leftMs < 5000 ? 0.55f + 0.45f * std::sin(static_cast<float>(now % 500u) / 500.0f * 6.2831853f) : 1.0f;
+        char secs[16];
+        std::snprintf(secs, sizeof(secs), "%u", static_cast<unsigned>((r.leftMs + 999u) / 1000u));
+        const float sw = static_cast<float>(TextWidth(secs)) * s;
+        const float left = right - barW;
+        // the name at the bar's left end, the seconds at its right end
+        const float nameY = y + lh * (1.0f - 0.85f) * 0.8f;   // on the seconds' baseline
+        TextAt(left + o, nameY + o, r.name, kHudShadow, ns);
+        TextAt(left, nameY, r.name, Alpha(r.color, pulse), ns);
+        // the seconds always show (the bar is wide enough for the longest name next to them)
+        TextAt(right - sw + o, y + o, secs, kHudShadow, s);
+        TextAt(right - sw, y, secs, Alpha(0xFFFFFFFFu, pulse), s);
+        const float by = y + lh * 1.02f, fill = r.totalMs ? barW * std::min(1.0f, static_cast<float>(r.leftMs) / static_cast<float>(r.totalMs)) : 0.0f;
+        Band(left - 1.0f, by - 1.0f, right + 1.0f, by + barH + 1.0f, 0xA0000000u);
+        Band(left, by, left + fill, by + barH, Alpha(r.color, 0.9f * pulse));
+        y = by + barH + lh * 0.45f;
+    }
+    InterlockedIncrement(&buffTimerFrames);
+}
+// The power-up notice: right-aligned with the timers, above them (they start at 16% of the
+// height), its name in the power-up's colour over one line; it fades out in its last half second.
+void DrawCornerNotice(int W, int H) {
+    const DWORD now = GetTickCount();
+    const LONG left = static_cast<LONG>(cornerView.until - now);
+    const float fade = left < 500 ? std::max(0.0f, static_cast<float>(left) / 500.0f) : 1.0f;
+    const float s = std::max(0.45f, static_cast<float>(H) / 1080.0f * 0.62f), lh = static_cast<float>(font.metrics.lineHeight) * s;
+    const float ts = s * 1.35f, o = s < 1.0f ? 1.0f : s;
+    const float right = static_cast<float>(W) * 0.975f;
+    const float tw = static_cast<float>(TextWidth(cornerView.title)) * ts, lw = static_cast<float>(TextWidth(cornerView.line)) * s;
+    const float y = static_cast<float>(H) * 0.035f, lineY = y + lh * 1.45f;
+    const float width = std::max(tw, lw), pad = lh * 0.35f;
+    Band(right - width - pad, y - pad, right + pad, lineY + lh + pad, Alpha(0x8C000000u, fade));
+    TextAt(right - tw + o, y + o, cornerView.title, Alpha(kHudShadow, fade), ts);
+    TextAt(right - tw, y, cornerView.title, Alpha(cornerView.color ? cornerView.color : kBannerTitle, fade), ts);
+    TextAt(right - lw + o, lineY + o, cornerView.line, Alpha(kHudShadow, fade), s);
+    TextAt(right - lw, lineY, cornerView.line, Alpha(0xFFFFFFFFu, fade), s);
+}
 void DrawMarks(int W, int H) {
     coop_marks::Camera cam{};
     if (!CameraNow(cam, W, H)) { InterlockedIncrement(&marksNoCamera); return; }
@@ -1075,6 +1539,10 @@ void DrawMarks(int W, int H) {
                 TextAt(tx, ty, line, line == m.text ? m.color : kHudText, ds);
                 ty += lh * 0.85f;
             }
+            continue;
+        }
+        if (m.kind == kMarkBuff) {
+            DrawBeacon(cam, m, W, H, r, ts, lh, margin);
             continue;
         }
         if (m.kind == kMarkName) {
@@ -1324,6 +1792,7 @@ void DrawFrame(uint32_t device) {
     }
     SetStates(d, desc.width, desc.height);
     if (veilNow) DrawVeil(static_cast<int>(desc.width), static_cast<int>(desc.height));
+    if (vignetteNow) DrawVignette(static_cast<int>(desc.width), static_cast<int>(desc.height));
     if (CurtainUp()) DrawCurtain(static_cast<int>(desc.width), static_cast<int>(desc.height));
     const bool panel = InterlockedCompareExchange(&visible, 0, 0) != 0;
     if (panel) {
@@ -1334,8 +1803,16 @@ void DrawFrame(uint32_t device) {
         DrawPointer(static_cast<int>(InterlockedCompareExchange(&pointerX, 0, 0)), static_cast<int>(InterlockedCompareExchange(&pointerY, 0, 0)));
     if (bannerView.until && static_cast<LONG>(bannerView.until - GetTickCount()) > 0) DrawBanner(static_cast<int>(desc.width), static_cast<int>(desc.height));
     if (noteView.until && static_cast<LONG>(noteView.until - GetTickCount()) > 0) DrawNote();
+    if (cornerView.until && static_cast<LONG>(cornerView.until - GetTickCount()) > 0) DrawCornerNotice(static_cast<int>(desc.width), static_cast<int>(desc.height));
     if (hintView.until && static_cast<LONG>(hintView.until - GetTickCount()) > 0) DrawHint(static_cast<int>(desc.width), static_cast<int>(desc.height));
     if (pageView.until && static_cast<LONG>(pageView.until - GetTickCount()) > 0) DrawPage(static_cast<int>(desc.width), static_cast<int>(desc.height));
+    if (!panel && InterlockedCompareExchange(&gadgetMenuVisible, 0, 0) && !InterlockedCompareExchange(&cameraHidden, 0, 0) && !CurtainUp())
+        DrawGadgetMenu(static_cast<int>(desc.width), static_cast<int>(desc.height));
+    {
+        bool chatNow = chatView.typing;
+        for (int i = 0; i < chatView.count && !chatNow; ++i) chatNow = GetTickCount() - chatView.at[i] < chatView.showMs + 1000;
+        if (chatNow) DrawChat(static_cast<int>(desc.width), static_cast<int>(desc.height));
+    }
     Flush();
     // The panel shows the wave itself; the HUD keeps out of its way. The marks
     // stay under the HUD and away from the curtain, the panel and the banner.
@@ -1344,12 +1821,16 @@ void DrawFrame(uint32_t device) {
     const bool subtitlesNow = !panel && !clean && !CurtainUp() && subtitleView.count > 0 && InterlockedCompareExchange(&subtitlesVisible, 0, 0);
     const bool marksNow = !panel && !clean && !CurtainUp() && !(bannerView.until && static_cast<LONG>(bannerView.until - GetTickCount()) > 0) && marksView.count > 0 &&
                           InterlockedCompareExchange(&marksVisible, 0, 0);
-    if (hudNow || marksNow || subtitlesNow) {
+    const bool timersNow = !panel && !clean && !CurtainUp() && buffTimerView.count > 0 && InterlockedCompareExchange(&buffTimersVisible, 0, 0);
+    const bool skinNow = !panel && !clean && !CurtainUp() && markerSkinView.count > 0 && GetTickCount() - static_cast<DWORD>(InterlockedCompareExchange(&markerSkinAt, 0, 0)) <= 200;
+    if (hudNow || marksNow || subtitlesNow || timersNow || skinNow) {
         VCall<HRESULT>(d, kDevSetSamplerState, 0ul, 5ul, 2ul);   // mag filter linear
         VCall<HRESULT>(d, kDevSetSamplerState, 0ul, 6ul, 2ul);   // min filter linear
+        if (skinNow) DrawMarkerSkin(static_cast<int>(desc.width), static_cast<int>(desc.height));
         if (marksNow) DrawMarks(static_cast<int>(desc.width), static_cast<int>(desc.height));
         if (hudNow) DrawHud(static_cast<int>(desc.width), static_cast<int>(desc.height));
         if (subtitlesNow) DrawSubtitles(static_cast<int>(desc.width), static_cast<int>(desc.height));
+        if (timersNow) DrawBuffTimers(static_cast<int>(desc.width), static_cast<int>(desc.height));
         Flush();
     }
     UnbindBackBuffer(d);
@@ -1412,15 +1893,21 @@ void OnEndScene(safetyhook::Context& ctx) {
         InterlockedExchange(&disabled, 0);
         Line("drawing again after a 30 s pause (%s)", disabledWhy);
     }
-    const bool banner = TakeBanner() | TakeNote();
+    const bool banner = TakeBanner() | TakeNote() | TakeCornerNotice();
     const bool hintUp = TakeHint();
     const bool pageUp = TakePage();
+    const bool chatUp = TakeChat();
     const bool hudUp = TakeHud();
     const bool curtain = CurtainUp();
     const bool marksUp = TakeMarks();
     const bool subtitlesUp = TakeSubtitles();
+    const bool timersUp = TakeBuffTimers();
+    if (!timersUp) buffTimerView.count = 0;
+    const bool gadgetsUp = TakeGadgetMenu();
+    const bool markerSkinUp = TakeMarkerSkin() && !InterlockedCompareExchange(&cameraHidden, 0, 0);
     veilNow = TakeVeil() && !InterlockedCompareExchange(&cameraHidden, 0, 0);
-    if ((!InterlockedCompareExchange(&visible, 0, 0) && !banner && !hintUp && !pageUp && !hudUp && !curtain && !marksUp && !subtitlesUp && !veilNow) ||
+    vignetteNow = TakeVignette() && !InterlockedCompareExchange(&cameraHidden, 0, 0);
+    if ((!InterlockedCompareExchange(&visible, 0, 0) && !banner && !hintUp && !pageUp && !chatUp && !hudUp && !curtain && !marksUp && !subtitlesUp && !timersUp && !veilNow && !vignetteNow && !gadgetsUp && !markerSkinUp) ||
         InterlockedCompareExchange(&disabled, 0, 0)) {
         InterlockedIncrement(&hiddenFrames);
         return;
@@ -1521,5 +2008,8 @@ void WriteDiagnostics(FILE* log) {
                  InterlockedCompareExchange(&marksOnScreen, 0, 0), InterlockedCompareExchange(&marksAtEdge, 0, 0),
                  InterlockedCompareExchange(&marksFovMilli, 0, 0) / 1000.0, InterlockedCompareExchange(&marksAspectMilli, 0, 0) / 1000.0,
                  InterlockedCompareExchange(&marksDrawThread, 0, 0));
+    std::fprintf(log, "shop overlay power-up beacons drawn=%ld as_marker=%ld marker_faults=%ld (marker model %d triangles, CC BY 4.0 thing:3497406)\n",
+                 InterlockedCompareExchange(&marksBeacons, 0, 0), InterlockedCompareExchange(&marksModels, 0, 0),
+                 InterlockedCompareExchange(&marksModelFaults, 0, 0), marker_mesh::kTriangleCount);
 }
 }  // namespace overlay

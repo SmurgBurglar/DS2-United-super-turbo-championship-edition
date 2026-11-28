@@ -2,6 +2,7 @@
 #pragma once
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 
 // The stasis mine's and the heal field's arithmetic: who is in reach, who may be
 // slowed or healed, by how much, and when a charge is back. No game memory here;
@@ -297,6 +298,24 @@ inline uint32_t PulseStepMs(int n, float pulseSeconds) {
     if (n <= 0 || !(pulseSeconds > 0.0f)) return 0;
     const uint32_t step = Ms(pulseSeconds) / static_cast<uint32_t>(n);
     return step < 50 ? 50 : step;
+}
+
+// The gadget menu (held A, the d-pad; runtime_coop_overlay.inc DrawGadgetMenu): three slots in
+// the d-pad's shape, up the turret, left the stasis mine, right the heal field.
+struct MenuSlot {
+    char name[20];
+    char state[24];     // "READY", "PLACED: TAKE BACK", "12 S", "OFF"
+    bool usable;        // ready or placed: the press does something
+    bool picked;        // just pressed (lit up)
+};
+struct Menu {
+    MenuSlot slot[3];   // 0 up, 1 left, 2 right
+};
+inline const char* MenuState(ChargeState s, int secondsLeft, char* out, size_t size) {
+    if (s == ChargeState::Ready) std::snprintf(out, size, "READY");
+    else if (s == ChargeState::Out) std::snprintf(out, size, "PLACED: TAKE BACK");
+    else std::snprintf(out, size, "%d S", secondsLeft);
+    return out;
 }
 
 }  // namespace coop_gadgets

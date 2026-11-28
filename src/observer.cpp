@@ -17,6 +17,8 @@
 #include <string>
 #include <share.h>
 #include "selection.h"
+#include "stats.h"            // [PlayerStats] (runtime_stats.inc)
+#include "coop_stats_sync.h"  // and the host's copy on a partner
 #include "spawner_rules.h"
 #include "extra_spawns.h"
 #include "more_enemies.h"
@@ -160,6 +162,9 @@ bool GlobalDonorAllowed(uint32_t handle);
 // state machine tick; set once it is installed.
 void (*survivalFrameTick)() = nullptr;
 void (*survivalMachineTick)() = nullptr;
+// A Pregnant's brood (runtime_pregnant_brood.inc), on the same tick; set once it is installed.
+void (*broodTick)() = nullptr;
+void (*broodReset)() = nullptr;
 // Called at the level's release points before the pool goes: the director ends
 // its run and puts template values back while the pool is still there.
 void (*survivalLevelEnding)(const char*) = nullptr;
@@ -193,6 +198,7 @@ bool CoopClient() {
 #include "runtime_vent_gate.inc"
 #include "runtime_objective_watch.inc"
 #include "runtime_more_enemies.inc"
+#include "runtime_stats.inc"
 #include "runtime_stream_probe.inc"
 #include "runtime_pool_ownership.inc"
 #include "runtime_navpower.inc"
@@ -213,6 +219,8 @@ bool CoopClient() {
 #include "runtime_stream_watch.inc"
 #include "runtime_zone_unload.inc"
 #include "runtime_survival.inc"
+#include "pregnant_brood.h"
+#include "runtime_pregnant_brood.inc"
 
 // Some templates have a DSNavRoutingComponent without nav routing settings (21
 // walkers in the catalog, among them the ch09 elevator ride's slasher_miner): with
@@ -283,6 +291,14 @@ void OnCreated(SafetyHookContext& ctx) {
         if (!saved.applied) saved.bindResult = 102;
     }
     InterlockedIncrement(ctx.eax ? &created : &failed);
+    // A Pregnant's brood: what the spawner built, by the donor's family when it was swapped,
+    // else by the source's (runtime_pregnant_brood.inc).
+    if (ctx.eax && pregnant_brood::installed) {
+        const bool swapped = saved.status == static_cast<unsigned>(ds2::SelectionStatus::PacketReplaced);
+        const Guid& which = swapped ? saved.guid : saved.original;
+        const auto record = std::lower_bound(pool.begin(), pool.end(), which, [](const auto& r, const Guid& guid) { return r.guid < guid; });
+        if (which != Guid{} && record != pool.end() && record->guid == which) pregnant_brood::NoteCreated(static_cast<uint32_t>(ctx.eax), record->family);
+    }
     // What a forced spawn's caller needs to know beyond the actor.
     if (extraSpawnActive) {
         lastCreatedStatus = saved.status;
@@ -770,6 +786,7 @@ DWORD WINAPI Worker(void* module) {
     perfdiag::Install(log, ini);
     exit_guard::Install(log, ini, directory, frame_cap::installed);
     placement::Install(log, ini);
+    stats::Install(log, ini);   // [PlayerStats]: your guns and suit (runtime_stats.inc)
     if (settings.enabled) {
         if (settings.ventRebinding && !InstallBindingHooks(log)) {
             settings.ventRebinding = false;
@@ -808,6 +825,8 @@ DWORD WINAPI Worker(void* module) {
     // Survival waves on a multiplayer map: needs the selection hook, the pool
     // and the FuncSpawn registry above, so it goes in after them.
     survival_rt::Install(log, directory);
+    pregnant_brood::Install(log, ini);
+    if (pregnant_brood::installed) { broodTick = pregnant_brood::Tick; broodReset = pregnant_brood::Reset; }
     std::fprintf(log, "signature verified; post-create observer installed at %08X\n",
                  static_cast<unsigned>(base + 0xACB2D0));
     std::fflush(log);
@@ -898,6 +917,8 @@ DWORD WINAPI Worker(void* module) {
         if (divider_probe::installed) divider_probe::Flush(log);
         if (listener_guard::installed) listener_guard::WriteDiagnostics(log);
         if (swarm_guard::installed || swarm_guard::collisionInstalled) swarm_guard::WriteDiagnostics(log);
+        stats::WriteDiagnostics(log);
+        pregnant_brood::WriteDiagnostics(log);
         if (guid_redirect::installed) guid_redirect::WriteDiagnostics(log);
         if (loot::installed) loot::WriteDiagnostics(log);
         if (frame_cap::installed) { frame_cap::WriteDiagnostics(log); perfdiag::WriteDiagnostics(log); }
@@ -1115,7 +1136,11 @@ DWORD WINAPI Worker(void* module) {
 // 4 dead; *wave gets the current wave. Any thread.
 extern "C" __declspec(dllexport) int __cdecl DS2Survival_State(int* wave) {
     if (wave) *wave = static_cast<int>(InterlockedCompareExchange(&survival_rt::waveMirror, 0, 0));
-    return static_cast<int>(InterlockedCompareExchange(&survival_rt::stateMirror, 0, 0));
+    const int state = static_cast<int>(InterlockedCompareExchange(&survival_rt::stateMirror, 0, 0));
+    // Super Stasis (27.11. (13)): a wave reads as the break while it runs, so the store opens
+    const LONG end = InterlockedCompareExchange(&survival_rt::superStasisTickEnd, 0, 0);
+    if (state == 2 && end && static_cast<LONG>(GetTickCount() - static_cast<DWORD>(end)) < 0) return 3;
+    return state;
 }
 
 // A co-op client plays the host's seed (0 = back to the INI seed). Game thread only:
@@ -1153,6 +1178,16 @@ extern "C" __declspec(dllexport) int __cdecl DS2Randomizer_SetSessionSeed(unsign
 extern "C" __declspec(dllexport) int __cdecl DS2Randomizer_AdoptSeed(unsigned seed) {
     return DS2Randomizer_SetSessionSeed(seed, seed != 0);
 }
+
+// [PlayerStats] in co-op (coop_stats_sync.h): the host's co-op plugin reads this PC's own settings
+// to send them on; a partner's hands over the host's (null to forget them). Any thread.
+extern "C" __declspec(dllexport) int __cdecl DS2Stats_Settings(void* out, int size) {
+    if (!out || size < static_cast<int>(sizeof(coop_stats_sync::Wire))) return 0;
+    const coop_stats_sync::Wire w = coop_stats_sync::Pack(stats::cfg);
+    std::memcpy(out, &w, sizeof(w));
+    return static_cast<int>(sizeof(w));
+}
+extern "C" __declspec(dllexport) void __cdecl DS2Stats_UseHost(const void* wire, int size) { stats::UseHost(wire, size); }
 
 // For the co-op plugin's arena stream sets: where the living enemies and the spawners they
 // came out of are (x y z each), so their rooms stay loaded. Any thread.
@@ -1232,6 +1267,41 @@ extern "C" __declspec(dllexport) int __cdecl DS2Survival_EscalationFor(int wave,
     int written = 0;
     for (; written < count && written < static_cast<int>(std::size(values)); ++written) out[written] = values[written];
     return written;
+}
+
+// [Curses]: the curse of survival wave `wave` (0 none) and its numbers: Frail, Thick Skin, Poverty,
+// Stasis Jam percent, Horde extra percent (survival_curses.h). Any thread.
+extern "C" __declspec(dllexport) int __cdecl DS2Survival_CurseFor(int wave, int* out, int count) {
+    if (!out || count <= 0 || wave < 0) return 0;
+    return survival_rt::CurseFor(static_cast<unsigned>(wave), out, count);
+}
+
+// 0.191: every curse's share of survival wave `wave`'s enemies (out[c], curse c 1..13; out[0] the
+// wave's own curse, out[14] its level, out[15] the permanent curses). Any thread.
+extern "C" __declspec(dllexport) int __cdecl DS2Survival_CursePercents(int wave, int* out, int count) {
+    if (!out || count <= 0 || wave < 0) return 0;
+    return survival_rt::CursePercents(static_cast<unsigned>(wave), out, count);
+}
+
+// The break after survival wave `wave` in seconds (the co-op plugin's next-wave countdown).
+extern "C" __declspec(dllexport) int __cdecl DS2Survival_PauseSeconds(int wave) {
+    return wave > 0 ? survival_rt::PauseSecondsFor(static_cast<unsigned>(wave)) : 0;
+}
+
+// The time to a survival run's first wave in ms (-1: none counting here), its whole delay in
+// *totalMs (the co-op plugin's first-wave countdown).
+extern "C" __declspec(dllexport) int __cdecl DS2Survival_ArmLeftMs(int* totalMs) {
+    return survival_rt::ArmLeftMs(totalMs);
+}
+
+// See No Evil (the co-op plugin): while a player hides, the director forces no enemy's awareness.
+extern "C" __declspec(dllexport) void __cdecl DS2Survival_SetHidden(int on) {
+    InterlockedExchange(&survival_rt::hiddenPlayers, on ? 1 : 0);
+}
+
+// How many enemies survival wave `wave` brings (the co-op plugin's wave-start message).
+extern "C" __declspec(dllexport) int __cdecl DS2Survival_WaveEnemies(int wave) {
+    return wave > 0 ? survival_rt::PlannedEnemies(static_cast<unsigned>(wave)) : 0;
 }
 
 // In DS2United.asi (DS2COOP_MODULE) ds2coop_main.cpp's DllMain calls this half.

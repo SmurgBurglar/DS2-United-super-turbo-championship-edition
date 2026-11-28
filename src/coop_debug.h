@@ -14,20 +14,20 @@ using ds2checkpoints::kChapters;
 using ds2checkpoints::kCheckpointCount;
 using ds2checkpoints::kCheckpoints;
 
-enum Tab : int { kLevels, kWeapons, kSupplies, kSuits, kCheats, kHost, kTabCount };
+enum Tab : int { kLevels, kWeapons, kSupplies, kSuits, kCheats, kHost, kTest, kTabCount };
 inline const char* TabName(int t) {
-    static const char* const kNames[kTabCount] = {"LEVELS", "WEAPONS", "SUPPLIES", "SUITS", "CHEATS", "HOST"};
+    static const char* const kNames[kTabCount] = {"LEVELS", "WEAPONS", "SUPPLIES", "SUITS", "CHEATS", "HOST", "TEST"};
     return t >= 0 && t < kTabCount ? kNames[t] : "?";
 }
 
 // --- the HOST tab: the director's tools, then the ones every machine applies ---
 enum HostRow : int {
-    kStartRun, kJumpWave, kEndWave, kSpawnEnemy, kHoldDirector, kMaxAlive, kRestartRun, kKillAll,
+    kStartRun, kJumpWave, kEndWave, kSpawnEnemy, kSpawnCount, kHoldDirector, kMaxAlive, kRestartRun, kKillAll,
     kHealAll, kReviveAll, kSupplyAll, kCreditsAll, kGatherAll, kGodAll, kRestartCheckpoint, kHostRowCount
 };
 inline const char* HostRowName(int r) {
     static const char* const kNames[kHostRowCount] = {
-        "Start the run now", "Jump to wave", "End this wave / skip the break", "Spawn next", "Director hold", "Max alive", "Restart the run",
+        "Start the run now", "Jump to wave", "End this wave / skip the break", "Spawn enemy", "Spawn how many", "Director hold", "Max alive", "Restart the run",
         "Kill all enemies", "Heal everyone", "Respawn the downed now", "Supply drop for everyone", "Credits for everyone", "Everyone to me",
         "God mode for everyone", "Restart at the checkpoint"};
     return r >= 0 && r < kHostRowCount ? kNames[r] : "?";
@@ -37,9 +37,9 @@ inline bool HostRowIsDirector(int r) { return r >= kStartRun && r <= kRestartRun
 inline bool HostRowIsEveryone(int r) { return r >= kHealAll && r <= kGodAll; }
 inline bool HostRowNeedsConfirm(int r) { return r == kJumpWave || r == kRestartRun || r == kKillAll || r == kRestartCheckpoint; }
 // The rows Q/E change instead of paging.
-inline bool HostRowHasValue(int r) { return r == kJumpWave || r == kSpawnEnemy || r == kMaxAlive; }
+inline bool HostRowHasValue(int r) { return r == kJumpWave || r == kSpawnEnemy || r == kSpawnCount || r == kMaxAlive; }
 struct HostValues {
-    int wave = 5, family = 0, maxAlive = 0;
+    int wave = 5, family = 0, maxAlive = 0, count = 1;
 };
 // Q/E on a value row; `families` is how many kinds the director offers.
 inline void StepHostValue(HostValues& v, int row, int d, int families) {
@@ -49,6 +49,10 @@ inline void StepHostValue(HostValues& v, int row, int d, int families) {
         if (v.wave > 999) v.wave = 999;
     } else if (row == kSpawnEnemy && families > 0) {
         v.family = ((v.family + d) % families + families) % families;
+    } else if (row == kSpawnCount) {
+        v.count += d;
+        if (v.count < 1) v.count = 1;
+        if (v.count > 10) v.count = 10;
     } else if (row == kMaxAlive) {
         v.maxAlive += d;
         if (v.maxAlive < 0) v.maxAlive = 0;
@@ -70,13 +74,41 @@ inline int EveryoneCommandFor(int row) {
     }
 }
 
-enum Cheat : int { kGodMode, kInfiniteStasis, kShowEnemies, kFullHealth, kRefillStasis, kAddCredits, kAddNodes, kVoiceTest, kCheatCount };
+enum Cheat : int {
+    kGodMode, kInfiniteStasis, kShowEnemies, kPhasingEnemies, kTwitchyEnemies, kFullHealth, kRefillStasis, kAddCredits, kAddNodes, kVoiceTest,
+    kPowerMaxAmmo, kPowerNuke, kPowerDoublePoints, kPowerInvulnerable, kPowerHandCannon, kPowerBerserk, kPowerSuperKinesis, kPowerChaos, kPowerCloak, kTutorialBoxTest, kForceCurse, kSuperKinesisZone, kIconTest, kLimbGlowTest, kCrawlerRider, kModelScale, kCheatCount
+};
 inline const char* CheatName(int c) {
-    static const char* const kNames[kCheatCount] = {"God mode", "Infinite stasis", "Show all enemies", "Full health", "Refill stasis", "Add credits", "Add power nodes",
-                                                    "Voice test"};
+    static const char* const kNames[kCheatCount] = {"God mode", "Infinite stasis", "Show all enemies", "Phasing enemies", "Twitchy enemies", "Full health", "Refill stasis", "Add credits", "Add power nodes",
+                                                    "Voice test", "Power-up: Endless Mag", "Power-up: Super Stasis", "Power-up: Double Points", "Power-up: Invulnerable",
+                                                    "Power-up: Hand Cannon", "Power-up: Berserk", "Power-up: Super Kinesis", "Power-up: Chaos", "Power-up: See No Evil", "Tutorial box test", "Curse", "Super Kinesis zone", "Icon test", "Limb glow test", "Crawler rider", "Model scale (enemy in the aim)"};
     return c >= 0 && c < kCheatCount ? kNames[c] : "?";
 }
-inline bool CheatIsToggle(int c) { return c == kGodMode || c == kInfiniteStasis || c == kShowEnemies; }
+// The power-up rows: the buff (survival_buffs.h numbers), 0 for any other row. The director gives it
+// as if the host had walked into its beacon ([Buffs], DS2Survival_Admin command 8).
+constexpr int CheatBuff(int c) {
+    switch (c) {
+    case kPowerMaxAmmo: return 1;        // survival_buffs::kMaxAmmo
+    case kPowerNuke: return 2;           // kNuke
+    case kPowerDoublePoints: return 3;   // kDoublePoints
+    case kPowerInvulnerable: return 4;   // kInvulnerable
+    case kPowerHandCannon: return 6;     // kHandCannon
+    case kPowerBerserk: return 5;        // kBerserk
+    case kPowerSuperKinesis: return 7;   // kSuperKinesis
+    case kPowerChaos: return 9;          // kChaos
+    case kPowerCloak: return 10;         // kCloak
+    default: return 0;
+    }
+}
+// The spawn's wire value: the kind in the low byte, how many (1..10) in the next.
+constexpr int SpawnValue(int family, int count) { return (family & 0xFF) | ((count < 1 ? 1 : count > 10 ? 10 : count) << 8); }
+constexpr int SpawnFamily(int value) { return value & 0xFF; }
+constexpr int SpawnCount(int value) { return ((value >> 8) & 0xFF) < 1 ? 1 : ((value >> 8) & 0xFF) > 10 ? 10 : ((value >> 8) & 0xFF); }
+constexpr int kAdminBuff = 8;   // DS2Survival_Admin: give a power-up
+constexpr int kAdminBuffHold = 10;   // DS2Survival_Admin: a power-up held on (value buff + 100) or let go (value buff)
+constexpr int kAdminTwitchy = 9;   // DS2Survival_Admin: the curse TWITCHY forced on (1) or off (0)
+constexpr int kAdminCurse = 11;   // DS2Survival_Admin: every survival wave gets curse `value` (survival_curses.h), 0 = the schedule again
+inline bool CheatIsToggle(int c) { return c == kGodMode || c == kInfiniteStasis || c == kShowEnemies || c == kPhasingEnemies || c == kTwitchyEnemies || c == kForceCurse || c == kSuperKinesisZone || c == kIconTest || c == kLimbGlowTest || c == kCrawlerRider; }
 // Usable without a local Isaac of one's own.
 inline bool CheatNeedsNoIsaac(int c) { return CheatIsToggle(c) || c == kVoiceTest; }
 

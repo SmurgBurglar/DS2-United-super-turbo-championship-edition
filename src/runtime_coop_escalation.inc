@@ -5,9 +5,76 @@
 // part of every stasis. The wave is survmusic's: the host's own, or what the
 // host sent a client.
 namespace arena { bool RunningNow(); }   // runtime_coop_arena.inc
+namespace buffs { void EndRound(DWORD now); void ShowBox(const char* title, const char* body, const char* footer, DWORD ms);
+                  void KillWaveStart(LONG w); void RoundStartHands(); void WaveStatsEnd(LONG w); void KillWaveEnd(LONG w, char* out, size_t size); void KillRunEnd(LONG w, char* out, size_t size); }   // runtime_coop_buffs.inc: the power-ups end with the wave
+namespace cursepick { int ClientPicked(uint32_t entity, int curse); }   // runtime_coop_cursepick.inc (0.192)
+namespace buffs { namespace curseicons { void ShowOnCard(const int* curses, int count, DWORD ms); } }   // runtime_coop_buffs.inc (0.200)
 namespace escalation {
 using EscalationFn = int(__cdecl*)(int, int*, int);
+using PauseFn = int(__cdecl*)(int);
+PauseFn pauseFn = nullptr, enemiesFn = nullptr;
+using ArmFn = int(__cdecl*)(int*);
+ArmFn armFn = nullptr;   // DS2Survival_ArmLeftMs: the time to the first wave
+DWORD armSeenAt = 0;     // survmusic went to arming (a partner counts from there)
+// The round's start and end (survmusic's state: 2 a wave, 3 the break, 4 the run over), seen here
+// as the curse is: a card for each, the power-ups ended, the break counted down in the air timer.
+LONG roundState = 0, roundWave = 0;
+DWORD breakStartedAt = 0, breakMs = 0;
+volatile LONG roundCards = 0;
+// The break's time left (0 when no break runs); total: its whole length.
+uint32_t NextWaveLeftMs(DWORD now, uint32_t& total) {
+    total = breakMs;
+    const LONG st = InterlockedCompareExchange(&survmusic::state, 0, 0);
+    if (st == 1) {   // before the first wave: the start delay
+        int whole = 0;
+        const int left = armFn ? armFn(&whole) : -1;
+        total = whole > 0 ? static_cast<uint32_t>(whole) : 0;
+        if (left >= 0) return static_cast<uint32_t>(left);   // this machine's director arms the run
+        if (!total || !armSeenAt) return 0;                   // a partner: from when the host's arming was seen
+        const DWORD gone = now - armSeenAt;
+        return gone >= total ? 0 : total - gone;
+    }
+    if (!breakStartedAt || !breakMs || st != 3) return 0;
+    const DWORD gone = now - breakStartedAt;
+    return gone >= breakMs ? 0 : breakMs - gone;
+}
 EscalationFn escalationFn = nullptr;
+// [Curses] (survival_curses.h): the curse of the running survival wave, as the director's
+// DS2Survival_CurseFor names it for the wave survmusic has (the host's own, or what it sent), and
+// only while that wave runs (survmusic state 2). Frail, Thick Skin, Poverty and Stasis Jam act here.
+EscalationFn curseFn = nullptr;
+volatile LONG curse = 0, frailPercent = 100, thickSkinPercent = 100, povertyPercent = 100, stasisJamPercent = 100;
+// 0.191: curse levels. Every curse's share of the running wave's enemies (DS2Survival_CursePercents:
+// [c] for curse c, [14] the wave curse's level, [15] the permanent curses); a curse acts on the
+// enemies Picked for it (each machine its own share of the enemies it sees). The strengths above
+// (Frail's, Thick Skin's, Stasis Jam's) are the settings, used for the picked enemies.
+EscalationFn curseSharesFn = nullptr;
+volatile LONG curseShare[16]{};
+volatile LONG curseLootRefused = 0;
+extern volatile LONG wave;   // below
+LONG Share(int c) { return c > 0 && c < 14 ? InterlockedCompareExchange(&curseShare[c], 0, 0) : 0; }
+bool Picked(uint32_t entity, int c) {
+    const LONG pct = Share(c);
+    if (!entity || pct <= 0) return false;
+    // 0.192: a partner takes the host's picks (cursepick), while it has a fresh list of them
+    if (network && !IsHost()) {
+        const int host = cursepick::ClientPicked(entity, c);
+        if (host >= 0) return host != 0;
+    }
+    return survival_curses::Picked(entity, c, static_cast<unsigned>(InterlockedCompareExchange(&wave, 0, 0)), static_cast<unsigned>(pct));
+}
+// An enemy from a damage's attacker SafePtr (+0x80; the entity or its +0x10).
+uint32_t AttackerEnemy(const void* damage) {
+    uint32_t attacker = 0;
+    if (!damage || !Read(reinterpret_cast<uintptr_t>(damage) + 0x80, &attacker, 4) || attacker < 0x10010) return 0;
+    for (const uint32_t who : {attacker - 0x10, attacker}) {
+        uint32_t v = 0;
+        if (Read(who, &v, 4) && bot_sense::KindOf(v) != coop_bot::EnemyKind::Unknown) return who;
+    }
+    return 0;
+}
+volatile LONG curseHitsFrail = 0, curseHitsThick = 0, curseStasisCut = 0, curseNotices = 0;
+LONG curseShown = 0, curseShownWave = 0;
 DWORD lookedAt = 0, polledAt = 0;
 volatile LONG wave = 0, level = 0, botDamagePercent = 100, pricePercent = 100, bossResistPercent = 0, enhancedPercent = 0;
 volatile LONG botHitsScaled = 0, bossStasisCut = 0, changes = 0;
@@ -18,8 +85,14 @@ void Tick(DWORD now) {
     polledAt = now;
     if (!escalationFn && now - lookedAt > 5000) {
         lookedAt = now;
-        if (const HMODULE observer = ds2coop::PartnerModule("DS2RandomizerObserver.asi"))
+        if (const HMODULE observer = ds2coop::PartnerModule("DS2RandomizerObserver.asi")) {
             escalationFn = reinterpret_cast<EscalationFn>(GetProcAddress(observer, "DS2Survival_EscalationFor"));
+            curseFn = reinterpret_cast<EscalationFn>(GetProcAddress(observer, "DS2Survival_CurseFor"));
+            curseSharesFn = reinterpret_cast<EscalationFn>(GetProcAddress(observer, "DS2Survival_CursePercents"));
+            pauseFn = reinterpret_cast<PauseFn>(GetProcAddress(observer, "DS2Survival_PauseSeconds"));
+            enemiesFn = reinterpret_cast<PauseFn>(GetProcAddress(observer, "DS2Survival_WaveEnemies"));
+            armFn = reinterpret_cast<ArmFn>(GetProcAddress(observer, "DS2Survival_ArmLeftMs"));
+        }
     }
     const LONG w = mpmap::visit.phase == coop_mpmap::Phase::Arrived || arena::RunningNow() ? InterlockedCompareExchange(&survmusic::wave, 0, 0) : 0;
     int out[5] = {0, 100, 100, 0, 0};
@@ -35,8 +108,136 @@ void Tick(DWORD now) {
     InterlockedExchange(&pricePercent, out[2]);
     InterlockedExchange(&bossResistPercent, out[3]);
     InterlockedExchange(&enhancedPercent, out[4]);
+    // the curse: while a survival wave runs
+    int c[5] = {0, 100, 100, 100, 100};
+    const bool waveRuns = InterlockedCompareExchange(&survmusic::state, 0, 0) == 2;
+    if (curseFn && w > 0 && waveRuns) curseFn(static_cast<int>(w), c, 5);
+    if (!survival_curses::Valid(c[0])) c[0] = 0;
+    int shares[20]{};   // [16..19]: the wave's own curses (0.193: several)
+    if (curseSharesFn && w > 0 && waveRuns) curseSharesFn(static_cast<int>(w), shares, 20);
+    else if (!curseSharesFn && survival_curses::Valid(c[0])) shares[c[0]] = 100;   // an older director: the whole wave
+    for (int i = 0; i < 16; ++i) InterlockedExchange(&curseShare[i], shares[i]);
+    // the strengths always (0.191): who they act on is the pick
+    InterlockedExchange(&frailPercent, c[1] > 0 ? c[1] : 100);
+    InterlockedExchange(&thickSkinPercent, c[2] > 0 ? c[2] : 100);
+    InterlockedExchange(&povertyPercent, c[3] > 0 ? c[3] : 100);
+    InterlockedExchange(&stasisJamPercent, c[4] > 0 ? c[4] : 100);
+    InterlockedExchange(&curse, c[0]);
+    // the round: its start (with its curse) and its end, each on a card
+    const LONG st = InterlockedCompareExchange(&survmusic::state, 0, 0);
+    if (st != roundState || (st == 2 && w != roundWave)) {
+        const LONG was = roundState, wasWave = roundWave;
+        roundState = st;
+        roundWave = w;
+        const DWORD at = GetTickCount();
+        if (st == 2 && w > 0) {
+            buffs::KillWaveStart(w);
+            buffs::RoundStartHands();   // a gun in his hands for the wave
+            char title[64], body[64];
+            const int enemies = enemiesFn ? enemiesFn(static_cast<int>(w)) : 0;
+            char count[24] = "";
+            if (enemies > 0) std::snprintf(count, sizeof(count), "%d ENEMIES", enemies);
+            else std::snprintf(count, sizeof(count), "%s", "THEY ARE COMING");
+            if (c[0]) {
+                std::snprintf(title, sizeof(title), "WAVE %ld", w);
+                int own = 0;
+                for (int i = 16; i < 20; ++i) own += survival_curses::Valid(shares[i]) ? 1 : 0;
+                if (own > 1) {   // 0.193: several curses: their names on the card, each with its share
+                    std::snprintf(body, sizeof(body), "%s - %d CURSES", count, own);
+                    char names[160] = "";
+                    size_t used = 0;
+                    for (int i = 16; i < 20 && used < sizeof(names); ++i)
+                        if (survival_curses::Valid(shares[i]))
+                            used += static_cast<size_t>(std::snprintf(names + used, sizeof(names) - used, "%s%s %d%%", used ? ", " : "", survival_curses::Name(shares[i]), shares[shares[i]]));
+                    buffs::ShowBox(title, body, names, 7000);
+                    buffs::curseicons::ShowOnCard(shares + 16, 4, 7000);   // 0.200: their icons under the card
+                    gate::Event("curse: wave %ld has %d curses: %s", w, own, names);
+                } else {
+                    if (shares[14] > 0)
+                        std::snprintf(body, sizeof(body), "%s - CURSE: %s LV%d %d%%%s", count, survival_curses::Name(c[0]), shares[14], shares[c[0]],
+                                      shares[14] >= 5 ? " FOR GOOD" : "");
+                    else std::snprintf(body, sizeof(body), "%s - CURSE: %s", count, survival_curses::Name(c[0]));
+                    buffs::ShowBox(title, body, survival_curses::Line(c[0]), 6000);
+                    buffs::curseicons::ShowOnCard(&c[0], 1, 6000);   // 0.200: its icon under the card
+                }
+                InterlockedIncrement(&curseNotices);
+                gate::Event("curse: wave %ld is cursed: %s level %d, %d%% of the enemies (%s)", w, survival_curses::Name(c[0]), shares[14], shares[c[0]], survival_curses::Line(c[0]));
+                curseShown = c[0];
+                curseShownWave = w;
+            } else {
+                std::snprintf(title, sizeof(title), "WAVE %ld", w);
+                buffs::ShowBox(title, count, shares[15] > 0 ? "The permanent curses go on" : "", 4000);
+            }
+            if (shares[15] > 0) {
+                char perm[200] = "";
+                size_t used = 0;
+                for (int i = 1; i < 14 && used < sizeof(perm); ++i)
+                    if (shares[i] > 0 && i != c[0]) used += static_cast<size_t>(std::snprintf(perm + used, sizeof(perm) - used, "%s%s %d%%", used ? ", " : "", survival_curses::Name(i), shares[i]));
+                gate::Event("curse: wave %ld permanent curses: %s", w, perm[0] ? perm : "(only the wave's own)");
+            }
+            InterlockedIncrement(&roundCards);
+            breakStartedAt = 0;
+        } else if (st == 1 && was != 1) {
+            armSeenAt = at;   // a run arms: the first wave's countdown (NextWaveLeftMs)
+        } else if (st == 3 && was == 2) {
+            const int pause = pauseFn && w > 0 ? pauseFn(static_cast<int>(w)) : 0;
+            breakStartedAt = at;
+            breakMs = pause > 0 ? static_cast<DWORD>(pause) * 1000u : 0;
+            // the power-ups run on through the break (26.11.); the air meter counts the break down meanwhile
+            char kills[160];
+            buffs::KillWaveEnd(w, kills, sizeof(kills));   // the log and DS2KillStats.txt
+            buffs::WaveStatsEnd(w);                          // the box: one stat of the wave, in 1.5 s
+            InterlockedIncrement(&roundCards);
+            gate::Event("round: wave %ld cleared, a break of %d s (the power-ups run on)", w, pause);
+        } else if (st == 4 && was != 4) {
+            buffs::EndRound(at);
+            breakStartedAt = 0;
+            char title[64], kills[160];
+            const LONG reached = w > wasWave ? w : wasWave;
+            buffs::KillRunEnd(reached, kills, sizeof(kills));
+            std::snprintf(title, sizeof(title), "RUN OVER  -  WAVE %ld", reached);
+            // the box holds two short lines: the kill count there, the whole breakdown on the card
+            char total[48] = "";
+            std::snprintf(total, sizeof(total), "%s", kills);
+            if (char* colon = std::strchr(total, ':')) *colon = 0;
+            for (char* q = total; *q; ++q) if (*q >= 'a' && *q <= 'z') *q = static_cast<char>(*q - 32);
+            buffs::ShowBox(title, total, kills, 8000);
+        }
+    }
+    if (!c[0]) { curseShown = 0; curseShownWave = 0; }
+}
+// From the health hooks' outer call: Frail (this Isaac takes more), Thick Skin (a player's hit on
+// anything else does less).
+float CurseHitFactor(const void* damage, uint32_t component) {
+    // 0.191: Frail: a hit on this Isaac from an enemy of Frail's share; Thick Skin: a player's hit on
+    // an enemy of Thick Skin's share
+    if (!damage || (Share(survival_curses::kFrail) <= 0 && Share(survival_curses::kThickSkin) <= 0)) return 1.0f;
+    uint32_t owner = 0, vtable = 0, attacker = 0;
+    if (!Read(component + hits::kComponentOwner, &owner, 4) || !owner) return 1.0f;
+    if (owner == LocalCampaignPlayer()) {
+        const uint32_t enemy = AttackerEnemy(damage);
+        if (!enemy || !Picked(enemy, survival_curses::kFrail)) return 1.0f;
+        InterlockedIncrement(&curseHitsFrail);
+        return static_cast<float>(InterlockedCompareExchange(&frailPercent, 0, 0)) / 100.0f;
+    }
+    if (Read(owner, &vtable, 4) && vtable == base + placement::kPlayerPrimaryVtableRva) return 1.0f;
+    if (!Picked(owner, survival_curses::kThickSkin)) return 1.0f;
+    Read(reinterpret_cast<uintptr_t>(damage) + 0x80, &attacker, 4);
+    bool byPlayer = false;
+    for (const uint32_t who : {attacker, attacker - 0x10}) {
+        uint32_t v = 0;
+        if (attacker >= 0x10010 && Read(who, &v, 4) && v == base + placement::kPlayerPrimaryVtableRva) byPlayer = true;
+    }
+    if (!byPlayer) return 1.0f;
+    InterlockedIncrement(&curseHitsThick);
+    return static_cast<float>(InterlockedCompareExchange(&thickSkinPercent, 0, 0)) / 100.0f;
 }
 
+bool PovertyRefuses(uint32_t npc) {
+    if (!npc || !Picked(npc, survival_curses::kPoverty)) return false;
+    if (InterlockedIncrement(&curseLootRefused) <= 20) gate::Event("curse: POVERTY: enemy %08X leaves no loot", npc);
+    return true;
+}
 // From the health hooks' outer call: below 1 for a bot's hit on anything that is not a Player.
 float BotHitFactor(const void* damage, uint32_t component) {
     const LONG percent = InterlockedCompareExchange(&botDamagePercent, 0, 0);
@@ -47,7 +248,21 @@ float BotHitFactor(const void* damage, uint32_t component) {
     return static_cast<float>(percent < 0 ? 0 : percent) / 100.0f;
 }
 // From the stasis hook: what is left of a stasis on this entity.
+float BossStasisFactor(uint32_t entity);   // below
 float StasisFactor(uint32_t entity) {
+    // [Curses] Stasis Jam: on every enemy (a player keeps his stasis as it was)
+    const LONG jam = InterlockedCompareExchange(&stasisJamPercent, 0, 0);
+    float jamFactor = 1.0f;
+    if (jam != 100 && entity && Picked(entity, survival_curses::kStasisJam)) {   // 0.191: its share
+        uint32_t v = 0;
+        if (Read(entity, &v, 4) && v != base + placement::kPlayerPrimaryVtableRva) {
+            jamFactor = static_cast<float>(jam < 0 ? 0 : jam) / 100.0f;
+            InterlockedIncrement(&curseStasisCut);
+        }
+    }
+    return jamFactor * BossStasisFactor(entity);
+}
+float BossStasisFactor(uint32_t entity) {
     const LONG resist = InterlockedCompareExchange(&bossResistPercent, 0, 0);
     uint32_t vtable = 0;
     if (resist <= 0 || !entity || !Read(entity, &vtable, 4) || (vtable != base + kHunterVtableRva && vtable != base + kBruteVtableRva)) return 1.0f;
@@ -56,7 +271,8 @@ float StasisFactor(uint32_t entity) {
 }
 unsigned PricePercent() {
     const LONG percent = InterlockedCompareExchange(&pricePercent, 0, 0);
-    return percent > 0 ? static_cast<unsigned>(percent) : 100u;
+    const unsigned base_ = percent > 0 ? static_cast<unsigned>(percent) : 100u;
+    return base_;   // 0.191: Poverty is per enemy now (its share drops no loot: drops::OnDropItem)
 }
 
 // The bot hit scaling needs the health hooks and the boss resistance the stasis
@@ -73,7 +289,7 @@ void Install(FILE* log) {
 }
 void WriteDiagnostics(FILE* log) {
     static LONG last = -1;
-    const LONG sum = level * 7 + botHitsScaled + bossStasisCut * 3;
+    const LONG sum = level * 7 + botHitsScaled + bossStasisCut * 3 + curse * 1000 + curseHitsFrail / 10 + curseHitsThick / 10 + curseStasisCut * 11 + curseNotices * 13;
     if (sum == last) return;
     last = sum;
     std::fprintf(log, "escalation wave=%ld level=%ld bot_damage=%ld%% prices=%ld%% boss_stasis_resist=%ld%% enhanced=%ld%% bot_hits_scaled=%ld boss_stasis_cut=%ld fn=%d\n",
@@ -81,5 +297,8 @@ void WriteDiagnostics(FILE* log) {
                  InterlockedCompareExchange(&pricePercent, 0, 0), InterlockedCompareExchange(&bossResistPercent, 0, 0),
                  InterlockedCompareExchange(&enhancedPercent, 0, 0), InterlockedCompareExchange(&botHitsScaled, 0, 0),
                  InterlockedCompareExchange(&bossStasisCut, 0, 0), escalationFn ? 1 : 0);
+    std::fprintf(log, "curse now=%s frail=%ld%% thick_skin=%ld%% poverty=%ld%% stasis_jam=%ld%% | hits frail=%ld thick=%ld stasis_cut=%ld notices=%ld fn=%d\n",
+                 survival_curses::Valid(curse) ? survival_curses::Name(curse) : "none", frailPercent, thickSkinPercent, povertyPercent, stasisJamPercent, curseHitsFrail,
+                 curseHitsThick, curseStasisCut, curseNotices, curseFn ? 1 : 0);
 }
 }  // namespace escalation
