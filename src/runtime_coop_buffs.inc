@@ -2657,12 +2657,10 @@ void InputFilter() {
     WriteBytes(slot + 0x10, &b, 2);
     if (++regrabStep > 5) {
         InterlockedIncrement(&regrabs);
-        // a second press while holding drops: tries again only where the grab can be seen (tk installed)
-        if (tk::installed && ++regrabTries < 3) { regrabStep = 1; regrabAt = GetTickCount() + 300; }
-        else {
-            regrabStep = 0;
-            if (InterlockedIncrement(&pressLines) <= 300) gate::Event("super kinesis: no grab after the kill of %08X (%d tries)", regrabBody, regrabTries);
-        }
+        // 0.226 (the user: "if no grab follows, it tries again after another 0.3 s: disable that"): one try
+        // only (before: up to two more, 0.3 s apart, where the grab can be seen)
+        regrabStep = 0;
+        if (InterlockedIncrement(&pressLines) <= 300) gate::Event("super kinesis: no grab after the kill of %08X (one try)", regrabBody);
     }
 }
 unsigned& MaskOf(uint32_t entity) {
