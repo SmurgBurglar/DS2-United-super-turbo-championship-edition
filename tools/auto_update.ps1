@@ -1,4 +1,4 @@
-# Dead Space 2 United: automatic updates (0.206). Run by the scheduled task that
+# Dead Space 2 United: automatic updates (0.206; 0.207: every error logged, -UseBasicParsing). Run by the scheduled task that
 # tools\install_auto_update.cmd makes (every 10 minutes); safe to run by hand too.
 #
 # When the update branch on GitHub has a new commit and Dead Space 2 is not running, it downloads
@@ -25,7 +25,7 @@ try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     $headers = @{ "User-Agent" = "ds2united-auto-update"; "Accept" = "application/vnd.github+json" }
     try {
-        $commit = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/$Repo/commits/$Branch" -TimeoutSec 30
+        $commit = Invoke-RestMethod -UseBasicParsing -Headers $headers -Uri "https://api.github.com/repos/$Repo/commits/$Branch" -TimeoutSec 30
     } catch {
         Log "could not ask GitHub for the newest commit: $($_.Exception.Message)"
         exit 0
@@ -36,7 +36,9 @@ try {
     Log "new commit $sha on $Repo/$Branch ($($commit.commit.message.Split("`n")[0])); installed: $(if ($have) { $have } else { 'none' })"
 
     $zip = Join-Path $env:TEMP ("DS2-United-main-auto-" + $sha.Substring(0, 8) + ".zip")
-    Invoke-WebRequest -Headers @{ "User-Agent" = "ds2united-auto-update" } -Uri "https://github.com/$Repo/archive/$sha.zip" -OutFile $zip -TimeoutSec 300
+    # -UseBasicParsing: Windows PowerShell 5.1 otherwise needs Internet Explorer's engine (0.207)
+    Invoke-WebRequest -UseBasicParsing -Headers @{ "User-Agent" = "ds2united-auto-update" } -Uri "https://github.com/$Repo/archive/$sha.zip" -OutFile $zip -TimeoutSec 300
+    Log "downloaded $zip ($([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB): updating"
     if (Get-Process -Name "deadspace2" -ErrorAction SilentlyContinue) { Log "the game started meanwhile: next time"; Remove-Item $zip -Force; exit 0 }
 
     # the updater next to this script's folder (tools\..), the source folder
@@ -54,6 +56,9 @@ try {
     } else {
         Log "the updater ended with $($p.ExitCode): tried again next time"
     }
+} catch {
+    # 0.207: every error goes to the log (0.206 stopped after "new commit" without a word)
+    Log "stopped: $($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))"
 } finally {
     $mutex.ReleaseMutex()
 }
