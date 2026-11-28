@@ -44,6 +44,24 @@ volatile LONG opens = 0, refreshes = 0, joinsAsked = 0, joinsStarted = 0, joinsR
 FILE* logOut = nullptr;
 std::string ini, versionLabel;
 char keyLabel[16] = "";   // the open key as this keyboard layout names it
+// 0.1.3.231 (a German player could not open the browser; the notice named the key "Ö"): VK_OEM_3 is
+// the key left of 1 only on US-style layouts (on a German one it is Ö, and the key left of 1, ^, is
+// VK_OEM_5). The physical key left of 1 (scan code 0x29) opens the browser too, on every layout.
+int leftOf1 = 0;   // its virtual key on the game thread's keyboard layout (0: none, or the same as key)
+void ReadLeftOf1(DWORD now) {
+    static DWORD at = 0;
+    static HKL seen = nullptr;
+    if (at && now - at < 2000) return;
+    at = now ? now : 1;
+    const HKL layout = GetKeyboardLayout(0);
+    if (layout == seen) return;
+    seen = layout;
+    const int vk = static_cast<int>(MapVirtualKeyExA(0x29, MAPVK_VSC_TO_VK, layout));
+    leftOf1 = vk > 0 && vk < 256 && vk != key ? vk : 0;
+    if (leftOf1) focusrate::HideKeyFromGame(leftOf1);
+    gate::Event("server browser: keyboard layout %08X: the key left of 1 is VK %02X%s (the browser key %02X)", static_cast<unsigned>(reinterpret_cast<uintptr_t>(layout)), vk,
+                leftOf1 ? ": it opens the browser too" : "", key);
+}
 
 void Line(const char* format, ...) {
     if (InterlockedIncrement(&lines) > 300) return;
@@ -621,7 +639,7 @@ void EditTick(DWORD now, bool focused) {
     const WORD pad = focused ? focusrate::padhold::Pad() : 0;
     const bool padOk = padEditA.Pressed((pad & focusrate::padhold::kA) != 0), padCancel = padEditB.Pressed((pad & focusrate::padhold::kB) != 0);
     if (keyEdge[VK_RETURN].Pressed(down(VK_RETURN)) || padOk) { Commit(); return; }
-    if (keyEdge[VK_ESCAPE].Pressed(down(VK_ESCAPE)) || keyEdge[key & 0xFF].Pressed(down(key)) || padCancel) {
+    if (keyEdge[VK_ESCAPE].Pressed(down(VK_ESCAPE)) || keyEdge[key & 0xFF].Pressed(down(key)) || (leftOf1 && keyEdge[leftOf1 & 0xFF].Pressed(down(leftOf1))) || padCancel) {
         SetStatus(coop_shop::kStatusInfo, "Cancelled");
         EndEdit();
         return;
@@ -632,7 +650,7 @@ void EditTick(DWORD now, bool focused) {
     const HKL layout = GetKeyboardLayout(thread);
     for (int vk = 0x20; vk < 0xFF; ++vk) {
         // navigation, Windows, F keys, locks, modifiers, browser and media keys, the panel's own key
-        if ((vk >= 0x21 && vk <= 0x2F) || (vk >= 0x5B && vk <= 0x5F) || (vk >= 0x70 && vk <= 0x87) || (vk >= 0x90 && vk <= 0xB9) || vk == key) continue;
+        if ((vk >= 0x21 && vk <= 0x2F) || (vk >= 0x5B && vk <= 0x5F) || (vk >= 0x70 && vk <= 0x87) || (vk >= 0x90 && vk <= 0xB9) || vk == key || vk == leftOf1) continue;
         if (!keyEdge[vk].Pressed(down(vk))) continue;
         const char c = Typed(vk, layout);
         if (c) field.Type(c);
@@ -1053,14 +1071,16 @@ void TickInner() {
     const bool padOk = debugmenu::padAllowed || open;
     focusrate::padhold::Want(focusrate::padhold::kBrowserButton, padHold && padOk && editing == Field::None);
     const bool padToggle = padHold && padXHold.Fired(focusrate::padhold::kBrowserButton, padOk) && focused;
+    ReadLeftOf1(now);
+    const bool keyDown = down(key) || (leftOf1 && down(leftOf1));   // 0.1.3.231: the key left of 1 on any layout
     if (editing == Field::None) {
-        if (toggleEdge.Pressed(down(key)) || padToggle) {
+        if (toggleEdge.Pressed(keyDown) || padToggle) {
             if (padToggle) input.padLast = true;
             if (open) Close(padToggle ? "held X" : "its key");
             else Open(now);
         }
     } else {
-        toggleEdge.was = down(key);
+        toggleEdge.was = keyDown;
     }
     if (!open) {
         if (InterlockedCompareExchange(&focusrate::panelHolds, 0, 0) & 4) focusrate::PanelHolds(4, false);
@@ -1143,7 +1163,9 @@ void Install(FILE* log, const std::string& iniPath) {
     // the exact build (the two link stamps the lobby compares): another build is never joined
     versionLabel = coop_browser::BuildLabel(DS2UNITED_VERSION, lobby::BuildId(), lobby::RandomizerId());
     char name[32] = "";
-    const UINT scan = MapVirtualKeyA(static_cast<UINT>(key), MAPVK_VK_TO_VSC);
+    // 0.1.3.231: the default key is named by its place (the key left of 1, scan code 0x29), not by
+    // what VK_OEM_3 is on this layout (Ö on a German one)
+    const UINT scan = key == 0xC0 ? 0x29u : MapVirtualKeyA(static_cast<UINT>(key), MAPVK_VK_TO_VSC);
     if (!scan || !GetKeyNameTextA(static_cast<LONG>(scan << 16), name, sizeof(name))) std::snprintf(name, sizeof(name), "KEY %d", key);
     std::snprintf(keyLabel, sizeof(keyLabel), "%s", coop_browser::CleanText(name, 12).c_str());
     for (char* c = keyLabel; *c; ++c) if (*c >= 'a' && *c <= 'z') *c = static_cast<char>(*c - 'a' + 'A');
