@@ -759,15 +759,13 @@ void OnRigSmDtor(safetyhook::Context& ctx) {
     if (InterlockedIncrement(&rigLines) <= 60) gate::Event("rig: PlayerUIMainSM %08X let go (tick %lu)", static_cast<uint32_t>(sm), static_cast<unsigned long>(GetTickCount()));
 }
 // This Isaac's RIG menu is up (a live PlayerUIMainSM whose player is him).
+// 0.218: any one made and not let go counts (0.217 also asked for its vtable and its player, and the
+// break still ended with the RIG open the whole break: "rig: ... made" at the break's start, "let go"
+// after the next wave began). Solo and on a client there is only this Isaac's; the log says why.
 bool RigOpen() {
     if (!rigHooked) return false;
-    const uint32_t me = LocalCampaignPlayer();
-    if (!me) return false;
-    for (const volatile LONG& s : rigSms) {
-        const uint32_t sm = static_cast<uint32_t>(InterlockedCompareExchange(const_cast<volatile LONG*>(&s), 0, 0));
-        uint32_t player = 0, vt = 0;
-        if (sm && Read(sm, &vt, 4) && vt == base + 0x17756AC && Read(sm + kRigSmPlayer, &player, 4) && (player == me || player == me + 0x10)) return true;
-    }
+    for (const volatile LONG& s : rigSms)
+        if (InterlockedCompareExchange(const_cast<volatile LONG*>(&s), 0, 0)) return true;
     return false;
 }
 void OnDbAction(safetyhook::Context& ctx) {

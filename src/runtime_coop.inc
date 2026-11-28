@@ -1033,6 +1033,7 @@ namespace chat { void OnPacket(const coop_chat::Packet& p); }   // runtime_coop_
 namespace statsync { void OnHost(const void* data, size_t size); }   // runtime_coop_statsync.inc: the host's Player Stats
 namespace lobby { bool StrangerAllowed(uint32_t ip); }   // runtime_coop_lobby.inc: a published host takes ticketed addresses only
 namespace shop { extern bool open; extern volatile LONG dbPageActionAt; bool DbPageOpen(); void DbPagesForget(); bool RigOpen(); }
+namespace gate { void Event(const char* format, ...); }   // runtime_coop_gate.inc (0.218: survnet's break store line)
 namespace cursepick { void OnPacket(const char* text, size_t size); }   // runtime_coop_cursepick.inc   // runtime_coop_shop.inc: the store panel, the RIG's store page
 namespace survnet {
 constexpr uint32_t kMagic = 0x544E5653;   // 'SVNT'
@@ -1406,7 +1407,14 @@ bool LocalStoreOpen(DWORD now) {
     // closed is forgotten after 3 minutes without an action (the break itself is 40 s)
     if (shop::DbPageOpen() && at && now - static_cast<DWORD>(at) > 180000) shop::DbPagesForget();
     // 0.217: the RIG menu open on any page (its state machine alive) counts too
-    return shop::open || shop::DbPageOpen() || shop::RigOpen() || (at && now - static_cast<DWORD>(at) < 2000);
+    const bool panel = shop::open, page = shop::DbPageOpen(), rig = shop::RigOpen(), recent = at && now - static_cast<DWORD>(at) < 2000;
+    // 0.218: each change logged (the break ended at 20 s with the RIG open: which link failed)
+    static int last = -1;
+    const int state = (panel ? 1 : 0) | (page ? 2 : 0) | (rig ? 4 : 0) | (recent ? 8 : 0);
+    static LONG lines = 0;
+    if (state != last && InterlockedIncrement(&lines) <= 200) gate::Event("break store: panel %d, store page %d, rig %d, recent action %d (tick %lu)", panel, page, rig, recent, static_cast<unsigned long>(now));
+    last = state;
+    return panel || page || rig || recent;
 }
 int StoreOpenAgoMs(DWORD now) {
     const LONG a = InterlockedCompareExchange(&storeLocalAt, 0, 0), b = InterlockedCompareExchange(&storePartnerAt, 0, 0);

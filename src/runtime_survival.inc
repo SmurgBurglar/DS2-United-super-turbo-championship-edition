@@ -6497,10 +6497,12 @@ void TickInner(uint32_t now) {
                 char text[120];
                 std::snprintf(text, sizeof(text), "NOBODY HAS THE RIG STORE OPEN: THE BREAK ENDS EARLY");
                 Notice(text, true);
-                Event("break: %u s in, nobody shopping: notice shown", since / 1000u);
+                Event("break: %u s in, nobody shopping: notice shown (store open %d ms ago by the co-op plugin, %s)", since / 1000u, ago,
+                      storeOpenAgoMs ? "asked" : "DS2Coop_StoreOpenAgoMs NOT found");
             }
             if (since >= cfg.breakEarlyS * 1000u && idle >= cfg.breakIdleS * 1000u) {
-                Event("break ended early: %u s in, nobody had the store open for %u s", since / 1000u, idle / 1000u);
+                Event("break ended early: %u s in, nobody had the store open for %u s (store open %d ms ago by the co-op plugin, %s)", since / 1000u, idle / 1000u, ago,
+                      storeOpenAgoMs ? "asked" : "DS2Coop_StoreOpenAgoMs NOT found");
                 StartWave(run.wave + 1, now);
                 return;
             }
