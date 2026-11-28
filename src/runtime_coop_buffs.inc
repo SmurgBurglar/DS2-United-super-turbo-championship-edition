@@ -3063,12 +3063,25 @@ uint32_t Target(uint32_t me, coop_bot::EnemyKind& kind, float& distance) {
     nearestKind = "none"; nearestWhy = ""; nearestAngle = 1e9f; nearestDistance = 0.0f;
     candCount = 0;
     if (!Read(base + 0x1C1C0A0, &sim, 4) || !sim) return 0;
+    // 0.221: the SimManager's objects, then the director's living enemies not among them (they were
+    // missing from it, 29.11.: attacking, never marked, never taken)
+    static uint32_t objs[4096];
+    unsigned simCount = 0;
     for (uint32_t b = 0; b < 4096; ++b) {
         uint32_t node = 0;
         if (!Read(sim + 0x70 + b * 4, &node, 4)) break;
         for (unsigned guard = 0; node && guard < 64; ++guard) {
-            uint32_t object = 0, vt = 0;
-            if (Read(node + 0x40, &object, 4) && object && Read(object, &vt, 4)) {
+            uint32_t object = 0;
+            if (Read(node + 0x40, &object, 4) && object && simCount < std::size(objs) - 64) objs[simCount++] = object;
+            if (!Read(node + 0x34, &node, 4)) break;
+        }
+    }
+    const unsigned objCount = marks::AddDirectorActors(objs, simCount, std::size(objs), "Super Kinesis");
+    for (unsigned oi = 0; oi < objCount; ++oi) {
+        {
+            const uint32_t object = objs[oi];
+            uint32_t vt = 0;
+            if (Read(object, &vt, 4)) {
                 const auto k = bot_sense::KindOf(vt);
                 // a kind the mod does not know (logged as the nearest when nothing else is: a crawler of
                 // another class?), anything living with health in the aim
@@ -3156,7 +3169,6 @@ uint32_t Target(uint32_t me, coop_bot::EnemyKind& kind, float& distance) {
                     }
                 }
             }
-            if (!Read(node + 0x34, &node, 4)) break;
         }
     }
     return best;

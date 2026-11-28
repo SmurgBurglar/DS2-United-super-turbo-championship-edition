@@ -111,23 +111,76 @@ void WriteUnknown() {
     }
     std::fclose(f);
 }
+// 0.221: the director's living enemies (DS2Survival_LiveActors), appended to `objs` when not in it
+// already: enemies attacking the player were not in the SimManager's buckets (29.11.), so "show all
+// enemies" and Super Kinesis never saw them. Each one found only here is logged once.
+using LiveActorsFn = int(__cdecl*)(uint32_t*, int);
+LiveActorsFn liveActorsFn = nullptr;
+DWORD liveLookedAt = 0;
+uint32_t notInSim[64]{};
+unsigned notInSimCount = 0;
+volatile LONG notInSimTotal = 0;
+unsigned AddDirectorActors(uint32_t* objs, unsigned count, unsigned capacity, const char* who) {
+    if (!liveActorsFn && GetTickCount() - liveLookedAt > 5000) {
+        liveLookedAt = GetTickCount();
+        if (const HMODULE observer = ds2coop::PartnerModule("DS2RandomizerObserver.asi"))
+            liveActorsFn = reinterpret_cast<LiveActorsFn>(GetProcAddress(observer, "DS2Survival_LiveActors"));
+    }
+    if (!liveActorsFn) return count;
+    uint32_t live[64]{};
+    const int n = liveActorsFn(live, 64);
+    for (int i = 0; i < n && count < capacity; ++i) {
+        const uint32_t a = live[i];
+        bool have = false;
+        for (unsigned j = 0; j < count && !have; ++j) have = objs[j] == a;
+        if (have || !a) continue;
+        objs[count++] = a;
+        bool told = false;
+        for (unsigned j = 0; j < notInSimCount && !told; ++j) told = notInSim[j] == a;
+        if (told) continue;
+        if (notInSimCount < std::size(notInSim)) notInSim[notInSimCount++] = a;
+        InterlockedIncrement(&notInSimTotal);
+        uint32_t vt = 0;
+        float h[2]{-1.0f, -1.0f};
+        Read(a, &vt, 4);
+        if (const uint32_t hc = hits::FindHealthComponent(a)) Read(hc + hits::kHealthMax, h, 8);
+        gate::Event("not in the SimManager list (%s): director enemy %08X class %08X (%s), health %.0f of %.0f: taken from the director's list", who, a,
+                    vt ? vt - static_cast<uint32_t>(base) : 0, KindText(bot_sense::KindOf(vt)), h[1], h[0]);
+    }
+    return count;
+}
 void ScanAll(const float* self) {
     uint32_t sim = 0;
     unsigned kept = 0, total = 0;
     Seen found[kAllMost]{};
+    // 0.221: the SimManager's objects first, then the director's living enemies not among them
+    static uint32_t objs[4096];
+    unsigned simCount = 0;
     if (Read(base + 0x1C1C0A0, &sim, 4) && sim) {
         for (uint32_t b = 0; b < 4096; ++b) {
             uint32_t node = 0;
             if (!Read(sim + 0x70 + b * 4, &node, 4)) break;
             for (unsigned guard = 0; node && guard < 64; ++guard) {
-                uint32_t object = 0, vtable = 0;
-                if (Read(node + 0x40, &object, 4) && object && Read(object, &vtable, 4)) {
+                uint32_t object = 0;
+                if (Read(node + 0x40, &object, 4) && object && simCount < std::size(objs) - 64) objs[simCount++] = object;
+                if (!Read(node + 0x34, &node, 4)) break;
+            }
+        }
+    }
+    const unsigned objCount = AddDirectorActors(objs, simCount, std::size(objs), "show all enemies");
+    {
+        for (unsigned oi = 0; oi < objCount; ++oi) {
+            {
+                const uint32_t object = objs[oi];
+                const bool director = oi >= simCount;   // alive by the director's list, whatever its health reads
+                uint32_t vtable = 0;
+                if (Read(object, &vtable, 4)) {
                     const auto kind = bot_sense::KindOf(vtable);
                     float pos[3]{}, health = 0.0f;
                     if (kind == coop_bot::EnemyKind::Unknown && !IsPlayerOrNecroEntity(object) && Read(object + 0xC0, pos, 12) && std::isfinite(pos[0]) &&
                         std::isfinite(pos[1]) && std::isfinite(pos[2]))
                         NoteUnknown(object, vtable, pos, self);
-                    const uint32_t hc = kind != coop_bot::EnemyKind::Unknown && !IsPlayerOrNecroEntity(object) ? hits::FindHealthComponent(object) : 0;
+                    const uint32_t hc = (kind != coop_bot::EnemyKind::Unknown || director) && !IsPlayerOrNecroEntity(object) ? hits::FindHealthComponent(object) : 0;
                     // 0.214: a known kind whose health is not found is unmarked (and out of Super Kinesis) too: once per class
                     if (kind != coop_bot::EnemyKind::Unknown && !IsPlayerOrNecroEntity(object) && !hc) {
                         static uint32_t told[32]{};
@@ -140,7 +193,7 @@ void ScanAll(const float* self) {
                                         vtable - static_cast<uint32_t>(base), object);
                         }
                     }
-                    if (hc && Read(hc + hits::kHealthCurrent, &health, 4) && health > 0.0f && Read(object + 0xC0, pos, 12) && std::isfinite(pos[0]) &&
+                    if (((hc && Read(hc + hits::kHealthCurrent, &health, 4) && health > 0.0f) || director) && Read(object + 0xC0, pos, 12) && std::isfinite(pos[0]) &&
                         std::isfinite(pos[1]) && std::isfinite(pos[2])) {
                         ++total;
                         const float dx = pos[0] - self[0], dy = pos[1] - self[1], dz = pos[2] - self[2];
@@ -155,7 +208,6 @@ void ScanAll(const float* self) {
                         }
                     }
                 }
-                if (!Read(node + 0x34, &node, 4)) break;
             }
         }
     }

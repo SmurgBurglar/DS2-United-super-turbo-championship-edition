@@ -5791,6 +5791,25 @@ int BreakLeftMs(int* totalMs) {
     if (totalMs) *totalMs = static_cast<int32_t>(whole) > 0 ? static_cast<int>(whole) : 0;
     return static_cast<int32_t>(run.pauseUntil - directorNow) > 0 ? static_cast<int>(run.pauseUntil - directorNow) : 0;
 }
+// 0.221: the director's living enemies for the co-op plugin (DS2Survival_LiveActors): "show all
+// enemies" and Super Kinesis walk the SimManager's buckets, and enemies attacking the player were not
+// in them (29.11.: the last-enemy marks, from this list, stood on two; the show-all scan saw "0 of 0").
+// A plain array refreshed each tick, read from any thread.
+volatile LONG liveActors[64]{};
+volatile LONG liveCount = 0;
+void SnapshotLive() {
+    LONG n = 0;
+    if (run.state == State::Wave || run.state == State::Intermission)
+        for (const auto& t : tracked)
+            if (t.actor && n < 64) InterlockedExchange(&liveActors[n++], static_cast<LONG>(t.actor));
+    InterlockedExchange(&liveCount, n);
+}
+int LiveActors(uint32_t* out, int max) {
+    const LONG n = InterlockedCompareExchange(&liveCount, 0, 0);
+    int k = 0;
+    for (LONG i = 0; i < n && k < max; ++i) out[k++] = static_cast<uint32_t>(InterlockedCompareExchange(&liveActors[i], 0, 0));
+    return k;
+}
 int PauseSecondsFor(unsigned wave) {
     const survival::Wave spec = survival::WaveFor(wave, cfg);
     return static_cast<int>(survival::PauseFor(wave, spec.pauseS ? spec.pauseS : cfg.pauseS, cfg));
@@ -6611,6 +6630,7 @@ void Tick(volatile LONG* driverCounter) {
         else { TickInner(now); TwitchTick(now); HeldBuffsTick(now); ChaosTick(now); CloakTick(now); }
         UpdateHud(now);
         AdminInfo(now);
+        SnapshotLive();   // 0.221
     } __except (FaultFilter(GetExceptionInformation())) {
         if (InterlockedIncrement(&tickFaults) <= 20) Event("tick FAULT at %08X (state %s)", lastFaultAddress, StateName(run.state));
         forcedVentSource = nullptr;

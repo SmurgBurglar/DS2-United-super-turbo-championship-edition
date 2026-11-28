@@ -1294,6 +1294,11 @@ extern "C" __declspec(dllexport) int __cdecl DS2Survival_ArmLeftMs(int* totalMs)
     return survival_rt::ArmLeftMs(totalMs);
 }
 
+// 0.221: the director's living enemies (their actors), up to max; the count written.
+extern "C" __declspec(dllexport) int __cdecl DS2Survival_LiveActors(uint32_t* out, int max) {
+    return out && max > 0 ? survival_rt::LiveActors(out, max) : 0;
+}
+
 // 0.213: the break's time left in ms by the director's clock, which stands while the game is
 // paused (-1: no survival break runs here), its whole length in *totalMs (the air timer).
 extern "C" __declspec(dllexport) int __cdecl DS2Survival_BreakLeftMs(int* totalMs) {
