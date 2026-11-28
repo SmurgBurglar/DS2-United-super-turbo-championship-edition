@@ -416,6 +416,32 @@ DWORD WINAPI Start(LPVOID) {
         return 0;
     }
     std::fprintf(logFile, "coop_plugin unpacked image ready after %u s\n", waited);
+    // 0.216: [Debug] DumpImage=1: the unpacked game code and read-only data (base+0x1000 to
+    // base+0x1830000, before any hook of ours) once to plugins\DS2Image.bin, for disassembly on this
+    // PC (the exe on disk is encrypted). Research only; the file stays on the player's PC.
+    if (GetPrivateProfileIntA("Debug", "DumpImage", 0, ini.c_str()) != 0) {
+        const size_t slash = ini.find_last_of("\\/");
+        const std::string path = (slash == std::string::npos ? std::string() : ini.substr(0, slash + 1)) + "DS2Image.bin";
+        if (GetFileAttributesA(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            const uintptr_t from = reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr)) + 0x1000;
+            constexpr size_t kBytes = 0x1830000 - 0x1000;
+            if (FILE* out = _fsopen(path.c_str(), "wb", _SH_DENYWR)) {
+                size_t written = 0;
+                for (size_t at = 0; at < kBytes; at += 0x1000) {
+                    static unsigned char page[0x1000];
+                    SIZE_T got = 0;
+                    if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(from + at), page, sizeof(page), &got) || got != sizeof(page)) std::memset(page, 0xCC, sizeof(page));
+                    written += std::fwrite(page, 1, sizeof(page), out);
+                }
+                std::fclose(out);
+                std::fprintf(logFile, "image dump: %zu bytes from base+0x1000 to %s\n", written, path.c_str());
+            } else {
+                std::fprintf(logFile, "image dump: %s could not be written\n", path.c_str());
+            }
+        } else {
+            std::fprintf(logFile, "image dump: %s is there already\n", path.c_str());
+        }
+    }
     // The frontend stream is opened about 3 s from now, so the native mode
     // row's file redirect cannot wait for InstallDelayMs.
     coop::gamemode::native::EarlyInstall(logFile, ini);

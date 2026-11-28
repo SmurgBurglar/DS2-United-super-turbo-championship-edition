@@ -3136,7 +3136,15 @@ void Tick() {
     const bool kinesis = (b & kMedpackBit) && (b & kAimBit) && focusrate::GameSees();
     const bool pressed = press.Pressed(kinesis);
     // our own press for the grab after a kill is no new pull
-    if (regrabStep) return;
+    // 0.216 (the user: "why are there multiple kinesis activations"): the grab's own held buttons
+    // read as a new press of his when it ended ("the grab after the kill took the body", then at
+    // once "pressed at a exploder" on the same one): after it, the button has to be let go first
+    static bool waitRelease = false;
+    if (regrabStep) { waitRelease = true; return; }
+    if (waitRelease) {
+        if (kinesis) return;
+        waitRelease = false;
+    }
     if (!pressed || !me || !On(survival_buffs::kSuperKinesis) || (!pull && !killSmall)) return;
     InterlockedIncrement(&presses);
     coop_bot::EnemyKind kind = coop_bot::EnemyKind::Unknown;
