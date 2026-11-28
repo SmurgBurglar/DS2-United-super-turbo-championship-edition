@@ -5781,6 +5781,16 @@ int ArmLeftMs(int* totalMs) {
     const uint32_t end = run.armedAt + delay * 1000u;
     return static_cast<int32_t>(end - directorNow) > 0 ? static_cast<int>(end - directorNow) : 0;
 }
+// 0.213: the break's time left by the director's own clock (DS2Survival_BreakLeftMs: the co-op
+// plugin's air timer). The user: the air timer on Isaac's back ran on in the pause menu; it counted
+// the break from when it began by the wall clock, while the director's clock (directorNow) stands
+// still while the game is paused. -1 when no survival break runs on this machine's director.
+int BreakLeftMs(int* totalMs) {
+    if (run.state != State::Intermission || !WaveRun()) return -1;
+    const uint32_t whole = run.pauseUntil - run.stateAt;
+    if (totalMs) *totalMs = static_cast<int32_t>(whole) > 0 ? static_cast<int>(whole) : 0;
+    return static_cast<int32_t>(run.pauseUntil - directorNow) > 0 ? static_cast<int>(run.pauseUntil - directorNow) : 0;
+}
 int PauseSecondsFor(unsigned wave) {
     const survival::Wave spec = survival::WaveFor(wave, cfg);
     return static_cast<int>(survival::PauseFor(wave, spec.pauseS ? spec.pauseS : cfg.pauseS, cfg));

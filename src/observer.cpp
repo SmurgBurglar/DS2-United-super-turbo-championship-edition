@@ -1294,6 +1294,12 @@ extern "C" __declspec(dllexport) int __cdecl DS2Survival_ArmLeftMs(int* totalMs)
     return survival_rt::ArmLeftMs(totalMs);
 }
 
+// 0.213: the break's time left in ms by the director's clock, which stands while the game is
+// paused (-1: no survival break runs here), its whole length in *totalMs (the air timer).
+extern "C" __declspec(dllexport) int __cdecl DS2Survival_BreakLeftMs(int* totalMs) {
+    return survival_rt::BreakLeftMs(totalMs);
+}
+
 // See No Evil (the co-op plugin): while a player hides, the director forces no enemy's awareness.
 extern "C" __declspec(dllexport) void __cdecl DS2Survival_SetHidden(int on) {
     InterlockedExchange(&survival_rt::hiddenPlayers, on ? 1 : 0);

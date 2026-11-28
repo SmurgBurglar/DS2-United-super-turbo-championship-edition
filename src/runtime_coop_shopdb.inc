@@ -509,7 +509,10 @@ void OnDbSpawnInner(safetyhook::Context& ctx) {
     (void)at;
     // UiProbe: every element spawned with this Isaac as its parent, once per GUID, with the caller
     // (26.11.: the tutorial boxes spawn here, parented to Isaac; this tells which code shows them)
-    if (uiTextProbe) {
+    // 0.213: the RIG probe: the first 150 GUIDs spawned with this Isaac as parent are logged too
+    // (with the time: the RIG menu's elements come up as it opens)
+    static LONG rigProbeSpawns = 0;
+    if (uiTextProbe || InterlockedCompareExchange(&rigProbeSpawns, 0, 0) < 150) {
         const uint32_t isaac = LocalCampaignPlayer();
         if (isaac && (args[1] == isaac || args[1] == isaac + 0x10)) {
             static uint32_t seen[200][2]{};
@@ -520,13 +523,14 @@ void OnDbSpawnInner(safetyhook::Context& ctx) {
                 seen[count][0] = guid[0];
                 seen[count][1] = guid[3];
                 ++count;
+                InterlockedIncrement(&rigProbeSpawns);
                 uint32_t slot = 0, pos[4]{};
                 Read(esp + 12, &slot, 4);
                 uint32_t posAt = 0;
                 Read(esp + 16, &posAt, 4);
                 if (posAt) Read(posAt, pos, sizeof(pos));
-                gate::Event("ui probe isaac element: GUID %08X-%08X-%08X-%08X from %08X, slot %08X, position %08X %08X %08X", guid[0], guid[1], guid[2], guid[3], args[0], slot,
-                            pos[0], pos[1], pos[2]);
+                gate::Event("ui probe isaac element: GUID %08X-%08X-%08X-%08X from %08X, slot %08X, position %08X %08X %08X (tick %lu)", guid[0], guid[1], guid[2], guid[3], args[0], slot,
+                            pos[0], pos[1], pos[2], static_cast<unsigned long>(GetTickCount()));
             }
         }
     }
@@ -728,6 +732,23 @@ void DbPagesForget() { for (volatile LONG& s : dbOpenSm) InterlockedExchange(&s,
 void OnDbAction(safetyhook::Context& ctx) {
     InterlockedExchange(&dbPageActionAt, static_cast<LONG>(GetTickCount() | 1));
     uint32_t action = 0;
+    // 0.213: the RIG probe (the user: "the break skips when the rig is open"; only the Database page
+    // is known to the break): each page and action this hook sees, once, the page's class with it,
+    // to tell whether the RIG's other pages pass here too
+    if (Read(static_cast<uint32_t>(ctx.esp) + 0x10, &action, 4)) {
+        static uint32_t seen[120]{};
+        static LONG count = 0;
+        uint32_t vt = 0;
+        Read(static_cast<uint32_t>(ctx.ecx), &vt, 4);
+        const uint32_t key = (vt * 2654435761u) ^ action;
+        bool fresh = true;
+        for (LONG i = 0; i < count && fresh; ++i) fresh = seen[i] != key;
+        if (fresh && count < 120) {
+            seen[count++] = key;
+            gate::Event("rig probe: page %08X (class %08X) action %X", static_cast<uint32_t>(ctx.ecx), vt ? vt - static_cast<uint32_t>(base) : 0, action);
+        }
+    }
+    action = 0;
     if (Read(static_cast<uint32_t>(ctx.esp) + 0x10, &action, 4) && action == 0x17) {
         dbPageOpenedAt = GetTickCount();
         InterlockedCompareExchange(&dbClosedSm, 0, static_cast<LONG>(ctx.ecx));

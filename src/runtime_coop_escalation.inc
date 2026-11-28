@@ -15,6 +15,8 @@ using PauseFn = int(__cdecl*)(int);
 PauseFn pauseFn = nullptr, enemiesFn = nullptr;
 using ArmFn = int(__cdecl*)(int*);
 ArmFn armFn = nullptr;   // DS2Survival_ArmLeftMs: the time to the first wave
+ArmFn breakFn = nullptr;   // 0.213: DS2Survival_BreakLeftMs: the break's time left (stands while paused)
+volatile LONG breakFromDirector = 0, breakFromClock = 0;
 DWORD armSeenAt = 0;     // survmusic went to arming (a partner counts from there)
 // The round's start and end (survmusic's state: 2 a wave, 3 the break, 4 the run over), seen here
 // as the curse is: a card for each, the power-ups ended, the break counted down in the air timer.
@@ -34,7 +36,21 @@ uint32_t NextWaveLeftMs(DWORD now, uint32_t& total) {
         const DWORD gone = now - armSeenAt;
         return gone >= total ? 0 : total - gone;
     }
-    if (!breakStartedAt || !breakMs || st != 3) return 0;
+    if (st != 3) return 0;
+    // 0.213: this machine's director runs the break: its own time left, which stands while the game
+    // is paused (the user: the air timer on Isaac's back ran on in the pause menu) and ends with an
+    // early end. A partner without a break of its own: from when the break was seen, as before.
+    if (breakFn) {
+        int whole = 0;
+        const int left = breakFn(&whole);
+        if (left >= 0) {
+            if (whole > 0) total = static_cast<uint32_t>(whole);
+            InterlockedIncrement(&breakFromDirector);
+            return static_cast<uint32_t>(left);
+        }
+    }
+    if (!breakStartedAt || !breakMs) return 0;
+    InterlockedIncrement(&breakFromClock);
     const DWORD gone = now - breakStartedAt;
     return gone >= breakMs ? 0 : breakMs - gone;
 }
@@ -92,6 +108,8 @@ void Tick(DWORD now) {
             pauseFn = reinterpret_cast<PauseFn>(GetProcAddress(observer, "DS2Survival_PauseSeconds"));
             enemiesFn = reinterpret_cast<PauseFn>(GetProcAddress(observer, "DS2Survival_WaveEnemies"));
             armFn = reinterpret_cast<ArmFn>(GetProcAddress(observer, "DS2Survival_ArmLeftMs"));
+            breakFn = reinterpret_cast<ArmFn>(GetProcAddress(observer, "DS2Survival_BreakLeftMs"));
+            if (escalationFn) gate::Event("escalation: the air timer's break countdown %s", breakFn ? "from the director's clock (stands while paused)" : "by the wall clock (DS2Survival_BreakLeftMs missing)");
         }
     }
     const LONG w = mpmap::visit.phase == coop_mpmap::Phase::Arrived || arena::RunningNow() ? InterlockedCompareExchange(&survmusic::wave, 0, 0) : 0;

@@ -3086,7 +3086,21 @@ void ZonePadTick() {
     ShowBox("SUPER KINESIS ZONE", line, "Aim + d-pad left / right", 2500);
     gate::Event("super kinesis: zone %d (%s) by the d-pad", zoneCheat, ZoneName(zoneCheat));
 }
+// 0.213: the RIG probe: each change of the game's top Flash screen in a level, the first 100 (the
+// user: "the break skips when the rig is open"; whether the RIG shows as a screen at all)
+void RigScreenProbe() {
+    static char last[5] = "?";
+    static int lines = 0;
+    if (lines >= 100) return;
+    char top[5]{};
+    focusrate::padhold::TopName(top);
+    if (std::strcmp(top, last) == 0) return;
+    std::memcpy(last, top, sizeof(last));
+    ++lines;
+    gate::Event("rig probe: top screen %s (tick %lu)", top[0] ? top : "none", static_cast<unsigned long>(GetTickCount()));
+}
 void Tick() {
+    RigScreenProbe();
     ReachTick();
     ZonePadTick();
     StallTick(GetTickCount());
@@ -3232,7 +3246,27 @@ void Tick() {
     bool cutAtKnown = false;
     // 27.11. (7): an exploder's sac (zone 6) has no joint by ZoneOfJoint: its own joints, from the
     // ragdoll's maps, are cut straight off (their joint map dumped once, for the next fix)
-    if (exploder && !(mask & (1u << 6))) {
+    // 0.213: AUTO takes zone 4 first (the user: "make AUTO use zone 4 on exploders"; the debug pad's
+    // forced zone 4 pulled the whole sac: 0.211 "forced zone 4 on a exploder ...: cut (joint 18)"),
+    // cut as the forced zone cuts it; the sac's own joints stay the fallback below
+    if (exploder && !(mask & (1u << 4))) {
+        mask |= 1u << 4;
+        int joint = JointOf(enemy, 4);
+        cutAtKnown = JointWorld(enemy, joint, cutAt);
+        bool cut = joint >= 0 && CutZone(enemy, 4);
+        if (!cut) {
+            int js[4]{};
+            const int n = JointsOfZone(enemy, 4, js, 4, nullptr);
+            for (int i = n - 1; i >= 0 && !cut; --i) {
+                joint = js[i];
+                cutAtKnown = JointWorld(enemy, joint, cutAt);
+                cut = CutJoint(enemy, joint);
+            }
+        }
+        if (cut) { ++cutNow; InterlockedIncrement(&armsCut); InterlockedIncrement(&sacJointCuts); }
+        if (InterlockedIncrement(&pressLines) <= 300) gate::Event("super kinesis: exploder %08X zone 4 (AUTO, joint %d): %s", enemy, joint, cut ? "cut, the sac with it" : "nothing to cut");
+    }
+    if (exploder && !cutNow && !(mask & (1u << 6))) {
         mask |= 1u << 6;
         static bool dumped = false;
         int sac[4]{};
