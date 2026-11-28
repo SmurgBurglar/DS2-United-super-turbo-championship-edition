@@ -2725,6 +2725,7 @@ void Consider(const Candidate& c) {
 // damage; the zone comes off), the enemy's +0x210 (its reaction: the stagger). False when there
 // is no template yet, the zone is gone already or the hit was refused: the cut instead.
 bool pullByHit = true;
+bool pullFullHit = true;   // 0.215: [Buffs] SuperKinesisPullFullHit
 volatile LONG hitPulls = 0, hitRefused = 0, hitFaults = 0;
 uint32_t lastPullVictim = 0;   // the stats count a pull's hit as kinesis (killstats)
 float pullDamage = 25.0f;   // [Buffs] SuperKinesisPullDamage (the floor of a tear's damage now)
@@ -2787,6 +2788,32 @@ bool HitZone(uint32_t entity, uint32_t zone, uint32_t me) {
     std::memset(hitDd, 0, sizeof(hitDd));
     const uint32_t to = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(hitDd));
     for (uint32_t o : {0x00u, 0x54u, 0x5Cu, 0x60u, 0x64u, 0x68u, 0x6Cu, 0x70u, 0x74u, 0x78u, 0x90u}) std::memcpy(hitDd + o, hitmsg::tmpl + o, 4);
+    // 0.215 (the user: "limbs being pulled from enemies still does not stagger them"; staggered=0 in
+    // every log): a gun shot that takes a limb off staggers, this hit took it off without. Every
+    // plain word of the gun hit now (SuperKinesisPullFullHit): not a pointer (a readable address, its
+    // gun +0x84 and the pointers into itself among them, the kinesis trouble of 26.11.), not what is
+    // set below. Logged once: which words came and which were left out.
+    if (pullFullHit) {
+        static bool told = false;
+        char kept[0x100 / 4 + 1]{};
+        for (uint32_t o = 4; o < hitmsg::kTemplateBytes; o += 4) {
+            uint32_t v = 0, probe = 0;
+            std::memcpy(&v, hitmsg::tmpl + o, 4);
+            const bool setBelow = (o >= 0x40 && o <= 0x4C) || o == 0x50 || o == 0x58 || o == 0x80 || o == 0x84 || o == 0x94;
+            const bool pointer = v >= 0x10000 && Read(v, &probe, 4);
+            kept[o / 4] = setBelow ? 's' : pointer ? 'p' : v ? 'c' : '0';
+            if (!setBelow && !pointer) std::memcpy(hitDd + o, &v, 4);
+        }
+        kept[0] = 'v';
+        if (!told) {
+            told = true;
+            gate::Event("super kinesis: pull hit template (v class, c copied, 0 zero, p pointer left out, s set by the pull): %s", kept);
+            for (int row = 0; row < 0x100 / 4; row += 8) {
+                const uint32_t* w = reinterpret_cast<const uint32_t*>(hitmsg::tmpl) + row;
+                gate::Event("    pull hit template +%02X %08X %08X %08X %08X %08X %08X %08X %08X", row * 4, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
+            }
+        }
+    }
     coop_bot::Vec3 at{};
     bot_sense::Pos(entity, at);
     const float where[3] = {at.x, at.y + 1.2f, at.z};
@@ -3335,6 +3362,7 @@ void Install(const std::string& file) {
     const int r = static_cast<int>(GetPrivateProfileIntA("Buffs", "SuperKinesisRange", 25, file.c_str()));
     range = static_cast<float>(r < 3 ? 3 : r > 40 ? 40 : r);
     pullByHit = GetPrivateProfileIntA("Buffs", "SuperKinesisPullByHit", 1, file.c_str()) != 0;
+    pullFullHit = GetPrivateProfileIntA("Buffs", "SuperKinesisPullFullHit", 1, file.c_str()) != 0;
     minLaunchPower = static_cast<float>(GetPrivateProfileIntA("Buffs", "SuperKinesisLaunchPower", 150, file.c_str()));
     superKinesisMin = static_cast<float>(GetPrivateProfileIntA("Buffs", "SuperKinesisMinDamage", 20, file.c_str()));
     pullDamage = static_cast<float>(GetPrivateProfileIntA("Buffs", "SuperKinesisPullDamage", 25, file.c_str()));
