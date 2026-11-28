@@ -15,6 +15,9 @@
 //   Super Kinesis  the player who took it (only him) does 8x damage with what he throws by
 //                  kinesis ([Buffs] SuperKinesisDamage; the hit's INFLICTOR_TK_DAMAGE flag)
 //                  for DurationSeconds.
+//   Repellant      the player who took it (only him): every enemy within 3 m of his Isaac dies,
+//                  thrown off as by a kinesis hit ([Buffs] RepellantMeters, RepellantForce), for
+//                  DurationSeconds (0.222).
 //   Power Node     the player who took it (only him) gets one weapon upgrade free at the store
 //                  (a real power node in his inventory). Not one of the random power-ups: any enemy's death
 //                  may leave one ([Buffs] PowerNodePercent, 0.5).
@@ -25,10 +28,10 @@
 
 namespace survival_buffs {
 
-enum Buff : uint8_t { kNone = 0, kMaxAmmo = 1, kNuke = 2, kDoublePoints = 3, kInvulnerable = 4, kBerserk = 5, kHandCannon = 6, kSuperKinesis = 7, kPowerNode = 8, kChaos = 9, kCloak = 10, kBuffEnd = 11 };
+enum Buff : uint8_t { kNone = 0, kMaxAmmo = 1, kNuke = 2, kDoublePoints = 3, kInvulnerable = 4, kBerserk = 5, kHandCannon = 6, kSuperKinesis = 7, kPowerNode = 8, kChaos = 9, kCloak = 10, kRepellant = 11, kBuffEnd = 12 };
 // the random power-ups (Pick, the weights; weight i is buff i+1); the Power Node (8) drops on its own
 // roll: its weight stays 0
-constexpr unsigned kBuffCount = 10;
+constexpr unsigned kBuffCount = 11;   // 0.222: + Repellant
 constexpr unsigned kMaxDrops = 8;
 
 inline bool Valid(int b) { return b >= kMaxAmmo && b < kBuffEnd; }
@@ -44,6 +47,7 @@ inline const char* Name(int b) {
     case kPowerNode: return "POWER NODE";
     case kChaos: return "CHAOS";
     case kCloak: return "SEE NO EVIL";
+    case kRepellant: return "REPELLANT";
     default: return "?";
     }
 }
@@ -59,6 +63,7 @@ inline const char* Line(int b) {
     case kPowerNode: return "One free weapon upgrade at the store";
     case kChaos: return "The enemies turn on each other";
     case kCloak: return "The enemies cannot see you...Mostly";
+    case kRepellant: return "Nothing gets within 3 m of you";
     default: return "";
     }
 }
@@ -75,12 +80,13 @@ inline uint32_t Color(int b) {
     case kPowerNode: return 0xFF7FD8FFu;
     case kChaos: return 0xFF8E2DE2u;   // purple
     case kCloak: return 0xFFB8C4D0u;   // pale steel
+    case kRepellant: return 0xFFFF8C1Au;   // orange
     default: return 0xFFFFFFFFu;
     }
 }
-inline bool Timed(int b) { return b == kNuke || b == kCloak || b == kChaos || b == kMaxAmmo || b == kDoublePoints || b == kInvulnerable || b == kBerserk || b == kHandCannon || b == kSuperKinesis; }
+inline bool Timed(int b) { return b == kRepellant || b == kNuke || b == kCloak || b == kChaos || b == kMaxAmmo || b == kDoublePoints || b == kInvulnerable || b == kBerserk || b == kHandCannon || b == kSuperKinesis; }
 // Only the player who took it gets it; the others are told who did.
-inline bool Personal(int b) { return b == kCloak || b == kHandCannon || b == kBerserk || b == kSuperKinesis || b == kPowerNode; }
+inline bool Personal(int b) { return b == kRepellant || b == kCloak || b == kHandCannon || b == kBerserk || b == kSuperKinesis || b == kPowerNode; }
 // No damage reaches the player while one of these runs.
 inline bool Shields(int b) { return b == kInvulnerable; }
 
@@ -95,7 +101,7 @@ struct Config {
     unsigned ammoPerGun = 4;       // Max Ammo: ammo pickups per gun carried
     unsigned handCannonMs = 30000; // Hand Cannon: how long the taker keeps it
     unsigned superStasisMs = 20000; // Super Stasis: how long every enemy stays frozen
-    unsigned weights[kBuffCount] = {2, 2, 3, 0, 2, 2, 2, 0, 2, 2};   // Super Stasis (Nuke's slot) 2, 27.11. (13)   // ..., Chaos, Cloak   // ... Super Kinesis, (Power Node: own roll), Chaos   // Endless Mag in Max Ammo's slot (26.11.)   // Max Ammo, Nuke, Invulnerable off (25.11.)   // Max Ammo, Nuke, Double Points, Invulnerable, Berserk, Hand Cannon, Super Kinesis
+    unsigned weights[kBuffCount] = {2, 2, 3, 0, 2, 2, 2, 0, 2, 2, 2};   // 0.222: Repellant 2   // Super Stasis (Nuke's slot) 2, 27.11. (13)   // ..., Chaos, Cloak   // ... Super Kinesis, (Power Node: own roll), Chaos   // Endless Mag in Max Ammo's slot (26.11.)   // Max Ammo, Nuke, Invulnerable off (25.11.)   // Max Ammo, Nuke, Double Points, Invulnerable, Berserk, Hand Cannon, Super Kinesis
     float berserkMelee = 8.0f;     // Berserk: melee damage times this
     float meleeDropBoost = 3.0f;   // a melee kill's drop chance times this (not a berserker's)
     float superKinesis = 8.0f;     // Super Kinesis: kinesis damage times this

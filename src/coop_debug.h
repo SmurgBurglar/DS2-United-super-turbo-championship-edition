@@ -76,12 +76,12 @@ inline int EveryoneCommandFor(int row) {
 
 enum Cheat : int {
     kGodMode, kInfiniteStasis, kShowEnemies, kPhasingEnemies, kTwitchyEnemies, kFullHealth, kRefillStasis, kAddCredits, kAddNodes, kVoiceTest,
-    kPowerMaxAmmo, kPowerNuke, kPowerDoublePoints, kPowerInvulnerable, kPowerHandCannon, kPowerBerserk, kPowerSuperKinesis, kPowerChaos, kPowerCloak, kTutorialBoxTest, kForceCurse, kSuperKinesisZone, kIconTest, kLimbGlowTest, kCrawlerRider, kModelScale, kCheatCount
+    kPowerMaxAmmo, kPowerNuke, kPowerDoublePoints, kPowerInvulnerable, kPowerHandCannon, kPowerBerserk, kPowerSuperKinesis, kPowerChaos, kPowerCloak, kPowerRepellant, kTutorialBoxTest, kForceCurse, kSuperKinesisZone, kIconTest, kLimbGlowTest, kCrawlerRider, kModelScale, kCheatCount
 };
 inline const char* CheatName(int c) {
     static const char* const kNames[kCheatCount] = {"God mode", "Infinite stasis", "Show all enemies", "Phasing enemies", "Twitchy enemies", "Full health", "Refill stasis", "Add credits", "Add power nodes",
                                                     "Voice test", "Power-up: Endless Mag", "Power-up: Super Stasis", "Power-up: Double Points", "Power-up: Invulnerable",
-                                                    "Power-up: Hand Cannon", "Power-up: Berserk", "Power-up: Super Kinesis", "Power-up: Chaos", "Power-up: See No Evil", "Tutorial box test", "Curse", "Super Kinesis zone", "Icon test", "Limb glow test", "Crawler rider", "Model scale (enemy in the aim)"};
+                                                    "Power-up: Hand Cannon", "Power-up: Berserk", "Power-up: Super Kinesis", "Power-up: Chaos", "Power-up: See No Evil", "Power-up: Repellant", "Tutorial box test", "Curse", "Super Kinesis zone", "Icon test", "Limb glow test", "Crawler rider", "Model scale (enemy in the aim)"};
     return c >= 0 && c < kCheatCount ? kNames[c] : "?";
 }
 // The power-up rows: the buff (survival_buffs.h numbers), 0 for any other row. The director gives it
@@ -97,6 +97,7 @@ constexpr int CheatBuff(int c) {
     case kPowerSuperKinesis: return 7;   // kSuperKinesis
     case kPowerChaos: return 9;          // kChaos
     case kPowerCloak: return 10;         // kCloak
+    case kPowerRepellant: return 11;     // kRepellant (0.222)
     default: return 0;
     }
 }

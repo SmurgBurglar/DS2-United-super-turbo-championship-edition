@@ -186,7 +186,7 @@ static void Settings() {
     assert(c.buffs.weights[kHandCannon - 1] == 9 && c.buffs.handCannonMs == 45000);
     c = survival::ParseConfig("[Survival]\nEnabled=1\n[Wave1]\nEnemies=Slasher*2\n[Buffs]\nDropChance=12.5\nBerserk=7\nSuperStasis=0\nMaxOnMap=99\nVersus=1\nMeleeOnly=1\n");
     assert(c.buffs.meleeOnly && c.buffs.dropPercent == 12.5f && c.buffs.weights[kBerserk - 1] == 7 && c.buffs.weights[kNuke - 1] == 0 && c.buffs.maxOnMap == kMaxDrops && c.buffs.versus);
-    c = survival::ParseConfig("[Survival]\nEnabled=1\n[Wave1]\nEnemies=Slasher*2\n[Buffs]\nEndlessMag=0\nSuperStasis=0\nDoublePoints=0\nInvulnerable=0\nBerserk=0\nHandCannon=0\nSuperKinesis=0\nChaos=0\nSeeNoEvil=0\n");
+    c = survival::ParseConfig("[Survival]\nEnabled=1\n[Wave1]\nEnemies=Slasher*2\n[Buffs]\nEndlessMag=0\nSuperStasis=0\nDoublePoints=0\nInvulnerable=0\nBerserk=0\nHandCannon=0\nSuperKinesis=0\nChaos=0\nSeeNoEvil=0\nRepellant=0\n");
     assert(!c.buffs.enabled);
     std::printf("settings ok\n");
 }

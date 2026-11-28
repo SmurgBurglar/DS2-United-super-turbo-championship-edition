@@ -908,6 +908,7 @@ const char* ShortName(int buff) {
     case survival_buffs::kBerserk: return "BERSERK";
     case survival_buffs::kHandCannon: return "CANNON";
     case survival_buffs::kSuperKinesis: return "KINESIS";
+    case survival_buffs::kRepellant: return "REPEL";
     default: return survival_buffs::Name(buff);
     }
 }   // [Buffs] AirTimer: 1 as a vacuum (SetHasAir), 2 the counter alone (no vacuum: no gasps, no helmet)
@@ -1602,6 +1603,7 @@ void __fastcall OnTutorialUpdate(void* message, void*, uint32_t time, uint32_t p
     tutorialHook.thiscall<void>(message, time, parent, offset);
 }
 namespace superk { void Install(const std::string& file); }   // below: Super Kinesis on living enemies
+namespace repel { void Install(const std::string& file); }    // below: Repellant (0.222)
 namespace pick { void Install(FILE* log, const std::string& file); }   // below: what kinesis takes
 namespace hide { void InstallLocalPlayer(FILE* log); }   // below: See No Evil keeps Isaac the local player
 bool chaosBrawl = true;   // [Buffs] ChaosBrawl (ChaosBrawlTick, below)
@@ -1644,6 +1646,7 @@ void Install(FILE* log, const std::string& ini) {
     hook_site::InstallMid(log, uiProbeOn ? "UI function calls (ui probe: the game's help boxes; the screen shown)" : "UI function calls (the screen shown: controller holds)",
                           base + kUiCallRva, kUiCallHead, sizeof(kUiCallHead), OnUiCall, uiHook);
     superk::Install(file);
+    repel::Install(file);   // 0.222
     beacon::Install(file);
     curseicons::cardOn = GetPrivateProfileIntA("Buffs", "CurseIcons", 1, file.c_str()) != 0;   // 0.200: icons under the curse card
     pick::Install(log, file);
@@ -3464,6 +3467,108 @@ void Install(const std::string& file) {
     staggerMs = static_cast<DWORD>(st < 0 ? 0 : st > 5000 ? 5000 : st);
 }
 }  // namespace superk
+// 0.222: REPELLANT (the user: "a buff that kills and throws enemies within 3 m of Isaac as if they
+// were thrown with kinesis"). While it runs for this Isaac, every 0.1 s each living enemy within
+// RepellantMeters (the SimManager's and the director's) takes one killing hit the way the game takes
+// a kinesis hit: the last gun hit's template (hitmsg), marked as his kinesis (inflictor 0x40000),
+// aimed straight away from Isaac (the hit's direction +0x70, a little upward) with RepellantForce
+// (+0x7C, 5 on a gun shot), through superk::CallHit (the game's whole handler, the hit reaction with
+// it). No template yet (no gun hit this session): the health set to 0 instead (no throw).
+// Never the unkillable ones (the Ubermorph, bosses, nests, tentacles, Guardians).
+namespace repel {
+float meters = 3.0f, force = 40.0f;
+volatile LONG hits = 0, quiet = 0, refused = 0, lines = 0;
+DWORD lastAt = 0;
+alignas(16) unsigned char dd[hitmsg::kTemplateBytes];
+bool Killable(coop_bot::EnemyKind k) {
+    using EK = coop_bot::EnemyKind;
+    return k != EK::Unknown && k != EK::Hunter && k != EK::Boss && k != EK::Nest && k != EK::GuardianTentacle && k != EK::Guardian;
+}
+void Strike(uint32_t me, uint32_t enemy, coop_bot::EnemyKind kind, const coop_bot::Vec3& mine, const coop_bot::Vec3& at, uint32_t hc, float health) {
+    bool done = false;
+    if (hitmsg::haveTemplate) {
+        std::memset(dd, 0, sizeof(dd));
+        for (uint32_t o : {0x00u, 0x54u, 0x5Cu, 0x60u, 0x64u, 0x68u, 0x6Cu, 0x90u}) std::memcpy(dd + o, hitmsg::tmpl + o, 4);
+        coop_bot::Vec3 dir = coop_bot::Sub(at, mine);
+        dir.y = 0.0f;
+        float len = coop_bot::Length(dir);
+        if (len < 0.01f) { dir = {1.0f, 0.0f, 0.0f}; len = 1.0f; }
+        dir = coop_bot::Scale(dir, 1.0f / len);
+        dir.y = 0.35f;   // up a little: thrown off, not into the floor
+        dir = coop_bot::Scale(dir, 1.0f / coop_bot::Length(dir));
+        const float where[4] = {at.x, at.y + 1.0f, at.z, 1.0f};
+        const float d[3] = {dir.x, dir.y, dir.z};
+        const float amount = health + 100.0f;
+        int joint = superk::JointOf(enemy, 10);
+        const uint32_t part = joint >= 0 ? static_cast<uint32_t>(joint) : 0u, attacker = me + 0x10, inflictor = kTkInflictor;
+        std::memcpy(dd + 0x40, where, 16);
+        std::memcpy(dd + 0x50, &amount, 4);
+        std::memcpy(dd + 0x58, &part, 4);
+        std::memcpy(dd + 0x70, d, 12);
+        std::memcpy(dd + 0x7C, &force, 4);
+        std::memcpy(dd + 0x80, &attacker, 4);
+        std::memcpy(dd + 0x94, &inflictor, 4);
+        const int r = superk::CallHit(enemy, hc, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(dd)));
+        float after = 1.0f;
+        Read(hc + hits::kHealthCurrent, &after, 4);
+        done = r == 1 && !(after > 0.0f);
+        if (done) InterlockedIncrement(&hits);
+        if (InterlockedIncrement(&lines) <= 40)
+            gate::Event("repellant: %s %08X at %.1f m: kinesis hit %s (health %.0f -> %.0f, force %.0f)", superk::KindName(kind), enemy, coop_bot::Distance(at, mine),
+                        r == 1 ? "taken" : r == 0 ? "refused" : "FAULT", health, after, force);
+    }
+    if (!done) {
+        if (hits::CallSetHealth(hc, 0.0f)) {
+            InterlockedIncrement(&quiet);
+            if (InterlockedIncrement(&lines) <= 40)
+                gate::Event("repellant: %s %08X killed by its health (%s)", superk::KindName(kind), enemy, hitmsg::haveTemplate ? "the hit did not kill it" : "no gun hit yet to copy: no throw");
+        } else {
+            InterlockedIncrement(&refused);
+        }
+    }
+    killstats::Note(me, kTkInflictor, enemy);
+}
+void Tick(DWORD now) {
+    if (!On(survival_buffs::kRepellant) || now - lastAt < 100) return;
+    lastAt = now;
+    const uint32_t me = LocalCampaignPlayer();
+    coop_bot::Vec3 mine{};
+    if (!me || !bot_sense::Pos(me, mine)) return;
+    uint32_t sim = 0;
+    if (!Read(base + 0x1C1C0A0, &sim, 4) || !sim) return;
+    static uint32_t objs[4096];
+    unsigned n = 0;
+    for (uint32_t b = 0; b < 4096; ++b) {
+        uint32_t node = 0;
+        if (!Read(sim + 0x70 + b * 4, &node, 4)) break;
+        for (unsigned guard = 0; node && guard < 64; ++guard) {
+            uint32_t object = 0;
+            if (Read(node + 0x40, &object, 4) && object && n < std::size(objs) - 64) objs[n++] = object;
+            if (!Read(node + 0x34, &node, 4)) break;
+        }
+    }
+    n = marks::AddDirectorActors(objs, n, std::size(objs), "Repellant");
+    for (unsigned i = 0; i < n; ++i) {
+        const uint32_t e = objs[i];
+        uint32_t vt = 0;
+        if (!Read(e, &vt, 4)) continue;
+        const auto k = bot_sense::KindOf(vt);
+        if (!Killable(k) || IsPlayerOrNecroEntity(e)) continue;
+        coop_bot::Vec3 at{};
+        if (!bot_sense::Pos(e, at) || coop_bot::Distance(at, mine) > meters) continue;
+        const uint32_t hc = hits::FindHealthComponent(e);
+        float health = 0.0f;
+        if (!hc || !Read(hc + hits::kHealthCurrent, &health, 4) || !(health > 0.0f)) continue;
+        Strike(me, e, k, mine, at, hc, health);
+    }
+}
+void Install(const std::string& file) {
+    const int m = static_cast<int>(GetPrivateProfileIntA("Buffs", "RepellantMeters", 3, file.c_str()));
+    meters = static_cast<float>(m < 1 ? 1 : m > 10 ? 10 : m);
+    const int f = static_cast<int>(GetPrivateProfileIntA("Buffs", "RepellantForce", 40, file.c_str()));
+    force = static_cast<float>(f < 1 ? 1 : f > 200 ? 200 : f);
+}
+}  // namespace repel
 namespace killstats {
 bool PulledNow(uint32_t victim) { return victim && victim == superk::lastPullVictim && GetTickCount() - superk::lastPullAt < 2000; }
 }  // namespace killstats
@@ -5054,6 +5159,7 @@ void Tick(DWORD now) {
     WaveStatsTick(now);
     CannonTick(now);
     superk::Tick();
+    repel::Tick(GetTickCount());   // 0.222: Repellant
     VignetteTick(now);
     TimerTick(now);
     AirTick(now);
