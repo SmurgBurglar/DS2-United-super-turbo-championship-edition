@@ -1910,12 +1910,48 @@ float fallLast[3]{};
 DWORD fallSampleAt = 0, stillSince = 0, guardRescuedAt = 0;
 uint32_t fallPlayer = 0;
 bool haveSafe = false;
-volatile LONG campaignFallRescues = 0, campaignFallFaults = 0, campaignSafeSpots = 0;
+volatile LONG campaignFallRescues = 0, campaignFallFaults = 0, campaignSafeSpots = 0, campaignFallSequenceHolds = 0, campaignFallStateHolds = 0,
+              campaignFallCameraHolds = 0;
 constexpr uint32_t kCmcFlagsOffset = 0x144;
+// 19.11.: the chapter 7 launch from the solar array down to the Sprawl hub falls fast in gravity
+// with no scene the scene reader knows, and the guard put Isaac back on the array. It now waits
+// for a while after our Isaac's last scripted sequence, and while one of his state machines is in
+// a flying or launch state.
+constexpr DWORD kAfterSequenceMs = 90000;
+bool FallingState(uint32_t player, char* states, size_t size) {
+    laserdiag::OwnerStates(player, states, size);
+    for (char* c = states; *c; ++c) *c = static_cast<char>(std::tolower(static_cast<unsigned char>(*c)));
+    // not "fall": a plain fall through a missing floor is what the guard is for
+    return std::strstr(states, "fly") || std::strstr(states, "flight") || std::strstr(states, "launch") || std::strstr(states, "zg");
+}
+float standY[coop_peers::kMaxPeers]{};
+DWORD standSince[coop_peers::kMaxPeers]{};
+bool PartnerStands(DWORD now) {
+    for (unsigned s = 0; s < coop_peers::kMaxPeers; ++s) {
+        if (!standSince[s] || now - standSince[s] < 1000) continue;
+        const float* p = peerRuntime[s].pos;
+        const float dx = p[0] - safeMatrix[12], dy = p[1] - safeMatrix[13], dz = p[2] - safeMatrix[14];
+        if (dx * dx + dy * dy + dz * dz < 60.0f * 60.0f) return true;
+    }
+    return false;
+}
+void WatchPartners(DWORD now) {
+    for (unsigned s = 0; s < coop_peers::kMaxPeers; ++s) {
+        const auto& r = peerRuntime[s];
+        if (!peerTable.peers[s].used || !r.lastState || now - r.lastState > 1000 || std::fabs(r.pos[1] - standY[s]) > 1.0f ||
+            loadsync::PartnerOnOurMap(peerTable.peers[s].token, now) == 0) {
+            standSince[s] = 0;
+            standY[s] = r.pos[1];
+        } else if (!standSince[s]) {
+            standSince[s] = now ? now : 1;
+        }
+    }
+}
 void CampaignFallGuard(DWORD now) {
     if (!campaignFallGuard || visit.phase != coop_mpmap::Phase::Idle || now - fallSampleAt < 100) return;
     const DWORD dt = fallSampleAt ? now - fallSampleAt : 0;
     fallSampleAt = now;
+    WatchPartners(now);
     const uint32_t player = LocalCampaignPlayer();
     uint32_t vtable = 0;
     if (!player || IsBotEntity(player) || !Read(player, &vtable, 4) || vtable != base + placement::kPlayerPrimaryVtableRva ||
@@ -1954,6 +1990,32 @@ void CampaignFallGuard(DWORD now) {
     }
     stillSince = 0;
     if (!haveSafe || vy > -12.0f || at[1] > safeMatrix[13] - 8.0f || (guardRescuedAt && now - guardRescuedAt < 2000)) return;
+    const DWORD sequenceAt = static_cast<DWORD>(InterlockedCompareExchange(&cutscene::localSequenceAt, 0, 0));
+    // In co-op a scripted drop takes everybody along: a partner standing near our safe spot means
+    // that we fell alone, through a floor that is not there.
+    const bool fellAlone = PartnerStands(now);
+    if (sequenceAt && now - sequenceAt < kAfterSequenceMs && !fellAlone) {
+        if (InterlockedIncrement(&campaignFallSequenceHolds) <= 10)
+            Event("campaign fall guard: Isaac falling at %.1f m/s, %.1f m below his safe spot, left alone (scripted sequence %lu ms ago)", vy, safeMatrix[13] - at[1],
+                  static_cast<unsigned long>(now - sequenceAt));
+        return;
+    }
+    // 27.11.: the solar array jump runs no scripted sequence; the camera tied to Isaac's bones
+    // (or any other scene camera) says the game carries him
+    if (!scenekind::localGameplayCamera) {
+        if (InterlockedIncrement(&campaignFallCameraHolds) <= 10)
+            Event("campaign fall guard: Isaac falling at %.1f m/s, %.1f m below his safe spot, left alone (%s camera)", vy, safeMatrix[13] - at[1], scenekind::cameraName);
+        return;
+    }
+    char states[200];
+    if (FallingState(player, states, sizeof(states))) {
+        if (InterlockedIncrement(&campaignFallStateHolds) <= 10)
+            Event("campaign fall guard: Isaac falling at %.1f m/s, %.1f m below his safe spot, left alone (states %s)", vy, safeMatrix[13] - at[1], states);
+        return;
+    }
+    if (InterlockedCompareExchange(&campaignFallRescues, 0, 0) <= 40)
+        Event("campaign fall guard: states before the rescue: %s; last scripted sequence %s", states,
+              sequenceAt ? "more than 90 s ago" : "none seen");
     guardRescuedAt = now;
     const int placed = PlaceRaw(player, safeMatrix);
     InterlockedIncrement(placed > 0 ? &campaignFallRescues : &campaignFallFaults);
@@ -2551,9 +2613,11 @@ void WriteDiagnostics(FILE* log) {
                  InterlockedCompareExchange(&spawnGuardFaults, 0, 0), InterlockedCompareExchange(&readyArrivals, 0, 0),
                  InterlockedCompareExchange(&curtainsRaised, 0, 0), InterlockedCompareExchange(&curtainsLifted, 0, 0),
                  InterlockedCompareExchange(&fallRescues, 0, 0));
-    std::fprintf(log, "mpmap campaign fall_guard=%d rescues=%ld faults=%ld safe_spots=%ld | join_suit=%d given=%ld kept=%ld failed=%ld\n",
+    std::fprintf(log, "mpmap campaign fall_guard=%d rescues=%ld faults=%ld safe_spots=%ld held after_sequence=%ld flying_state=%ld scene_camera=%ld | join_suit=%d given=%ld kept=%ld failed=%ld\n",
                  campaignFallGuard ? 1 : 0, InterlockedCompareExchange(&campaignFallRescues, 0, 0),
-                 InterlockedCompareExchange(&campaignFallFaults, 0, 0), InterlockedCompareExchange(&campaignSafeSpots, 0, 0), joinSuit ? 1 : 0,
+                 InterlockedCompareExchange(&campaignFallFaults, 0, 0), InterlockedCompareExchange(&campaignSafeSpots, 0, 0),
+                 InterlockedCompareExchange(&campaignFallSequenceHolds, 0, 0), InterlockedCompareExchange(&campaignFallStateHolds, 0, 0),
+                 InterlockedCompareExchange(&campaignFallCameraHolds, 0, 0), joinSuit ? 1 : 0,
                  InterlockedCompareExchange(&joinSuitsGiven, 0, 0), InterlockedCompareExchange(&joinSuitsKept, 0, 0),
                  InterlockedCompareExchange(&joinSuitsFailed, 0, 0));
     static char copy[kRingLines][kLineSize];
