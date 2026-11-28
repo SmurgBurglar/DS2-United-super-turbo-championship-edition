@@ -783,6 +783,10 @@ namespace DS2CoopConfig
                 "Opens and closes the terminal.", v => v <= 0 || v > 255 ? 86 : v));
             add(C(Survival, "Shop", "Scale", 100, 50, 250, "Terminal size (%)",
                 "Size of the supply terminal's panel and text. Larger helps on big screens."));
+            add(C(Survival, "Shop", "PricePercent1", 60, 10, 300, "Prices with 1 player (%)", "The store's prices in percent when you play alone (bots do not count)."));
+            add(C(Survival, "Shop", "PricePercent2", 70, 10, 300, "Prices with 2 players (%)", "The store's prices in percent with two human players."));
+            add(C(Survival, "Shop", "PricePercent3", 80, 10, 300, "Prices with 3 players (%)", "The store's prices in percent with three human players."));
+            add(C(Survival, "Shop", "PricePercent4", 100, 10, 300, "Prices with 4+ players (%)", "The store's prices in percent with four or more human players."));
             add(B(Survival, "Shop", "DuringWaves", 1, "Shop during waves",
                 "Off: the terminal opens only before the first wave and between waves."));
             add(B(Survival, "Respawn", "Enabled", 0, "Respawn on multiplayer maps",

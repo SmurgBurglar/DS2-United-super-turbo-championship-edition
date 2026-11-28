@@ -287,10 +287,26 @@ float BossStasisFactor(uint32_t entity) {
     if (InterlockedIncrement(&bossStasisCut) <= 30) gate::Event("escalation: stasis on the boss %08X cut by %ld%%", entity, resist);
     return 1.0f - static_cast<float>(resist > 100 ? 100 : resist) / 100.0f;
 }
+// 0.1.3.230: the human players in the game, this one included (a partner counts while its state
+// came in the last 2 s; bots are no peers); the store's price by how many play ([Shop] PricePercent1..4)
+unsigned HumansNow() {
+    if (!network) return 1;
+    const DWORD now = GetTickCount();
+    unsigned n = 1;
+    for (unsigned i = 0; i < coop_peers::kMaxPeers; ++i)
+        if (peerTable.peers[i].used && peerTable.peers[i].token && peerRuntime[i].lastState && now - peerRuntime[i].lastState <= 2000) ++n;
+    return n;
+}
 unsigned PricePercent() {
     const LONG percent = InterlockedCompareExchange(&pricePercent, 0, 0);
-    const unsigned base_ = percent > 0 ? static_cast<unsigned>(percent) : 100u;
-    return base_;   // 0.191: Poverty is per enemy now (its share drops no loot: drops::OnDropItem)
+    const unsigned base_ = percent > 0 ? static_cast<unsigned>(percent) : 100u;   // 0.191: Poverty is per enemy now (drops::OnDropItem)
+    const unsigned humans = HumansNow(), players = coop_shop::PlayersPricePercent(humans, shop::playersPrice);
+    static unsigned lastHumans = 0;
+    if (humans != lastHumans) {
+        lastHumans = humans;
+        gate::Event("store prices: %u player(s): %u%% of the price (escalation %u%%)", humans, players, base_);
+    }
+    return (base_ * players + 50) / 100;
 }
 
 // The bot hit scaling needs the health hooks and the boss resistance the stasis

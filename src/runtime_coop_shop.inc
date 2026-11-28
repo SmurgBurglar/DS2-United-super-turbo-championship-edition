@@ -28,6 +28,7 @@
 #include "runtime_coop_overlay.inc"
 #include "runtime_coop_panelinput.inc"
 namespace escalation { unsigned PricePercent(); }   // runtime_coop_escalation.inc
+namespace shop { unsigned playersPrice[4] = {60, 70, 80, 100}; }   // 0.1.3.230: [Shop] PricePercent1..4 (escalation::PricePercent)
 namespace mpnative { bool InVersus(); extern std::string profilePath; }   // runtime_coop_mpnative.inc: no terminal in Versus; DS2Profile.ini
 namespace gamemode { extern volatile LONG mode; }   // runtime_coop_gamemode.inc: 1 Mercenaries, 2 Objective, 3 Zone
 namespace survmusic { extern volatile LONG state, wave; }   // runtime_coop_survmusic.inc: the host's director state on a client
@@ -1252,6 +1253,12 @@ bool Install(FILE* log, const std::string& ini) {
     if (key <= 0 || key > 255) key = 'V';
     campaignAllowed = GetPrivateProfileIntA("Shop", "Campaign", 0, ini.c_str()) != 0;
     duringWaves = GetPrivateProfileIntA("Shop", "DuringWaves", 1, ini.c_str()) != 0;
+    for (int i = 0; i < 4; ++i) {   // 0.1.3.230: [Shop] PricePercent1..4, the price by how many humans play
+        char k[24];
+        std::snprintf(k, sizeof(k), "PricePercent%d", i + 1);
+        const int v = static_cast<int>(GetPrivateProfileIntA("Shop", k, static_cast<int>(coop_shop::kPlayersPriceDefaults[i]), ini.c_str()));
+        playersPrice[i] = static_cast<unsigned>(v < 10 ? 10 : v > 300 ? 300 : v);
+    }
     escapeCloses = GetPrivateProfileIntA("Shop", "EscapeCloses", 1, ini.c_str()) != 0;
     notices = GetPrivateProfileIntA("Shop", "Notices", 1, ini.c_str()) != 0;
     requestStreams = GetPrivateProfileIntA("Shop", "RequestGunStreams", 1, ini.c_str()) != 0;

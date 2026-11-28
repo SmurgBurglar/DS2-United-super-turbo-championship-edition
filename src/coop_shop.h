@@ -241,6 +241,16 @@ inline void Fit(Cursor& c, int count, int visible) {
     if (top < 0) top = 0;
 }
 
+// --- prices by how many play ---
+// 0.1.3.230 (the user: "store prices scale with how many players there are: 1 player 60 %, 2 70 %,
+// 3 80 %, 4 full price"): [Shop] PricePercent1..4, the percent of the price for 1, 2, 3 and 4
+// (or more) human players in the game, bots not counted. 0 players counts as one.
+constexpr unsigned kPlayersPriceDefaults[4] = {60, 70, 80, 100};
+inline unsigned PlayersPricePercent(unsigned humans, const unsigned (&table)[4]) {
+    const unsigned i = humans <= 1 ? 0u : humans >= 4 ? 3u : humans - 1u;
+    return table[i];
+}
+
 // --- when the terminal opens ---
 // Survival director states from DS2Survival_State.
 enum Survival : int { kSurvOff = 0, kSurvArming = 1, kSurvWave = 2, kSurvIntermission = 3, kSurvDead = 4 };

@@ -114,6 +114,13 @@ void Keys() {
     std::printf("keys ok\n");
 }
 
+// 0.1.3.230: the price by how many play
+void PlayersPrices() {
+    const unsigned t[4] = {kPlayersPriceDefaults[0], kPlayersPriceDefaults[1], kPlayersPriceDefaults[2], kPlayersPriceDefaults[3]};
+    assert(PlayersPricePercent(0, t) == 60 && PlayersPricePercent(1, t) == 60 && PlayersPricePercent(2, t) == 70);
+    assert(PlayersPricePercent(3, t) == 80 && PlayersPricePercent(4, t) == 100 && PlayersPricePercent(7, t) == 100);
+    std::printf("players prices ok\n");
+}
 void Gate() {
     GateIn g;
     g.player = true; g.worldReady = true; g.mpMap = true; g.survival = kSurvIntermission;
@@ -297,6 +304,7 @@ int main() {
     Catalogue();
     Navigation();
     Keys();
+    PlayersPrices();
     Gate();
     Waves();
     Upgrades();
