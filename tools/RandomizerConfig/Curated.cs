@@ -818,7 +818,7 @@ namespace DS2CoopConfig
             add(C(Curses, "Buffs", "Chaos", 2, 0, 100, "Chaos (weight)", "How often this power-up drops against the others. 0 = never. The enemies hunt each other instead of the players."));
             add(C(Curses, "Buffs", "SeeNoEvil", 2, 0, 100, "See No Evil (weight)", "How often this power-up drops against the others. 0 = never. The enemies cannot see the players while it runs."));
             add(C(Curses, "Buffs", "Repellant", 2, 0, 100, "Repellant (weight)", "How often this power-up drops against the others. 0 = never. Every enemy that comes close to the taker dies, thrown off as by kinesis."));
-            add(C(Curses, "Buffs", "RepellantMeters", 3, 1, 10, "Repellant: radius (m)", "How close an enemy may come to the taker's Isaac while Repellant runs."));
+            add(C(Curses, "Buffs", "RepellantMeters", 100, 1, 200, "Repellant: radius (m)", "How close an enemy may come to the taker's Isaac while Repellant runs."));
             add(C(Curses, "Buffs", "RepellantForce", 40, 1, 200, "Repellant: throw force", "How hard the killing hit throws the body. 5 is about a gun shot's."));
             add(C(Curses, "Buffs", "MarkerSkin", 1, 0, 2, "Marker script on Isaac", "While a power-up runs, Marker glyphs crawl over Isaac in its colour. 0 = off, 2 = always."));
             add(B(Curses, "Buffs", "ChaosBrawl", 1, "Chaos: enemies land their blows", "Under Chaos an enemy next to the enemy it targets hurts it about once a second (without this they only posture)."));

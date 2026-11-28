@@ -1502,6 +1502,50 @@ constexpr uint32_t kDamageDataVtableRva = 0x175C74C, kTemplateBytes = 0x100;
 alignas(16) unsigned char tmpl[kTemplateBytes];
 uint32_t tmplFrom = 0;
 bool haveTemplate = false;
+// 0.224 (Repellant threw nothing all session: "no gun hit yet to copy", local_hits=0): the first gun
+// hit of a session is saved to plugins\DS2HitTemplate.bin and loaded at the next start; with no
+// file yet, Default() builds one from the plain words of the gun hit the 0.215 log dumped (its
+// class, flags 4, the type words at +0x5C/+0x60, +0x68 1, +0x6C 0x2B, +0x90 0x0E650005).
+std::string savePath;
+bool savedThisSession = false;
+const char* tmplSource = "none";
+void SaveTemplate() {
+    if (savedThisSession || savePath.empty()) return;
+    savedThisSession = true;
+    if (FILE* f = _fsopen(savePath.c_str(), "wb", _SH_DENYWR)) {
+        std::fwrite(tmpl, 1, kTemplateBytes, f);
+        std::fclose(f);
+        tmplSource = "this session's gun hit";
+        gate::Event("hit template: this session's first gun hit saved to %s", savePath.c_str());
+    }
+}
+void LoadTemplate(FILE* log) {
+    if (savePath.empty()) return;
+    unsigned char buf[kTemplateBytes]{};
+    FILE* f = _fsopen(savePath.c_str(), "rb", _SH_DENYNO);
+    if (!f) { std::fprintf(log, "hit template: none saved yet (%s); the built-in one until the first gun hit\n", savePath.c_str()); return; }
+    const size_t got = std::fread(buf, 1, sizeof(buf), f);
+    std::fclose(f);
+    uint32_t vt = 0;
+    std::memcpy(&vt, buf, 4);
+    if (got != sizeof(buf) || vt != base + kDamageDataVtableRva) { std::fprintf(log, "hit template: %s does not fit this build, left aside\n", savePath.c_str()); return; }
+    std::memcpy(tmpl, buf, sizeof(buf));
+    haveTemplate = true;
+    tmplSource = "the saved gun hit";
+    std::fprintf(log, "hit template: loaded from %s\n", savePath.c_str());
+}
+// The template to build a hit from: the gun hit's, else the built-in one (never empty).
+const unsigned char* Template() {
+    if (haveTemplate) return tmpl;
+    alignas(16) static unsigned char def[kTemplateBytes]{};
+    static bool built = false;
+    if (!built) {
+        built = true;
+        const uint32_t words[][2] = {{0x00, static_cast<uint32_t>(base + kDamageDataVtableRva)}, {0x54, 4}, {0x5C, 0x2DB00040u}, {0x60, 0x64C1A880u}, {0x68, 1}, {0x6C, 0x2B}, {0x90, 0x0E650005u}};
+        for (const auto& w : words) std::memcpy(def + w[0], &w[1], 4);
+    }
+    return def;
+}
 void OnGateInner(safetyhook::Context& ctx) {
     const uint32_t npc = static_cast<uint32_t>(ctx.esi), dd = static_cast<uint32_t>(ctx.edi);
     uint32_t message = 0, attacker = 0, inflictor = 0, part = 0, npcVt = 0, ddVt = 0;
@@ -1513,6 +1557,7 @@ void OnGateInner(safetyhook::Context& ctx) {
         tmplFrom = dd;
         haveTemplate = true;
         InterlockedIncrement(&templates);
+        SaveTemplate();   // 0.224: kept for the next sessions
     }
     if (!on || InterlockedCompareExchange(&logged, 0, 0) >= 48) return;
     if (!Read(static_cast<uint32_t>(ctx.ebp) + 8, &message, 4)) return;
@@ -1555,6 +1600,9 @@ void Install(FILE* log, const std::string& file) {
     // mov eax,[ebx] / mov edx,[eax+2Ch] / push edi / mov ecx,ebx / call edx
     static const unsigned char kHead[] = {0x8B, 0x03, 0x8B, 0x50, 0x2C, 0x57, 0x8B, 0xCB, 0xFF, 0xD2};
     hook_site::InstallMid(log, "NPC hit messages (hit message probe)", base + 0xAE0DAF, kHead, sizeof(kHead), OnGate, hook);
+    const size_t slash = file.find_last_of("\\/");
+    savePath = (slash == std::string::npos ? std::string() : file.substr(0, slash + 1)) + "DS2HitTemplate.bin";   // 0.224
+    LoadTemplate(log);
 }
 }  // namespace hitmsg
 // 0.220: the Divider's attack variant (crash 8560, 29.11.: 0x00FFCDB5 read through null, ecx a
@@ -2843,7 +2891,7 @@ __declspec(noinline) int CallHit(uint32_t npc, uint32_t component, uint32_t dd) 
     }
 }
 bool HitZone(uint32_t entity, uint32_t zone, uint32_t me) {
-    if (!pullByHit || !hitmsg::haveTemplate || zone > 9) return false;
+    if (!pullByHit || zone > 9) return false;   // 0.224: the built-in template without a gun hit
     uint32_t vtable = 0, ragdollAt = 0, healthAt = 0;
     if (!Read(entity, &vtable, 4) || !bot_sense::ComponentOffsets(entity, vtable, ragdollAt, healthAt)) return false;
     const uint32_t ragdoll = bot_sense::ComponentAt(entity, ragdollAt, bot_sense::kRagdollVtableRva);
@@ -2863,18 +2911,18 @@ bool HitZone(uint32_t entity, uint32_t zone, uint32_t me) {
     // direction from the template, everything else zero but what is set below.
     std::memset(hitDd, 0, sizeof(hitDd));
     const uint32_t to = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(hitDd));
-    for (uint32_t o : {0x00u, 0x54u, 0x5Cu, 0x60u, 0x64u, 0x68u, 0x6Cu, 0x70u, 0x74u, 0x78u, 0x90u}) std::memcpy(hitDd + o, hitmsg::tmpl + o, 4);
+    for (uint32_t o : {0x00u, 0x54u, 0x5Cu, 0x60u, 0x64u, 0x68u, 0x6Cu, 0x70u, 0x74u, 0x78u, 0x90u}) std::memcpy(hitDd + o, hitmsg::Template() + o, 4);
     // 0.215 (the user: "limbs being pulled from enemies still does not stagger them"; staggered=0 in
     // every log): a gun shot that takes a limb off staggers, this hit took it off without. Every
     // plain word of the gun hit now (SuperKinesisPullFullHit): not a pointer (a readable address, its
     // gun +0x84 and the pointers into itself among them, the kinesis trouble of 26.11.), not what is
     // set below. Logged once: which words came and which were left out.
-    if (pullFullHit) {
+    if (pullFullHit && hitmsg::haveTemplate) {
         static bool told = false;
         char kept[0x100 / 4 + 1]{};
         for (uint32_t o = 4; o < hitmsg::kTemplateBytes; o += 4) {
             uint32_t v = 0, probe = 0;
-            std::memcpy(&v, hitmsg::tmpl + o, 4);
+            std::memcpy(&v, hitmsg::Template() + o, 4);
             const bool setBelow = (o >= 0x40 && o <= 0x4C) || o == 0x50 || o == 0x58 || o == 0x80 || o == 0x84 || o == 0x94;
             const bool pointer = v >= 0x10000 && Read(v, &probe, 4);
             kept[o / 4] = setBelow ? 's' : pointer ? 'p' : v ? 'c' : '0';
@@ -3474,9 +3522,9 @@ void Install(const std::string& file) {
 // aimed straight away from Isaac (the hit's direction +0x70, a little upward) with RepellantForce
 // (+0x7C, 5 on a gun shot), through superk::CallHit (the game's whole handler, the hit reaction with
 // it). No template yet (no gun hit this session): the health set to 0 instead (no throw).
-// Never the unkillable ones (the Ubermorph, bosses, nests, tentacles, Guardians).
+// Never the unkillable ones (bosses, nests, tentacles, Guardians); the Ubermorph loses its limbs (0.224).
 namespace repel {
-float meters = 3.0f, force = 40.0f;
+float meters = 100.0f, force = 40.0f;   // 0.224: RepellantMeters 100
 volatile LONG hits = 0, quiet = 0, refused = 0, lines = 0;
 DWORD lastAt = 0;
 alignas(16) unsigned char dd[hitmsg::kTemplateBytes];
@@ -3486,9 +3534,10 @@ bool Killable(coop_bot::EnemyKind k) {
 }
 void Strike(uint32_t me, uint32_t enemy, coop_bot::EnemyKind kind, const coop_bot::Vec3& mine, const coop_bot::Vec3& at, uint32_t hc, float health) {
     bool done = false;
-    if (hitmsg::haveTemplate) {
+    {   // 0.224: always (the saved or built-in template when this session had no gun hit)
+        const unsigned char* tp = hitmsg::Template();
         std::memset(dd, 0, sizeof(dd));
-        for (uint32_t o : {0x00u, 0x54u, 0x5Cu, 0x60u, 0x64u, 0x68u, 0x6Cu, 0x90u}) std::memcpy(dd + o, hitmsg::tmpl + o, 4);
+        for (uint32_t o : {0x00u, 0x54u, 0x5Cu, 0x60u, 0x64u, 0x68u, 0x6Cu, 0x90u}) std::memcpy(dd + o, tp + o, 4);
         coop_bot::Vec3 dir = coop_bot::Sub(at, mine);
         dir.y = 0.0f;
         float len = coop_bot::Length(dir);
@@ -3514,19 +3563,38 @@ void Strike(uint32_t me, uint32_t enemy, coop_bot::EnemyKind kind, const coop_bo
         done = r == 1 && !(after > 0.0f);
         if (done) InterlockedIncrement(&hits);
         if (InterlockedIncrement(&lines) <= 40)
-            gate::Event("repellant: %s %08X at %.1f m: kinesis hit %s (health %.0f -> %.0f, force %.0f)", superk::KindName(kind), enemy, coop_bot::Distance(at, mine),
-                        r == 1 ? "taken" : r == 0 ? "refused" : "FAULT", health, after, force);
+            gate::Event("repellant: %s %08X at %.1f m: kinesis hit %s (health %.0f -> %.0f, force %.0f, template: %s)", superk::KindName(kind), enemy, coop_bot::Distance(at, mine),
+                        r == 1 ? "taken" : r == 0 ? "refused" : "FAULT", health, after, force, hitmsg::tmplSource);
     }
     if (!done) {
         if (hits::CallSetHealth(hc, 0.0f)) {
             InterlockedIncrement(&quiet);
             if (InterlockedIncrement(&lines) <= 40)
-                gate::Event("repellant: %s %08X killed by its health (%s)", superk::KindName(kind), enemy, hitmsg::haveTemplate ? "the hit did not kill it" : "no gun hit yet to copy: no throw");
+                gate::Event("repellant: %s %08X killed by its health (the hit did not kill it)", superk::KindName(kind), enemy);
         } else {
             InterlockedIncrement(&refused);
         }
     }
     killstats::Note(me, kTkInflictor, enemy);
+}
+// 0.224 (the user: "have repellant dismember the ubermorph"): it cannot die (it regrows), so every
+// limb it has comes off by the pull's hit (superk::HitZone: the game's whole hit, the reaction with
+// it), at most once a second per Ubermorph; a limb the hit leaves is cut.
+struct UberSeen { uint32_t e; DWORD at; };
+UberSeen ubers[8]{};
+volatile LONG uberTears = 0;
+void TearUber(uint32_t me, uint32_t e, const coop_bot::Vec3& at, const coop_bot::Vec3& mine, DWORD now) {
+    UberSeen* u = nullptr;
+    for (UberSeen& s : ubers) if (s.e == e) u = &s;
+    if (!u) { u = &ubers[0]; for (UberSeen& s : ubers) if (!s.e || now - s.at > 10000) { u = &s; break; } *u = UberSeen{e, 0}; }
+    if (u->at && now - u->at < 1000) return;
+    u->at = now;
+    int torn = 0;
+    for (uint32_t z : {1u, 2u, 3u, 4u, 0u}) {
+        if (!superk::HasZone(e, z)) continue;
+        if (superk::HitZone(e, z, me) || superk::CutZone(e, z)) { ++torn; InterlockedIncrement(&uberTears); }
+    }
+    if (torn && InterlockedIncrement(&lines) <= 40) gate::Event("repellant: Ubermorph %08X at %.1f m: %d limb(s) torn off", e, coop_bot::Distance(at, mine), torn);
 }
 void Tick(DWORD now) {
     if (!On(survival_buffs::kRepellant) || now - lastAt < 100) return;
@@ -3553,9 +3621,11 @@ void Tick(DWORD now) {
         uint32_t vt = 0;
         if (!Read(e, &vt, 4)) continue;
         const auto k = bot_sense::KindOf(vt);
-        if (!Killable(k) || IsPlayerOrNecroEntity(e)) continue;
+        const bool uber = k == coop_bot::EnemyKind::Hunter;
+        if ((!Killable(k) && !uber) || IsPlayerOrNecroEntity(e)) continue;
         coop_bot::Vec3 at{};
         if (!bot_sense::Pos(e, at) || coop_bot::Distance(at, mine) > meters) continue;
+        if (uber) { TearUber(me, e, at, mine, now); continue; }
         const uint32_t hc = hits::FindHealthComponent(e);
         float health = 0.0f;
         if (!hc || !Read(hc + hits::kHealthCurrent, &health, 4) || !(health > 0.0f)) continue;
@@ -3563,8 +3633,8 @@ void Tick(DWORD now) {
     }
 }
 void Install(const std::string& file) {
-    const int m = static_cast<int>(GetPrivateProfileIntA("Buffs", "RepellantMeters", 3, file.c_str()));
-    meters = static_cast<float>(m < 1 ? 1 : m > 10 ? 10 : m);
+    const int m = static_cast<int>(GetPrivateProfileIntA("Buffs", "RepellantMeters", 100, file.c_str()));   // 0.224: 100 (the user)
+    meters = static_cast<float>(m < 1 ? 1 : m > 200 ? 200 : m);
     const int f = static_cast<int>(GetPrivateProfileIntA("Buffs", "RepellantForce", 40, file.c_str()));
     force = static_cast<float>(f < 1 ? 1 : f > 200 ? 200 : f);
 }

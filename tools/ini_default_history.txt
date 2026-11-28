@@ -14,6 +14,7 @@ Invulnerable = 2
 MaxAmmo = 4
 Nuke = 2
 BerserkMeleeSpeedPercent = 125
+RepellantMeters = 3
 
 [Shop]
 RigDatabaseIconPlace = 250, 340, 360
