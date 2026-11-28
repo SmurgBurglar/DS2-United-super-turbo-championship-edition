@@ -4414,6 +4414,7 @@ const char* NextColour(char* out, size_t size) {
 // written to plugins\DS2EffectTest.txt ("on <guid>"); turned off or stepped on, "ok"; a file left
 // at "on" at the next start names one that crashed: it goes to the list of bad ones there.
 std::string stateFile;
+uint32_t lastA = 0, lastB = 0;   // 0.208: the effect tried last (the file's last "on"), the test resumes after it
 uint32_t bad[64][2]{};
 unsigned badCount = 0;
 bool badLoaded = false;
@@ -4432,6 +4433,7 @@ void LoadBad() {
         else if (std::strncmp(line, "ok", 2) == 0) open = false;
     }
     std::fclose(f);
+    if (onA || onB) { lastA = onA; lastB = onB; }   // 0.208: the test goes on after this one
     if (open && badCount < 64) {
         bad[badCount][0] = onA;
         bad[badCount++][1] = onB;
@@ -4440,6 +4442,7 @@ void LoadBad() {
     // the file again: the bad ones only
     if (fopen_s(&f, stateFile.c_str(), "w") == 0 && f) {
         for (unsigned i = 0; i < badCount; ++i) std::fprintf(f, "bad %08X-%08X\n", bad[i][0], bad[i][1]);
+        if (lastA || lastB) std::fprintf(f, "on %08X-%08X\nok\n", lastA, lastB);   // kept for the next start
         std::fclose(f);
     }
 }
@@ -4462,6 +4465,18 @@ const char* Next(char* out, size_t size) {
     LoadBad();
     if (pick) Note("ok", nullptr);
     pick = limbglow::candCount ? (pick + 1) % (limbglow::candCount + 1) : 0;
+    // 0.208: the first press of a session goes on after the effect tried last (a crash at effect 14
+    // meant stepping through 1-13 again); found by its GUID, the list's order can change
+    if (pick == 1 && (lastA || lastB)) {
+        for (unsigned i = 0; i < limbglow::candCount; ++i)
+            if (limbglow::cands[i].guid[0] == lastA && limbglow::cands[i].guid[3] == lastB) {
+                pick = (i + 2) % (limbglow::candCount + 1);
+                if (!pick) pick = 1;
+                gate::Event("effect test: goes on after %08X-%08X (effect %u last time)", lastA, lastB, i + 1);
+                break;
+            }
+        lastA = lastB = 0;
+    }
     while (pick && IsBad(limbglow::cands[pick - 1].guid)) {   // a bad one is stepped over
         gate::Event("effect test: effect %d skipped (it crashed the game before)", pick);
         pick = (pick + 1) % (limbglow::candCount + 1);
