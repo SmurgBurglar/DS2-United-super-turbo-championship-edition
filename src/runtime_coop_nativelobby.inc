@@ -802,7 +802,7 @@ void Install(FILE* log, const std::string& ini) {
     launchButton = GetPrivateProfileIntA("NativeLobby", "LaunchButton", 1, ini.c_str()) != 0;
     // the server browser on the lobby screen ([Browser] Native) needs the same screen hooks; the
     // lobby's own flows (the host's, a joiner's) stay with [NativeLobby] Enabled
-    browseWanted = GetPrivateProfileIntA("Browser", "Native", 1, ini.c_str()) != 0;
+    browseWanted = GetPrivateProfileIntA("Browser", "Native", 0, ini.c_str()) != 0;
     if (!enabled && !browseWanted) { std::fprintf(log, "native lobby off ([NativeLobby] Enabled=0)\n"); return; }
     if (!menu::installed) { std::fprintf(log, "native lobby off: needs the menu ([Menu] Enabled=1)\n"); return; }
     bool sigsOk = true;

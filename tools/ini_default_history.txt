@@ -36,7 +36,7 @@ RgbCycle = 0, 1
 RgbCycleMode = 1
 
 [Browser]
-Native = 0
+Native = 0, 1
 
 [Poison]
 Enabled = 1

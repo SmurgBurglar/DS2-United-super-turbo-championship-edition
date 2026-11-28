@@ -1135,7 +1135,7 @@ void Install(FILE* log, const std::string& iniPath) {
     if (!enabled) { std::fprintf(log, "server browser off ([Browser] Enabled=0)\n"); return; }
     key = GetPrivateProfileIntA("Browser", "Key", 0xC0, ini.c_str());
     padHold = GetPrivateProfileIntA("Browser", "PadHold", 1, ini.c_str()) != 0;
-    nativeWanted = GetPrivateProfileIntA("Browser", "Native", 1, ini.c_str()) != 0;
+    nativeWanted = GetPrivateProfileIntA("Browser", "Native", 0, ini.c_str()) != 0;
     nativelobby::browseJoin = NativeJoin;
     std::fprintf(log, "server browser: %s\n", nativeWanted ? "on the game's own lobby screen in the menus ([Browser] Native=1, first version; the overlay panel when its hooks are missing)"
                                                          : "the overlay panel ([Browser] Native=0)");
