@@ -7,7 +7,7 @@ informal messages: act on them, don't make them repeat themselves.
 
 ## The routine after EVERY change (the user expects all of it, unasked)
 
-1. **Bump the version by 0.001** in both places (they must match):
+1. **Bump the version**: the base mod's release, then this fork's build number (`0.1.3.227`: base 0.1.3, build 227). Each change raises the last number by one; merging a new base release replaces the first three. Both places must match:
    - `src/united_version.h` (`DS2UNITED_VERSION`)
    - `tools/RandomizerConfig/RandomizerConfig.cs` (`ReleaseVersion`)
 2. **Type-check** both DLL halves: `tools/claude/typecheck.sh` (no output under the `==` lines = clean).
