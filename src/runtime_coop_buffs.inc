@@ -2773,6 +2773,8 @@ const char* KindName(coop_bot::EnemyKind k) {
     case EnemyKind::Exploder: return "exploder";
     case EnemyKind::Leaper: return "leaper";
     case EnemyKind::Puker: return "puker";
+    case EnemyKind::DividerCore: return "Divider";
+    case EnemyKind::DividerPart: return "Divider part";
     case EnemyKind::Stalker: return "stalker";
     case EnemyKind::Lurker: return "lurker";
     case EnemyKind::Brute: return "brute";
@@ -2830,6 +2832,7 @@ float ZoneHealthOf(uint32_t entity, uint32_t zone) {
     return health && zone <= 10 && Read(health + 0x1F8 + zone * 4, &zh, 4) && std::isfinite(zh) ? zh : 0.0f;
 }
 bool pullLethal = false;    // HitZone: this hit kills (a pack member's tear, 28.11.)
+uint32_t pullExtraFlags = 0;   // 0.225: OR'd into the hit's +0x54 (a Divider leg: 0x200, its death split)
 DWORD lastPullAt = 0;
 alignas(16) unsigned char hitDd[hitmsg::kTemplateBytes];
 // 0.217 (the user: "still no stagger"): the rest of the game's own hit (NPC::HandleMessage from
@@ -2958,6 +2961,7 @@ bool HitZone(uint32_t entity, uint32_t zone, uint32_t me) {
     // 28.11.: a pack member's tear kills it by its own damage (the user: "have the sever damage kill
     // them"): the hit worth more than it has left (the Super Kinesis factor comes on top at the gate)
     if (pullLethal) amount = std::max(pullDamage, bodyHealth + 5.0f);
+    if (pullExtraFlags) { uint32_t fl = 0; std::memcpy(&fl, hitDd + 0x54, 4); fl |= pullExtraFlags; std::memcpy(hitDd + 0x54, &fl, 4); }
     const uint32_t attacker = me + 0x10, inflictor = 0x2u, part = static_cast<uint32_t>(joint);   // RANGED: not his kinesis (see above)
     lastPullVictim = entity;
     lastPullAt = GetTickCount();
@@ -3323,7 +3327,9 @@ void Tick() {
         }
         return;
     }
-    const bool small = kind == coop_bot::EnemyKind::Pack || kind == coop_bot::EnemyKind::TubeBeetle;
+    // 0.225 (the user): a Divider part is killed and grabbed as a crawler is
+    const bool part = kind == coop_bot::EnemyKind::DividerPart;
+    const bool small = kind == coop_bot::EnemyKind::Pack || kind == coop_bot::EnemyKind::TubeBeetle || part;
     // SuperKinesisGrabLiving (26.11. (2)): the game's pickup cast never sees a living enemy (its sweep
     // takes loose bodies only: living_seen stayed 0), so the press itself takes it: killed in the
     // grip, its body into the kinesis, as a pack member's. Brutes (too big to hold) and exploders
@@ -3337,7 +3343,7 @@ void Tick() {
         // (living_seen=0 in every log, no pick at all on 27 grabs), so nothing was taken. A crawler is
         // killed quietly again (its health set to 0: no hit, its sac untouched) and its body grabbed,
         // now with the reach stretched to it and the grab aimed at the middle of its parts (0.173)
-        if (kind == coop_bot::EnemyKind::TubeBeetle) {
+        if (kind == coop_bot::EnemyKind::TubeBeetle || part) {
             const uint32_t chc = hits::FindHealthComponent(enemy);
             if (!chc || !hits::CallSetHealth(chc, 0.0f)) {
                 if (InterlockedIncrement(&pressLines) <= 300) gate::Event("super kinesis: the crawler's health could not be set (component %08X)", chc);
@@ -3399,7 +3405,14 @@ void Tick() {
     }
     const bool slasher = kind == coop_bot::EnemyKind::Slasher, exploder = kind == coop_bot::EnemyKind::Exploder, brute = kind == coop_bot::EnemyKind::Brute;
     const bool leaper = kind == coop_bot::EnemyKind::Leaper;   // 27.11. (4): its tail blade (zone 5, the tail)
-    if (!pull || (!slasher && !exploder && !brute && !leaper)) return;
+    // 0.225 (the user): a Puker loses zones 0, 1 and 2 (head, front limbs), one a pull; a Divider every
+    // limb and its head, one a pull, and a leg (zones 3, 4) pulled kills it, which is its split into parts
+    const bool puker = kind == coop_bot::EnemyKind::Puker, divider = kind == coop_bot::EnemyKind::DividerCore;
+    if (!pull || (!slasher && !exploder && !brute && !leaper && !puker && !divider)) return;
+    if (divider) {   // its joint map once, to check which zones are its legs
+        static bool dumped = false;
+        if (!dumped) { dumped = true; int js[4]{}; JointsOfZone(enemy, 3, js, 4, "divider"); }
+    }
     // a pregnant is a slasher of the game's class on another skeleton (26.11.: its zone 1 is joint 37, a
     // slasher's 33): every limb zone it has, one a pull, and it is not killed for its arms
     const bool pregnant = slasher && JointOf(enemy, 1) >= 0 && JointOf(enemy, 1) != 33;
@@ -3410,9 +3423,9 @@ void Tick() {
     // (26.11.: a pregnant is a slasher of the game's class with another body: its blades are not
     // zones 1 and 2 alone; every limb zone the body has, one a pull)
     static const uint32_t kSlasherZones[] = {1, 2}, kPregnantZones[] = {1, 2, 3, 4, 5, 6, 7, 8, 9}, kExploderZones[] = {3, 4, 0},   // 27.11. (6): zones 1 and 2 are its legs (joints 6, 35); 5 to 9 cut nothing
-                          kBruteZones[] = {1, 2}, kLeaperZones[] = {5};
-    const uint32_t* zones = pregnant ? kPregnantZones : slasher ? kSlasherZones : brute ? kBruteZones : leaper ? kLeaperZones : kExploderZones;
-    const int zoneCount = pregnant ? 9 : slasher || brute ? 2 : leaper ? 1 : 3;   // an exploder: zones 3, 4, 0 (its sac)
+                          kBruteZones[] = {1, 2}, kLeaperZones[] = {5}, kPukerZones[] = {0, 1, 2}, kDividerZones[] = {1, 2, 3, 4, 0};
+    const uint32_t* zones = pregnant ? kPregnantZones : slasher ? kSlasherZones : brute ? kBruteZones : leaper ? kLeaperZones : puker ? kPukerZones : divider ? kDividerZones : kExploderZones;
+    const int zoneCount = pregnant ? 9 : slasher || brute ? 2 : leaper ? 1 : divider ? 5 : 3;   // an exploder: zones 3, 4, 0 (its sac); a puker 0, 1, 2
     coop_bot::Vec3 cutAt{};
     bool cutAtKnown = false;
     // 27.11. (7): an exploder's sac (zone 6) has no joint by ZoneOfJoint: its own joints, from the
@@ -3460,13 +3473,29 @@ void Tick() {
         const float limbBefore = ZoneHealthOf(enemy, zone);
         float bodyBefore = 0.0f;
         if (const uint32_t bhc = brute ? hits::FindHealthComponent(enemy) : 0) Read(bhc + hits::kHealthCurrent, &bodyBefore, 4);
-        if (!brute && HitZone(enemy, zone, me)) { ++cutNow; InterlockedIncrement(&armsCut); }
+        // 0.225: a Divider's leg (zones 3, 4): the hit kills it and carries 0x200 at +0x54, which is how the
+        // game's DividerCore::OnDismember (0x012F68D0) splits it into its five parts at death
+        const bool dividerLeg = divider && (zone == 3 || zone == 4);
+        pullLethal = dividerLeg;
+        pullExtraFlags = dividerLeg ? 0x200u : 0u;
+        const bool hitOk = !brute && HitZone(enemy, zone, me);
+        pullLethal = false;
+        pullExtraFlags = 0;
+        if (hitOk) { ++cutNow; InterlockedIncrement(&armsCut); }
         else if (CutZone(enemy, zone)) {
             ++cutNow;
             InterlockedIncrement(&armsCut);
             if (brute && limbBefore > 0.0f) TearBodyDamage(enemy, bodyBefore, std::max(1.0f, limbBefore * static_cast<float>(tearPercent) / 100.0f), false);
         }
-        if (cutNow && (slasher || brute || leaper || exploder)) break;   // one part a pull
+        if (dividerLeg && cutNow) {
+            float left = 1.0f;
+            const uint32_t dhc = hits::FindHealthComponent(enemy);
+            if (dhc) Read(dhc + hits::kHealthCurrent, &left, 4);
+            if (dhc && left > 0.0f && hits::CallSetHealth(dhc, 0.0f)) left = 0.0f;   // the hit left it standing: its death (the split) by its health
+            if (!(left > 0.0f)) { InterlockedIncrement(&killed); killstats::Note(me, kTkInflictor, enemy); }
+            if (InterlockedIncrement(&pressLines) <= 300) gate::Event("super kinesis: Divider %08X leg (zone %u) pulled: %s", enemy, zone, left > 0.0f ? "it still stands" : "dead, so it splits");
+        }
+        if (cutNow && (slasher || brute || leaper || exploder || puker || divider)) break;   // one part a pull
         if (InterlockedIncrement(&pressLines) <= 300) gate::Event("super kinesis: %s zone %u is joint %d", KindName(kind), zone, JointOf(enemy, zone));
     }
     if (cutNow) Stagger(enemy, GetTickCount());
@@ -3494,7 +3523,7 @@ void Tick() {
         }
     }
     if (InterlockedIncrement(&pressLines) <= 300)
-        gate::Event("super kinesis: %s at %.1f m: %d part(s) cut (zones tried %X)", pregnant ? "pregnant" : slasher ? "slasher" : brute ? "brute" : "exploder", distance, cutNow, mask);
+        gate::Event("super kinesis: %s at %.1f m: %d part(s) cut (zones tried %X)", pregnant ? "pregnant" : KindName(kind), distance, cutNow, mask);
 }
 void Install(const std::string& file) {
     bot::humanTkRedirect = RegrabAim;
