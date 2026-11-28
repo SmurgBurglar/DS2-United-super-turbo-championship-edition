@@ -897,7 +897,7 @@ namespace DS2CoopConfig
             add(C(Curses, "Buffs", "Repellant", 2, 0, 100, "Repellant (weight)", "How often this power-up drops against the others. 0 = never. Every enemy that comes close to the taker dies, thrown off as by kinesis."));
             add(C(Curses, "Buffs", "RepellantMeters", 100, 1, 200, "Repellant: radius (m)", "How close an enemy may come to the taker's Isaac while Repellant runs."));
             add(C(Curses, "Buffs", "RepellantForce", 40, 1, 200, "Repellant: throw force", "How hard the killing hit throws the body. 5 is about a gun shot's."));
-            add(C(Curses, "Buffs", "MarkerSkin", 1, 0, 2, "Marker script on Isaac", "While a power-up runs, Marker glyphs crawl over Isaac in its colour. 0 = off, 2 = always."));
+            add(C(Curses, "Buffs", "MarkerSkin", 0, 0, 2, "Marker script on Isaac", "While a power-up runs, Marker glyphs crawl over Isaac in its colour. 0 = off, 2 = always."));
             add(B(Curses, "Buffs", "ChaosBrawl", 1, "Chaos: enemies land their blows", "Under Chaos an enemy next to the enemy it targets hurts it about once a second (without this they only posture)."));
             add(C(Curses, "Buffs", "SuperKinesisTearPercent", 100, 0, 1000, "Super Kinesis: tear damage (% of limb health)", "A limb torn off by Super Kinesis hurts the enemy by this share of that limb's own health, so tougher limbs hurt more. Never the last point of health."));
             add(B(Curses, "Buffs", "SuperKinesisPullFullHit", 1, "Super Kinesis: pull as a full gun hit", "1 = a limb pull carries every plain value of your last gun hit, so the enemy may flinch as when a limb is shot off. 0 = the smaller hit used before 0.215."));

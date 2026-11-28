@@ -1655,7 +1655,7 @@ namespace repel { void Install(const std::string& file); }    // below: Repellan
 namespace pick { void Install(FILE* log, const std::string& file); }   // below: what kinesis takes
 namespace hide { void InstallLocalPlayer(FILE* log); }   // below: See No Evil keeps Isaac the local player
 bool chaosBrawl = true;   // [Buffs] ChaosBrawl (ChaosBrawlTick, below)
-int markerSkin = 1;   // [Buffs] MarkerSkin (MarkerSkinTick, below)
+int markerSkin = 0;   // [Buffs] MarkerSkin (MarkerSkinTick, below); off by default since 0.1.3.229 (the user)
 unsigned berserkMeleeSpeed = 300;   // [Buffs] BerserkMeleeSpeedPercent (3x, 27.11. (9)) (BerserkMeleeTick, below)
 float brawlMeters = 3.0f;
 unsigned brawlPercent = 15;
@@ -1707,7 +1707,7 @@ void Install(FILE* log, const std::string& ini) {
         blockTutorials = hook_site::Install(log, "the game's tutorial messages (blocked)", base + 0xCCE790, kTutorialHead, sizeof(kTutorialHead),
                                             reinterpret_cast<void*>(OnTutorialUpdate), tutorialHook);
     }
-    markerSkin = static_cast<int>(GetPrivateProfileIntA("Buffs", "MarkerSkin", 1, file.c_str()));
+    markerSkin = static_cast<int>(GetPrivateProfileIntA("Buffs", "MarkerSkin", 0, file.c_str()));
     chaosBrawl = GetPrivateProfileIntA("Buffs", "ChaosBrawl", 1, file.c_str()) != 0;
     brawlPercent = std::min(100u, std::max(1u, static_cast<unsigned>(GetPrivateProfileIntA("Buffs", "ChaosBrawlPercent", 15, file.c_str()))));
     brawlMeters = static_cast<float>(std::min(10u, std::max(1u, static_cast<unsigned>(GetPrivateProfileIntA("Buffs", "ChaosBrawlMeters", 3, file.c_str())))));
