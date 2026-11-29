@@ -5367,6 +5367,8 @@ void LoadKinds() {
     }
     std::fclose(f);
 }
+constexpr uint32_t kPodVtableRva = 0x174E0E8;   // the pod a wall cyst throws (0.1.3.240's log: kinesis took it out of the cyst)
+void TakeSnap(uint32_t object, DWORD now);   // below (0.1.3.242)
 void Note(uint32_t object, uint32_t vt, const float* p, const Cyst& by, DWORD now) {
     uint32_t g[4]{}, t[4]{}, attrs = 0;
     Read(object + 0x24, g, 16);
@@ -5374,6 +5376,7 @@ void Note(uint32_t object, uint32_t vt, const float* p, const Cyst& by, DWORD no
     char comps[300];
     Components(object, comps, sizeof(comps));
     const uint32_t rva = vt - static_cast<uint32_t>(base);
+    if (rva == kPodVtableRva) TakeSnap(object, now);   // 0.1.3.242
     InterlockedIncrement(&newSeen);
     if (InterlockedIncrement(&lines) <= 60)
         gate::Event("cyst mine: new object %08X (vtable %08X, kind %d) %.1f m from cyst %08X at (%.1f %.1f %.1f); guid %08X-%08X-%08X-%08X, template %08X-%08X-%08X-%08X; components %s",
@@ -5506,10 +5509,34 @@ uint32_t FindReal(uint32_t vt, uint32_t notThis) {
     return 0;
 }
 bool HeapLike(uint32_t v) { return v >= 0x01000000u && v < 0x80000000u && !(v >= base && v < base + 0x2000000u) && (v & 3u) == 0; }
+void DiffWords(const char* what, const uint32_t* a, const uint32_t* c, uint32_t n);
 void DiffBlock(const char* what, uint32_t real, uint32_t copy, uint32_t bytes) {
     static uint32_t a[0x100], c[0x100];
     const uint32_t n = bytes / 4 > 0x100 ? 0x100 : bytes / 4;
     if (!Read(real, a, n * 4) || !Read(copy, c, n * 4)) { gate::Event("cyst mine: diff %s: not readable (real %08X, copy %08X)", what, real, copy); return; }
+    DiffWords(what, a, c, n);
+}
+// 0.1.3.242 (0.1.3.241's log: "no real pod of class 0174E0E8 in the level": a pod exists only once a
+// cyst throws it, for a moment): the probe keeps a thrown pod's state as it first sees it (object
+// 0x400 bytes, components 0x200 each), and the copy is compared with that
+struct Snap { bool have = false; uint32_t object = 0; DWORD at = 0; uint32_t obj[0x100]; uint32_t compVt[12]; uint32_t comp[12][0x80]; };
+Snap snap{};
+void TakeSnap(uint32_t object, DWORD now) {
+    Snap s{};
+    if (!Read(object, s.obj, sizeof(s.obj))) return;
+    uint32_t list = 0;
+    if (Read(object + 0x48, &list, 4) && list)
+        for (uint32_t i = 0; i < 12; ++i) {
+            uint32_t c = 0;
+            if (Read(list + i * 4, &c, 4) && c && Read(c, &s.compVt[i], 4) && !Read(c, s.comp[i], sizeof(s.comp[i]))) s.compVt[i] = 0;
+        }
+    s.have = true;
+    s.object = object;
+    s.at = now;
+    snap = s;
+    gate::Event("cyst mine: a thrown pod's state kept (%08X): the TEST row's copy is compared with it", object);
+}
+void DiffWords(const char* what, const uint32_t* a, const uint32_t* c, uint32_t n) {
     char line[900];
     size_t at = 0;
     unsigned shown = 0, pointers = 0, same = 0;
@@ -5524,7 +5551,23 @@ void DiffBlock(const char* what, uint32_t real, uint32_t copy, uint32_t bytes) {
 }
 void Compare(uint32_t copy, uint32_t vt) {
     const uint32_t real = FindReal(vt, copy);
-    if (!real) { gate::Event("cyst mine: no real pod of class %08X in the level to compare the copy with", vt - static_cast<uint32_t>(base)); return; }
+    if (!real && snap.have) {   // 0.1.3.242: the kept state of a thrown pod
+        gate::Event("cyst mine: comparing the copy %08X with the thrown pod %08X as it was %lu s ago", copy, snap.object, static_cast<unsigned long>((GetTickCount() - snap.at) / 1000));
+        static uint32_t c[0x100];
+        if (Read(copy, c, sizeof(c))) DiffWords("object (thrown pod)", snap.obj, c, 0x100);
+        uint32_t cl = 0;
+        if (!Read(copy + 0x48, &cl, 4) || !cl) return;
+        for (uint32_t i = 0; i < 12; ++i) {
+            uint32_t cc = 0, cv = 0;
+            static uint32_t cw[0x80];
+            if (!snap.compVt[i] || !Read(cl + i * 4, &cc, 4) || !cc || !Read(cc, &cv, 4)) continue;
+            char what[64];
+            std::snprintf(what, sizeof(what), "component %u (%08X%s, thrown pod)", i, snap.compVt[i] - static_cast<uint32_t>(base), cv == snap.compVt[i] ? "" : ", NOT the same class");
+            if (cv == snap.compVt[i] && Read(cc, cw, sizeof(cw))) DiffWords(what, snap.comp[i], cw, 0x80);
+        }
+        return;
+    }
+    if (!real) { gate::Event("cyst mine: no real pod of class %08X to compare the copy with (pull or let a cyst throw one first in this session)", vt - static_cast<uint32_t>(base)); return; }
     float rp[3]{};
     PosOf(real, rp);
     gate::Event("cyst mine: comparing the copy %08X with the real pod %08X at (%.1f %.1f %.1f)", copy, real, rp[0], rp[1], rp[2]);
@@ -5585,7 +5628,7 @@ const char* Stick(char* out, size_t size) {
     return out;
 }
 void Tick(DWORD now) {
-    if (now - lastScan >= 500) {
+    if (now - lastScan >= 200) {   // 0.1.3.242: 200 ms (a pod lived 344 ms)
         lastScan = now;
         __try { Scan(now); } __except (EXCEPTION_EXECUTE_HANDLER) { cystCount = prevCount = 0; }
     }
@@ -5597,6 +5640,12 @@ void Tick(DWORD now) {
         return;
     }
     if (now - stuckAt > 20000) { Unstick("20 s up"); return; }
+    // 0.1.3.242 (the user: the copy "appeared for a single frame" after 0.1.3.241's one show): shown
+    // again every frame; logged how often the game had hidden it again (the show call's own state
+    // is not known, so every call counts)
+    static DWORD shows = 0;
+    if (phasing::Call(stuck, phasing::kShowSlot)) ++shows;
+    if (shows == 120) gate::Event("cyst mine: the copy %08X shown every frame (120 calls so far)", stuck);
     float ep[3]{}, sp[3]{};
     const bool alive = target && phasing::Alive(target) && PosOf(target, ep);
     if (!alive) {
