@@ -1233,6 +1233,48 @@ void ShowBox(const char* title, const char* body, const char* footer, DWORD ms) 
     tbox::ask.pending = true;
     ReleaseSRWLockExclusive(&tbox::lock);
 }
+// 0.1.3.232 (the user: "at the start of a wave, native message boxes for each curse one after
+// another"): boxes queued here come up one after the other, each for its time (ShowBox alone
+// replaces the box waiting). QueueClear drops the ones not shown yet (a new wave's).
+namespace boxq {
+struct Item { char title[64]; char body[128]; char footer[160]; DWORD ms; };
+Item items[8]{};
+int head = 0, count = 0;
+DWORD nextAt = 0;
+SRWLOCK lock = SRWLOCK_INIT;
+}  // namespace boxq
+void QueueBox(const char* title, const char* body, const char* footer, DWORD ms) {
+    AcquireSRWLockExclusive(&boxq::lock);
+    if (boxq::count < 8) {
+        boxq::Item& it = boxq::items[(boxq::head + boxq::count) % 8];
+        std::snprintf(it.title, sizeof(it.title), "%s", title ? title : "");
+        std::snprintf(it.body, sizeof(it.body), "%s", body ? body : "");
+        std::snprintf(it.footer, sizeof(it.footer), "%s", footer ? footer : "");
+        it.ms = ms < 2000 ? 2000 : ms;
+        ++boxq::count;
+    }
+    ReleaseSRWLockExclusive(&boxq::lock);
+}
+void QueueClear() {
+    AcquireSRWLockExclusive(&boxq::lock);
+    boxq::count = 0;
+    boxq::nextAt = 0;
+    ReleaseSRWLockExclusive(&boxq::lock);
+}
+void QueueTick(DWORD now) {
+    boxq::Item it{};
+    AcquireSRWLockExclusive(&boxq::lock);
+    const bool due = boxq::count && (!boxq::nextAt || static_cast<LONG>(now - boxq::nextAt) >= 0);
+    if (due) {
+        it = boxq::items[boxq::head];
+        boxq::head = (boxq::head + 1) % 8;
+        --boxq::count;
+        boxq::nextAt = now + it.ms + 300;   // the box down, a moment, the next one
+        if (!boxq::count) boxq::nextAt = now + it.ms;
+    }
+    ReleaseSRWLockExclusive(&boxq::lock);
+    if (due) ShowBox(it.title, it.body, it.footer, it.ms);
+}
 namespace fit { void Restore(); void Forget(); }   // below: the box's text sizes
 // Game thread, each tick: the box up for a message, down when its time is over.
 void BoxTick(DWORD now) {
@@ -5252,6 +5294,7 @@ void Tick(DWORD now) {
     killstats::accuracy::Shots(now);   // before Endless Mag puts the clip back
     ClipTick(now);
     CheatHoldTick(now);
+    QueueTick(now);   // 0.1.3.232: boxes one after another (a wave's curses)
     BoxTick(now);
     WaveStatsTick(now);
     CannonTick(now);

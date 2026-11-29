@@ -178,7 +178,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--game", required=True, help="an installed Dead Space 2 folder with the mod's game data")
     ap.add_argument("--out", required=True, help="zip to write")
-    ap.add_argument("--ini", default=str(REPO / "DS2United.ini"), help="release DS2United.ini")
+    # 0.1.3.232: the default is the merged settings file the installer builds (tools/build_united_ini.py:
+    # DS2United.ini + DS2Survival.ini + the randomizer and bot settings). The repository's DS2United.ini
+    # alone has no survival waves: 0.1.3.228 to 0.1.3.231 shipped without them (every wave empty).
+    ap.add_argument("--ini", default=None, help="release DS2United.ini (default: built by tools/build_united_ini.py)")
     ap.add_argument("--version", default="0.1.3")
     ap.add_argument("--list", action="store_true", help="print the plan, write nothing")
     ap.add_argument("--force", action="store_true", help="overwrite an existing zip")
@@ -193,7 +196,15 @@ def main():
             repo_plan.append((dst, p))
         else:
             missing.append(src)
+    if args.ini is None:
+        import subprocess
+        merged = REPO / "build" / "DS2United.release.ini"
+        subprocess.run([sys.executable, "-I", str(REPO / "tools" / "build_united_ini.py"), str(merged)], check=True)
+        args.ini = str(merged)
     ini_raw = Path(args.ini).read_bytes()
+    for needed in (b"[Wave1]", b"[Survival]", b"[Buffs]", b"[Coop]"):
+        if needed not in ini_raw:
+            sys.exit("the release INI %s has no %s section: not packed (use the merged one, tools/build_united_ini.py)" % (args.ini, needed.decode()))
     ini_data, notes = clean_ini(ini_raw)
 
     mp = REPO / "build" / "markerpatch-united" / "dinput8.dll"

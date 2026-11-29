@@ -6,6 +6,7 @@
 // host sent a client.
 namespace arena { bool RunningNow(); }   // runtime_coop_arena.inc
 namespace buffs { void EndRound(DWORD now); void ShowBox(const char* title, const char* body, const char* footer, DWORD ms);
+                  void QueueBox(const char* title, const char* body, const char* footer, DWORD ms); void QueueClear();   // 0.1.3.232: one after another
                   void KillWaveStart(LONG w); void RoundStartHands(); void WaveStatsEnd(LONG w); void KillWaveEnd(LONG w, char* out, size_t size); void KillRunEnd(LONG w, char* out, size_t size); }   // runtime_coop_buffs.inc: the power-ups end with the wave
 namespace cursepick { int ClientPicked(uint32_t entity, int curse); }   // runtime_coop_cursepick.inc (0.192)
 namespace buffs { namespace curseicons { void ShowOnCard(const int* curses, int count, DWORD ms); } }   // runtime_coop_buffs.inc (0.200)
@@ -156,35 +157,44 @@ void Tick(DWORD now) {
             char count[24] = "";
             if (enemies > 0) std::snprintf(count, sizeof(count), "%d ENEMIES", enemies);
             else std::snprintf(count, sizeof(count), "%s", "THEY ARE COMING");
+            buffs::QueueClear();   // 0.1.3.232: a wave's boxes replace any still waiting
             if (c[0]) {
+                // 0.1.3.232 (the user): the wave's box, then a box of its own for each of its curses, one
+                // after the other: its name, level and share, and what it does
                 std::snprintf(title, sizeof(title), "WAVE %ld", w);
                 int own = 0;
-                for (int i = 16; i < 20; ++i) own += survival_curses::Valid(shares[i]) ? 1 : 0;
-                if (own > 1) {   // 0.193: several curses: their names on the card, each with its share
-                    std::snprintf(body, sizeof(body), "%s - %d CURSES", count, own);
-                    char names[160] = "";
-                    size_t used = 0;
-                    for (int i = 16; i < 20 && used < sizeof(names); ++i)
-                        if (survival_curses::Valid(shares[i]))
-                            used += static_cast<size_t>(std::snprintf(names + used, sizeof(names) - used, "%s%s %d%%", used ? ", " : "", survival_curses::Name(shares[i]), shares[shares[i]]));
-                    buffs::ShowBox(title, body, names, 7000);
-                    buffs::curseicons::ShowOnCard(shares + 16, 4, 7000);   // 0.200: their icons under the card
-                    gate::Event("curse: wave %ld has %d curses: %s", w, own, names);
-                } else {
-                    if (shares[14] > 0)
-                        std::snprintf(body, sizeof(body), "%s - CURSE: %s LV%d %d%%%s", count, survival_curses::Name(c[0]), shares[14], shares[c[0]],
-                                      shares[14] >= 5 ? " FOR GOOD" : "");
-                    else std::snprintf(body, sizeof(body), "%s - CURSE: %s", count, survival_curses::Name(c[0]));
-                    buffs::ShowBox(title, body, survival_curses::Line(c[0]), 6000);
-                    buffs::curseicons::ShowOnCard(&c[0], 1, 6000);   // 0.200: its icon under the card
+                int list[4]{};
+                for (int i = 16; i < 20; ++i)
+                    if (survival_curses::Valid(shares[i])) list[own++] = shares[i];
+                if (!own) list[own++] = c[0];
+                std::snprintf(body, sizeof(body), "%s - %d CURSE%s", count, own, own > 1 ? "S" : "");
+                buffs::QueueBox(title, body, "", 3000);
+                DWORD total = 3300;
+                char names[160] = "";
+                size_t used = 0;
+                for (int i = 0; i < own; ++i) {
+                    const int k = list[i];
+                    // the game's box shows two short lines (title, body): the name with its level and
+                    // share on top, what it does below
+                    char ct[64];
+                    if (shares[14] > 0 && own == 1)
+                        std::snprintf(ct, sizeof(ct), "%s LV%d %d%%%s", survival_curses::Name(k), shares[14], shares[k], shares[14] >= 5 ? " FOR GOOD" : "");
+                    else std::snprintf(ct, sizeof(ct), "%s %d%%", survival_curses::Name(k), shares[k]);
+                    char cf[24];
+                    std::snprintf(cf, sizeof(cf), "CURSE %d OF %d", i + 1, own);
+                    buffs::QueueBox(ct, survival_curses::Line(k), cf, 4000);
+                    total += 4300;
+                    if (used < sizeof(names)) used += static_cast<size_t>(std::snprintf(names + used, sizeof(names) - used, "%s%s %d%%", used ? ", " : "", survival_curses::Name(k), shares[k]));
                 }
+                buffs::curseicons::ShowOnCard(list, own, total);   // 0.200: their icons under the boxes
+                gate::Event("curse: wave %ld has %d curse(s), a box each: %s", w, own, names);
                 InterlockedIncrement(&curseNotices);
                 gate::Event("curse: wave %ld is cursed: %s level %d, %d%% of the enemies (%s)", w, survival_curses::Name(c[0]), shares[14], shares[c[0]], survival_curses::Line(c[0]));
                 curseShown = c[0];
                 curseShownWave = w;
             } else {
                 std::snprintf(title, sizeof(title), "WAVE %ld", w);
-                buffs::ShowBox(title, count, shares[15] > 0 ? "The permanent curses go on" : "", 4000);
+                buffs::QueueBox(title, count, "", 4000);
             }
             if (shares[15] > 0) {
                 char perm[200] = "";
@@ -192,6 +202,7 @@ void Tick(DWORD now) {
                 for (int i = 1; i < 14 && used < sizeof(perm); ++i)
                     if (shares[i] > 0 && i != c[0]) used += static_cast<size_t>(std::snprintf(perm + used, sizeof(perm) - used, "%s%s %d%%", used ? ", " : "", survival_curses::Name(i), shares[i]));
                 gate::Event("curse: wave %ld permanent curses: %s", w, perm[0] ? perm : "(only the wave's own)");
+                if (perm[0]) buffs::QueueBox("PERMANENT CURSES", "THEY GO ON EVERY WAVE", perm, 4000);   // 0.1.3.232: after the wave's own
             }
             InterlockedIncrement(&roundCards);
             breakStartedAt = 0;
