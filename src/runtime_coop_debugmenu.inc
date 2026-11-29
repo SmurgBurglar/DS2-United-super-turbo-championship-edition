@@ -199,6 +199,7 @@ namespace modelscale { void Use(uint32_t player); }   // below: the Model scale 
 namespace rigcolor { extern volatile bool dumpOn; extern volatile LONG dumpCount; const char* DumpToggle(char* out, size_t size); }   // runtime_coop_rigcolor.inc (0.204)
 namespace buffs { namespace curseicons { extern bool running, wanted, storeTest; const char* Start(char* out, size_t size); const char* StoreToggle(char* out, size_t size); } }
 namespace buffs { namespace ghostair { extern bool running; const char* Start(char* out, size_t size); } }
+namespace buffs { namespace cystmine { bool Ready(); bool Running(); const char* Stick(char* out, size_t size); } }   // runtime_coop_buffs.inc: the cyst mine test (0.1.3.240)
 namespace buffs { namespace fxtest { extern int pick; int Count(); const char* Next(char* out, size_t size); const char* NextColour(char* out, size_t size); const char* ColourName(); } }   // runtime_coop_buffs.inc: the effect test
 namespace debugmenu {
 void AskDirector(int command, int value, const char* what);   // below: the director through DS2Survival_Admin
@@ -1392,7 +1393,7 @@ void MarkerUse(uint32_t player) {
     SetStatus(coop_shop::kStatusInfo, "Loading %s for the Marker...", markerStream.c_str());
 }
 // Rows: SCAN, MENU MARKER, SPAWN ALL ALWAYS, SPAWN ALL, EFFECT TEST, EFFECT COLOUR, then one per type.
-constexpr int kFixedRows = 10;   // 0.195: + the curse icon test; 0.203: + the store's; 0.204: + the texture dump   // 0.186: + the effect test; 0.187: + its colour; 0.190: + the partner air timer test
+constexpr int kFixedRows = 11;   // 0.1.3.240: + the cyst mine on an enemy   // 0.195: + the curse icon test; 0.203: + the store's; 0.204: + the texture dump   // 0.186: + the effect test; 0.187: + its colour; 0.190: + the partner air timer test
 int Rows() { return kFixedRows + typeCount; }
 void QueueAll(bool alwaysOnly) {
     queueHead = queueTail = 0;
@@ -1438,6 +1439,13 @@ void RowText(int row, uint32_t player, coop_shop::Row& r, char* detail, size_t d
         else std::snprintf(r.right, sizeof(r.right), "%s", "START");
         if (!player) r.style = coop_shop::kRowUnavailable;
         std::snprintf(detail, detailSize, "%s", "Each press: the next effect on every enemy limb, Isaac and every Marker; the last press: off");
+        return;
+    }
+    if (row == 10) {
+        std::snprintf(r.label, sizeof(r.label), "%s", "Cyst mine on the nearest enemy");
+        std::snprintf(r.right, sizeof(r.right), "%s", buffs::cystmine::Running() ? "REMOVE" : buffs::cystmine::Ready() ? "STICK" : "NO MINE YET");
+        if (!player) r.style = coop_shop::kRowUnavailable;
+        std::snprintf(detail, detailSize, "%s", "Let a wall cyst throw its mine first (it is recorded); then a copy rides the nearest enemy's chest for 20 s");
         return;
     }
     if (row == 9) {
@@ -1496,6 +1504,12 @@ void Use(int row, uint32_t player) {
         buffs::fxtest::Next(line, sizeof(line));
         SetStatus(coop_shop::kStatusGood, "%s", line);
         Line("effect test: %s", line);
+        return;
+    }
+    if (row == 10) {
+        char line[96];
+        buffs::cystmine::Stick(line, sizeof(line));
+        SetStatus(coop_shop::kStatusInfo, "%s", line);
         return;
     }
     if (row == 9) {

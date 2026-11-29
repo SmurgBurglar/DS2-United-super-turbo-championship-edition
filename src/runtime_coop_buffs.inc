@@ -1711,6 +1711,7 @@ namespace repel { void Install(const std::string& file); }    // below: Repellan
 namespace fxprobe { void Install(FILE* log, const std::string& ini); void Tick(DWORD now); }
 namespace skcolor { void Install(FILE* log, const std::string& file); void Reread(const std::string& file); }   // below: red kinesis under Super Kinesis (0.1.3.238)   // below: the effect probe (0.1.3.234)
 namespace pick { void Install(FILE* log, const std::string& file); }   // below: what kinesis takes
+namespace cystmine { void Install(const std::string& ini); void Tick(DWORD now); }   // below: the cyst mine probe (0.1.3.240)
 namespace hide { void InstallLocalPlayer(FILE* log); }   // below: See No Evil keeps Isaac the local player
 bool chaosBrawl = true;   // [Buffs] ChaosBrawl (ChaosBrawlTick, below)
 int markerSkin = 0;   // [Buffs] MarkerSkin (MarkerSkinTick, below); off by default since 0.1.3.229 (the user)
@@ -1759,6 +1760,7 @@ void Install(FILE* log, const std::string& ini) {
     dividerguard::Install(log);   // 0.220: crash 8560
     fxprobe::Install(log, ini);   // 0.1.3.234: [Debug] FxProbe
     skcolor::Install(log, file);   // 0.1.3.238: [Buffs] SuperKinesisRed
+    cystmine::Install(ini);   // 0.1.3.240: the cyst mine probe (DS2CystMine.txt)
     bot::EnsureTkAttack(log);   // Super Kinesis's grab after a kill aims at the body (superk::RegrabAim)
     blockTutorials = GetPrivateProfileIntA("Hud", "BlockTutorials", 1, ini.c_str()) != 0;
     if (blockTutorials) {
@@ -5274,6 +5276,289 @@ void Tick(DWORD now) {
     if (!refreshedAt || now - refreshedAt >= 1000) Apply(now);
 }
 }  // namespace fxtest
+// 0.1.3.240 (the user: "a version of the cyst projectile that has no collision so it can be stuck to
+// an enemy", for a curse, an enemy variant and a player buff alike, going off when shot, when the
+// enemy dies or near a player). Step 1, evidence: how a wall cyst's mine comes into the world is not
+// known (no package tools on this PC; the wall cyst 0x0178D508's code reaches neither GetSpawnInfo
+// nor SpawnEntity within 4 calls, so it may be a pooled projectile). So:
+// - the probe walks the SimManager's objects twice a second while a wall cyst is loaded; an object
+//   that turns up within 6 m of a cyst it already knew is logged ("cyst mine: new object ...") with
+//   its vtable, own GUID (+0x24), template GUID ([+0xC]+0xC), position and components, followed for
+//   4 s (where it goes, when it is gone), and the first of each vtable is written to
+//   DS2CystMine.txt (next to DS2United.ini) so the next game start knows it too;
+// - the TEST tab's row 10 makes a copy of the recorded object (SpawnEntityRaw by its template GUID,
+//   then its own) and puts it on the nearest living enemy's chest every frame for 20 s, logging what
+//   becomes of it. Collision is not touched yet: the components the probe logs are for that.
+namespace cystmine {
+constexpr uint32_t kCystVtableRva = 0x178D508;
+constexpr float kNear = 6.0f;
+constexpr int kMaxCysts = 48, kMaxKnown = 3000, kMaxWatch = 8, kMaxKinds = 8;
+struct Cyst { uint32_t object; float pos[3]; };
+struct Watch { uint32_t object, vtable; DWORD since, lastLog; float pos[3]; };
+struct Kind { uint32_t vtable, guid[4], tmpl[4]; };
+Cyst cysts[kMaxCysts]{}, prevCysts[kMaxCysts]{};
+int cystCount = 0, prevCount = 0;
+uint32_t known[kMaxKnown]{};
+int knownCount = 0;
+Watch watch[kMaxWatch]{};
+Kind kinds[kMaxKinds]{};
+int kindCount = 0;
+std::string file;
+DWORD lastScan = 0;
+volatile LONG newSeen = 0, lines = 0;
+// the TEST row's copy
+uint32_t stuck = 0, stuckVtable = 0, target = 0;
+DWORD stuckAt = 0, stuckLog = 0;
+bool targetDeadLogged = false;
+float D2(const float* a, const float* b) {
+    const float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+    return dx * dx + dy * dy + dz * dz;
+}
+bool PosOf(uint32_t object, float* p) {
+    if (!Read(object + 0xC0, p, 12)) return false;
+    for (int i = 0; i < 3; ++i) if (!std::isfinite(p[i]) || std::fabs(p[i]) > 100000.0f) return false;
+    return true;
+}
+bool Known(uint32_t o) {
+    for (int i = 0; i < knownCount; ++i) if (known[i] == o) return true;
+    return false;
+}
+void Remember(uint32_t o) {
+    if (knownCount < kMaxKnown) known[knownCount++] = o;
+}
+bool WasCyst(uint32_t o) {
+    for (int i = 0; i < prevCount; ++i) if (prevCysts[i].object == o) return true;
+    return false;
+}
+// the components behind +0x48 whose owner (+0x10) is the object: their vtables, as RVAs
+void Components(uint32_t object, char* out, size_t size) {
+    out[0] = 0;
+    uint32_t list = 0;
+    if (!Read(object + 0x48, &list, 4) || !list) { std::snprintf(out, size, "none"); return; }
+    size_t at = 0;
+    for (uint32_t i = 0; i < 24 && at + 12 < size; ++i) {
+        uint32_t c = 0, vt = 0, owner = 0;
+        if (!Read(list + i * 4, &c, 4)) break;
+        if (!c || !Read(c, &vt, 4) || !Read(c + 0x10, &owner, 4) || owner != object) continue;
+        at += std::snprintf(out + at, size - at, "%s%u:%08X", at ? " " : "", i, vt - static_cast<uint32_t>(base));
+    }
+    if (!at) std::snprintf(out, size, "none owned");
+}
+void SaveKinds() {
+    if (file.empty()) return;
+    FILE* f = nullptr;
+    if (fopen_s(&f, file.c_str(), "w") != 0 || !f) return;
+    std::fprintf(f, "; DS2 United 0.1.3.240: objects that appeared by a wall cyst (vtableRVA guid template); the TEST tab's cyst mine row uses the first\n");
+    for (int i = 0; i < kindCount; ++i)
+        std::fprintf(f, "%08X %08X-%08X-%08X-%08X %08X-%08X-%08X-%08X\n", kinds[i].vtable, kinds[i].guid[0], kinds[i].guid[1], kinds[i].guid[2], kinds[i].guid[3],
+                     kinds[i].tmpl[0], kinds[i].tmpl[1], kinds[i].tmpl[2], kinds[i].tmpl[3]);
+    std::fclose(f);
+}
+void LoadKinds() {
+    kindCount = 0;
+    FILE* f = nullptr;
+    if (file.empty() || fopen_s(&f, file.c_str(), "r") != 0 || !f) return;
+    char line[256];
+    while (kindCount < kMaxKinds && std::fgets(line, sizeof(line), f)) {
+        Kind k{};
+        if (line[0] == ';') continue;
+        if (std::sscanf(line, "%x %x-%x-%x-%x %x-%x-%x-%x", &k.vtable, &k.guid[0], &k.guid[1], &k.guid[2], &k.guid[3], &k.tmpl[0], &k.tmpl[1], &k.tmpl[2], &k.tmpl[3]) == 9)
+            kinds[kindCount++] = k;
+    }
+    std::fclose(f);
+}
+void Note(uint32_t object, uint32_t vt, const float* p, const Cyst& by, DWORD now) {
+    uint32_t g[4]{}, t[4]{}, attrs = 0;
+    Read(object + 0x24, g, 16);
+    if (Read(object + 0xC, &attrs, 4) && attrs) Read(attrs + 0xC, t, 16);
+    char comps[300];
+    Components(object, comps, sizeof(comps));
+    const uint32_t rva = vt - static_cast<uint32_t>(base);
+    InterlockedIncrement(&newSeen);
+    if (InterlockedIncrement(&lines) <= 60)
+        gate::Event("cyst mine: new object %08X (vtable %08X, kind %d) %.1f m from cyst %08X at (%.1f %.1f %.1f); guid %08X-%08X-%08X-%08X, template %08X-%08X-%08X-%08X; components %s",
+                    object, rva, static_cast<int>(bot_sense::KindOf(vt)), std::sqrt(D2(p, by.pos)), by.object, p[0], p[1], p[2], g[0], g[1], g[2], g[3], t[0], t[1], t[2],
+                    t[3], comps);
+    bool have = false;
+    for (int i = 0; i < kindCount; ++i) have = have || kinds[i].vtable == rva;
+    if (!have && kindCount < kMaxKinds) {
+        Kind& k = kinds[kindCount++];
+        k.vtable = rva;
+        std::memcpy(k.guid, g, 16);
+        std::memcpy(k.tmpl, t, 16);
+        SaveKinds();
+        gate::Event("cyst mine: vtable %08X recorded in %s (the TEST tab's cyst mine row can copy it now)", rva, file.c_str());
+    }
+    for (Watch& w : watch)
+        if (!w.object) { w = Watch{object, vt, now, now, {p[0], p[1], p[2]}}; break; }
+}
+void Follow(DWORD now) {
+    for (Watch& w : watch) {
+        if (!w.object) continue;
+        uint32_t vt = 0;
+        float p[3]{};
+        if (!Read(w.object, &vt, 4) || vt != w.vtable || !PosOf(w.object, p)) {
+            if (InterlockedIncrement(&lines) <= 60) gate::Event("cyst mine: %08X gone after %lu ms (last at %.1f %.1f %.1f)", w.object, static_cast<unsigned long>(now - w.since), w.pos[0], w.pos[1], w.pos[2]);
+            w = Watch{};
+            continue;
+        }
+        if (now - w.lastLog >= 500 && InterlockedIncrement(&lines) <= 60) {
+            gate::Event("cyst mine: %08X after %lu ms at (%.1f %.1f %.1f), moved %.2f m", w.object, static_cast<unsigned long>(now - w.since), p[0], p[1], p[2], std::sqrt(D2(p, w.pos)));
+            w.lastLog = now;
+        }
+        std::memcpy(w.pos, p, sizeof(p));
+        if (now - w.since > 4000) w = Watch{};
+    }
+}
+void Scan(DWORD now) {
+    uint32_t sim = 0;
+    if (!LocalCampaignPlayer() || !Read(base + phasing::kSimRva, &sim, 4) || !sim) { cystCount = prevCount = knownCount = 0; return; }
+    std::memcpy(prevCysts, cysts, sizeof(cysts));
+    prevCount = cystCount;
+    cystCount = 0;
+    // the cysts first
+    for (int pass = 0; pass < 2; ++pass) {
+        if (pass == 1 && !cystCount) { knownCount = 0; break; }
+        for (uint32_t b = 0; b < 4096; ++b) {
+            uint32_t node = 0;
+            if (!Read(sim + 0x70 + b * 4, &node, 4)) break;
+            for (unsigned guard = 0; node && guard < 64; ++guard) {
+                uint32_t object = 0, vt = 0;
+                if (Read(node + 0x40, &object, 4) && object && Read(object, &vt, 4) && vt >= base + gate::kRdataLo && vt < base + 0x1880000) {
+                    float p[3]{};
+                    if (pass == 0) {
+                        if (vt == base + kCystVtableRva && cystCount < kMaxCysts && PosOf(object, p)) {
+                            cysts[cystCount].object = object;
+                            std::memcpy(cysts[cystCount].pos, p, sizeof(p));
+                            ++cystCount;
+                        }
+                    } else if (cystCount && vt != base + kCystVtableRva && !Known(object) && PosOf(object, p)) {
+                        const Cyst* by = nullptr;
+                        for (int i = 0; i < cystCount && !by; ++i)
+                            if (D2(p, cysts[i].pos) < kNear * kNear) by = &cysts[i];
+                        if (by) {
+                            Remember(object);
+                            // a cyst seen on the scan before: the object is new by it (else the cyst and its
+                            // surroundings came in together, as the level streamed)
+                            if (WasCyst(by->object) && !IsPlayerOrNecroEntity(object) && bot_sense::KindOf(vt) == coop_bot::EnemyKind::Unknown) Note(object, vt, p, *by, now);
+                        }
+                    }
+                }
+                if (!Read(node + 0x34, &node, 4)) break;
+            }
+        }
+    }
+    static int loggedCysts = -1;
+    if (loggedCysts < 0 || (cystCount > 0) != (loggedCysts > 0)) {
+        loggedCysts = cystCount;
+        gate::Event("cyst mine: %d wall cyst(s) loaded; watching what turns up within %.0f m of them", cystCount, kNear);
+    }
+}
+// the nearest living enemy to Isaac within 30 m
+uint32_t NearestEnemy(const float* me, float* at) {
+    uint32_t sim = 0, best = 0;
+    float bestD = 30.0f * 30.0f;
+    if (!Read(base + phasing::kSimRva, &sim, 4) || !sim) return 0;
+    for (uint32_t b = 0; b < 4096; ++b) {
+        uint32_t node = 0;
+        if (!Read(sim + 0x70 + b * 4, &node, 4)) break;
+        for (unsigned guard = 0; node && guard < 64; ++guard) {
+            uint32_t object = 0, vt = 0;
+            float p[3]{};
+            if (Read(node + 0x40, &object, 4) && object && Read(object, &vt, 4) && bot_sense::KindOf(vt) != coop_bot::EnemyKind::Unknown && !IsPlayerOrNecroEntity(object) &&
+                phasing::Alive(object) && PosOf(object, p) && D2(p, me) < bestD) {
+                bestD = D2(p, me);
+                best = object;
+                std::memcpy(at, p, sizeof(p));
+            }
+            if (!Read(node + 0x34, &node, 4)) break;
+        }
+    }
+    return best;
+}
+bool StuckAlive() {
+    uint32_t vt = 0;
+    return stuck && Read(stuck, &vt, 4) && vt == stuckVtable;
+}
+void Unstick(const char* why) {
+    if (StuckAlive()) debugmenu::spawntest::DeleteRaw(stuck);
+    if (stuck) gate::Event("cyst mine: the copy %08X removed (%s) after %lu ms", stuck, why, static_cast<unsigned long>(GetTickCount() - stuckAt));
+    stuck = target = 0;
+}
+bool Ready() { return kindCount > 0; }
+bool Running() { return stuck != 0; }
+const char* Stick(char* out, size_t size) {
+    if (stuck) { Unstick("pressed again"); std::snprintf(out, size, "Cyst mine copy removed"); return out; }
+    LoadKinds();
+    if (!kindCount) { std::snprintf(out, size, "No cyst mine recorded yet: let a wall cyst throw one first"); return out; }
+    const uint32_t me = LocalCampaignPlayer();
+    float mp[3]{}, ep[3]{};
+    if (!me || !PosOf(me, mp)) { std::snprintf(out, size, "No Isaac here"); return out; }
+    const uint32_t enemy = NearestEnemy(mp, ep);
+    if (!enemy) { std::snprintf(out, size, "No living enemy within 30 m"); return out; }
+    const Kind& k = kinds[0];
+    uint32_t made = 0, vt = 0;
+    const char* how = "";
+    for (int g = 0; g < 2 && !made; ++g) {
+        const uint32_t* guid = g == 0 ? k.tmpl : k.guid;
+        if (!(guid[0] | guid[1] | guid[2] | guid[3])) continue;
+        const uint32_t e = debugmenu::spawntest::SpawnEntityRaw(guid);
+        if (e && Read(e, &vt, 4) && vt == base + k.vtable) { made = e; how = g == 0 ? "its template GUID" : "its own GUID"; }
+        else {
+            gate::Event("cyst mine: SpawnEntity by %s %08X-%08X gave %08X (vtable %08X, wanted %08X)", g == 0 ? "the template GUID" : "the own GUID", guid[0], guid[3], e,
+                        e && Read(e, &vt, 4) ? vt - static_cast<uint32_t>(base) : 0u, k.vtable);
+            if (e) debugmenu::spawntest::DeleteRaw(e);
+        }
+    }
+    if (!made) { std::snprintf(out, size, "The cyst mine (vtable %08X) did not spawn: see the log", k.vtable); return out; }
+    stuck = made;
+    stuckVtable = base + k.vtable;
+    target = enemy;
+    stuckAt = stuckLog = GetTickCount();
+    targetDeadLogged = false;
+    char comps[300];
+    Components(made, comps, sizeof(comps));
+    uint32_t evt = 0;
+    Read(enemy, &evt, 4);
+    gate::Event("cyst mine: copy %08X (vtable %08X) by %s, on enemy %08X (vtable %08X) %.1f m away for 20 s; components %s", made, k.vtable, how, enemy,
+                evt - static_cast<uint32_t>(base), std::sqrt(D2(mp, ep)), comps);
+    std::snprintf(out, size, "Cyst mine %08X on the nearest enemy for 20 s", made);
+    return out;
+}
+void Tick(DWORD now) {
+    if (now - lastScan >= 500) {
+        lastScan = now;
+        __try { Scan(now); } __except (EXCEPTION_EXECUTE_HANDLER) { cystCount = prevCount = 0; }
+    }
+    __try { Follow(now); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    if (!stuck) return;
+    if (!StuckAlive()) {
+        gate::Event("cyst mine: the copy %08X is gone by itself after %lu ms (it went off, or the game removed it)", stuck, static_cast<unsigned long>(now - stuckAt));
+        stuck = target = 0;
+        return;
+    }
+    if (now - stuckAt > 20000) { Unstick("20 s up"); return; }
+    float ep[3]{}, sp[3]{};
+    const bool alive = target && phasing::Alive(target) && PosOf(target, ep);
+    if (!alive) {
+        if (!targetDeadLogged) { targetDeadLogged = true; gate::Event("cyst mine: its enemy %08X died or went after %lu ms: the copy is left where it is", target, static_cast<unsigned long>(now - stuckAt)); }
+        return;
+    }
+    const coop_bot::Vec3 to{ep[0], ep[1] + 1.2f, ep[2]};
+    const bool moved = bot::MoveEntity(stuck, to, 0.0f);
+    if (now - stuckLog >= 2000) {
+        stuckLog = now;
+        PosOf(stuck, sp);
+        gate::Event("cyst mine: copy %08X %s, at (%.1f %.1f %.1f), %.2f m from the enemy's chest", stuck, moved ? "moved" : "NOT moved", sp[0], sp[1], sp[2],
+                    std::sqrt((sp[0] - to.x) * (sp[0] - to.x) + (sp[1] - to.y) * (sp[1] - to.y) + (sp[2] - to.z) * (sp[2] - to.z)));
+    }
+}
+void Install(const std::string& ini) {
+    const size_t slash = ini.find_last_of("\\/");
+    file = (slash == std::string::npos ? std::string() : ini.substr(0, slash + 1)) + "DS2CystMine.txt";
+    LoadKinds();
+}
+}  // namespace cystmine
 // 0.195: the curse icons as the game's own effects (randomizer\ds2coop_curse_icons.str,
 // tools/build_curse_icon_package.py: a flat sprite effect per curse with its picture). The test
 // (the debug menu's TEST tab): the package asked for as the Marker's, then all 13 effects spawned
@@ -5640,6 +5925,7 @@ void Tick(DWORD now) {
     rider::Tick(now);
     beacon::Tick(now);
     fxtest::Tick(now);
+    cystmine::Tick(now);   // 0.1.3.240
     curseicons::Tick(now);
     ghostair::Tick(now);
     NodeNoticeTick();
