@@ -3795,6 +3795,7 @@ namespace phasing { extern bool cheat; }   // runtime_coop_phasing.inc: the debu
 #include "runtime_coop_regrow.inc"      // the curse REGENERATION: chosen enemies regrow their limbs
 #include "runtime_coop_buffs.inc"
 namespace shop { bool buffs_curseicons_StoreIcon(int row, uint32_t* out) { return buffs::curseicons::StoreIcon(row, out); } }   // 0.203: the store's curse icon test
+namespace shop { void buffs_fxprobe_Note(uint32_t out, const uint32_t* guid, uint32_t parent, uint32_t caller) { buffs::fxprobe::Note(out, guid, parent, caller, true); } }   // 0.1.3.234: UI spawns to the effect probe
 #include "runtime_coop_statsync.inc"
 #include "enemy_speed.h"
 #include "runtime_coop_enemyspeed.inc"

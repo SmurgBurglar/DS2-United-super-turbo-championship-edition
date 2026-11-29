@@ -546,6 +546,8 @@ namespace DS2CoopConfig
                 "On a controller, holding Y opens and closes the debug menu: on the title screen, in the menus, the pause menu and at loading screens, not in play or in the settings. B closes, LB/RB change the tab, the d-pad picks, A uses. A short press still reaches the game."));
             add(B(Extras, "Debug", "DumpImage", 0, "Research: dump the game's code",
                 "At the next start the game's unpacked code is written once to plugins\\DS2Image.bin (about 24 MB) for disassembly on this PC. Keep it private."));
+            add(B(Extras, "Debug", "FxProbe", 0, "Research: log every effect",
+                "Every effect the game starts is logged once with its owner and whether its copy has its own colour (fx probe lines in DS2United.log). Read only."));
             add(C(Extras, "Debug", "PadHoldMs", 700, 200, 3000, "Controller hold time (ms)",
                 "How long Y (the debug menu) or X (the server browser) must be held."));
             add(B(Extras, "Browser", "PadHold", 1, "Hold X opens the server browser",

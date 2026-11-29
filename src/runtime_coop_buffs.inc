@@ -1694,6 +1694,7 @@ void __fastcall OnTutorialUpdate(void* message, void*, uint32_t time, uint32_t p
 }
 namespace superk { void Install(const std::string& file); }   // below: Super Kinesis on living enemies
 namespace repel { void Install(const std::string& file); }    // below: Repellant (0.222)
+namespace fxprobe { void Install(FILE* log, const std::string& ini); void Tick(DWORD now); }   // below: the effect probe (0.1.3.234)
 namespace pick { void Install(FILE* log, const std::string& file); }   // below: what kinesis takes
 namespace hide { void InstallLocalPlayer(FILE* log); }   // below: See No Evil keeps Isaac the local player
 bool chaosBrawl = true;   // [Buffs] ChaosBrawl (ChaosBrawlTick, below)
@@ -1741,6 +1742,7 @@ void Install(FILE* log, const std::string& ini) {
     curseicons::cardOn = GetPrivateProfileIntA("Buffs", "CurseIcons", 1, file.c_str()) != 0;   // 0.200: icons under the curse card
     pick::Install(log, file);
     dividerguard::Install(log);   // 0.220: crash 8560
+    fxprobe::Install(log, ini);   // 0.1.3.234: [Debug] FxProbe
     bot::EnsureTkAttack(log);   // Super Kinesis's grab after a kill aims at the body (superk::RegrabAim)
     blockTutorials = GetPrivateProfileIntA("Hud", "BlockTutorials", 1, ini.c_str()) != 0;
     if (blockTutorials) {
@@ -4458,6 +4460,98 @@ void Tick(DWORD now) {
     }
 }
 }  // namespace limbglow
+// 0.1.3.234: the effect probe ([Debug] FxProbe, research, read only). The user wants a buffed
+// player's own effects coloured (red kinesis for Super Kinesis, and stasis, the RIG UI, health, the
+// stasis meter, thrown objects, weapon lasers, the breadcrumbs, the weapon d-pad menu, the visor, the
+// buff markers, the debug menu's effects) on that player alone: possible only where the running copy
+// of an effect has its own colour (the element's RGBA at +0x8C, as the limb glow's yellow). Every
+// effect spawned by the world call (0x006A04A0, cdecl(&out, &guid, matrix, bone, 0, entity, ...)) and
+// the UI call (0x00B94010, cdecl(parent, &guid, &slot, ...)) is noted; 0.1 s later its element is read
+// once: who it belongs to, which code spawned it, whether +0x8C holds a colour. Each effect and caller
+// once (600 at most), with the time of day, to match the player's steps and screenshots.
+namespace fxprobe {
+bool on = false;
+safetyhook::MidHook worldHook;
+struct Pending { uint32_t out, guid[4], parent, caller; DWORD at; bool ui; };
+Pending pending[256]{};
+unsigned pendHead = 0, pendCount = 0;
+SRWLOCK lock = SRWLOCK_INIT;
+uint32_t seen[600]{};
+unsigned seenCount = 0;
+volatile LONG spawns = 0, logged = 0, withTint = 0, dropped = 0;
+void Note(uint32_t out, const uint32_t* guid, uint32_t parent, uint32_t caller, bool ui) {
+    if (!on || !out) return;
+    InterlockedIncrement(&spawns);
+    AcquireSRWLockExclusive(&lock);
+    if (pendCount < std::size(pending)) {
+        Pending& p = pending[(pendHead + pendCount) % std::size(pending)];
+        p.out = out;
+        std::memcpy(p.guid, guid, 16);
+        p.parent = parent;
+        p.caller = caller;
+        p.at = GetTickCount();
+        p.ui = ui;
+        ++pendCount;
+    } else {
+        InterlockedIncrement(&dropped);
+    }
+    ReleaseSRWLockExclusive(&lock);
+}
+void OnWorldSpawn(safetyhook::Context& ctx) {
+    __try {
+        uint32_t a[7]{}, g[4]{};   // the return address, &out, &guid, matrix, bone, 0, entity
+        if (Read(static_cast<uint32_t>(ctx.esp), a, sizeof(a)) && a[2] && Read(a[2], g, 16)) Note(a[1], g, a[6], a[0], false);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+const char* Whose(uint32_t parent) {
+    const uint32_t me = LocalCampaignPlayer();
+    if (!parent) return "nobody";
+    if (me && (parent == me || parent == me + 0x10)) return "this Isaac";
+    if (IsPlayerOrNecroEntity(parent) || IsPlayerOrNecroEntity(parent - 0x10)) return "another player";
+    uint32_t vt = 0;
+    if (Read(parent, &vt, 4) && bot_sense::KindOf(vt) != coop_bot::EnemyKind::Unknown) return "an enemy";
+    return "something else";
+}
+void Tick(DWORD now) {
+    if (!on) return;
+    for (int guard = 0; guard < 64; ++guard) {
+        Pending p{};
+        AcquireSRWLockExclusive(&lock);
+        const bool due = pendCount && now - pending[pendHead].at >= 100;
+        if (due) { p = pending[pendHead]; pendHead = (pendHead + 1) % std::size(pending); --pendCount; }
+        ReleaseSRWLockExclusive(&lock);
+        if (!due) return;
+        const uint32_t key = (p.guid[0] * 2654435761u) ^ p.guid[3] ^ (p.caller << 1) ^ (p.ui ? 1u : 0u);
+        bool fresh = true;
+        for (unsigned i = 0; i < seenCount && fresh; ++i) fresh = seen[i] != key;
+        if (!fresh || seenCount >= std::size(seen)) continue;
+        seen[seenCount++] = key;
+        uint32_t element = 0;
+        float t[4]{};
+        char tint[64] = "no element (ended or none)";
+        if (Read(p.out, &element, 4) && element >= 0x10000) {
+            const bool read = Read(element + 0x8C, t, sizeof(t));
+            const bool colour = read && t[3] > 0.05f && t[3] <= 4.0f && t[0] >= 0.0f && t[0] <= 4.0f && t[1] >= 0.0f && t[1] <= 4.0f && t[2] >= 0.0f && t[2] <= 4.0f;
+            if (colour) { std::snprintf(tint, sizeof(tint), "TINT %.2f %.2f %.2f %.2f", t[0], t[1], t[2], t[3]); InterlockedIncrement(&withTint); }
+            else std::snprintf(tint, sizeof(tint), "no tint (+0x8C %08X %08X)", read ? *reinterpret_cast<uint32_t*>(&t[0]) : 0u, read ? *reinterpret_cast<uint32_t*>(&t[3]) : 0u);
+        }
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+        InterlockedIncrement(&logged);
+        gate::Event("fx probe %02u:%02u:%02u: %s %08X-%08X-%08X-%08X from %08X on %s (%08X), element %08X: %s", st.wHour, st.wMinute, st.wSecond, p.ui ? "UI" : "world",
+                    p.guid[0], p.guid[1], p.guid[2], p.guid[3], p.caller, Whose(p.parent), p.parent, element, tint);
+    }
+}
+void Install(FILE* log, const std::string& ini) {
+    on = GetPrivateProfileIntA("Debug", "FxProbe", 0, ini.c_str()) != 0;
+    if (!on) return;
+    // sub esp,10h / mov eax,[esp+28h] / mov ecx,[esp+30h]
+    static const unsigned char kHead[] = {0x83, 0xEC, 0x10, 0x8B, 0x44, 0x24, 0x28, 0x8B, 0x4C, 0x24, 0x30};
+    const bool ok = hook_site::InstallMid(log, "fx probe: world effect spawns", base + limbglow::kSpawnFxRva, kHead, sizeof(kHead), OnWorldSpawn, worldHook);
+    std::fprintf(log, "fx probe on ([Debug] FxProbe=1): world spawns %s, UI spawns through the store's hook\n", ok ? "hooked" : "NOT hooked");
+}
+}  // namespace fxprobe
 // 0.185: the power-up beacon is the main menu's Marker (the user: "replace the buff marker with the
 // menu marker made transparent and coloured"). randomizer\ds2coop_marker.str (the Marker alone,
 // tools/build_marker_package.py) is loaded while a level runs and drops stand; each drop gets a
@@ -5306,6 +5400,7 @@ void Tick(DWORD now) {
     CannonTick(now);
     superk::Tick();
     repel::Tick(GetTickCount());   // 0.222: Repellant
+    fxprobe::Tick(GetTickCount());   // 0.1.3.234: the effect probe
     VignetteTick(now);
     TimerTick(now);
     AirTick(now);
