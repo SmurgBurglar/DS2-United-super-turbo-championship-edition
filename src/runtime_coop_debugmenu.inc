@@ -299,6 +299,12 @@ void UseCheat(int row, uint32_t player) {
         SetStatus(coop_shop::kStatusGood, "God mode %s", god ? "ON" : "OFF");
         Line("god mode %s", god ? "on" : "off");
         return;
+    case coop_debug::kEndlessStasis:   // 0.1.3.244
+        if (!bot::stasisEntityHook) { SetStatus(coop_shop::kStatusBad, "Endless stasis: the stasis hook is not in (see the log: stasis_hook=)"); return; }
+        bot::endlessStasis = !bot::endlessStasis;
+        SetStatus(coop_shop::kStatusGood, "Endless stasis %s", bot::endlessStasis ? "ON: enemies stay in stasis for an hour" : "OFF");
+        Line("endless stasis %s", bot::endlessStasis ? "on" : "off");
+        return;
     case coop_debug::kInfiniteStasis:
         infiniteStasis = !infiniteStasis;
         SetStatus(coop_shop::kStatusGood, "Infinite stasis %s", infiniteStasis ? "ON" : "OFF");
@@ -1604,6 +1610,7 @@ void RowText(int tab, int row, uint32_t player, DWORD now, coop_shop::Row& r, ch
         std::snprintf(r.label, sizeof(r.label), "%s", coop_debug::CheatName(row));
         if (row == coop_debug::kGodMode) std::snprintf(r.right, sizeof(r.right), "%s", god ? "ON" : "OFF");
         else if (row == coop_debug::kInfiniteStasis) std::snprintf(r.right, sizeof(r.right), "%s", infiniteStasis ? "ON" : "OFF");
+        else if (row == coop_debug::kEndlessStasis) std::snprintf(r.right, sizeof(r.right), "%s", bot::endlessStasis ? "ON" : "OFF");
         else if (row == coop_debug::kShowEnemies) std::snprintf(r.right, sizeof(r.right), "%s", InterlockedCompareExchange(&marks::showAll, 0, 0) ? "ON" : "OFF");
         else if (row == coop_debug::kZeroG) std::snprintf(r.right, sizeof(r.right), "%s", coop_debug::ZeroGName(static_cast<int>(zeroG)));
         else if (row == coop_debug::kPhasingEnemies) std::snprintf(r.right, sizeof(r.right), "%s", phasing::cheat ? "ON" : "OFF");
@@ -1626,6 +1633,7 @@ void RowText(int tab, int row, uint32_t player, DWORD now, coop_shop::Row& r, ch
         if ((!player && !coop_debug::CheatNeedsNoIsaac(row)) || (row == coop_debug::kVoiceTest && !voices::installed)) r.style = coop_shop::kRowUnavailable;
         std::snprintf(detail, detailSize, "%s", row == coop_debug::kGodMode ? "No damage reaches Isaac's health (scripted deaths still kill)"
                                               : row == coop_debug::kInfiniteStasis ? "The stasis module is refilled twice a second"
+                                              : row == coop_debug::kEndlessStasis ? "Stasis on an enemy lasts an hour (any stasis: yours, a bot's, Super Stasis); players keep theirs"
                                               : row == coop_debug::kShowEnemies ? "Every living enemy of the level: kind, health, distance (nearest 60)"
                                               : row == coop_debug::kZeroG ? "You only. AUTO: as the map says, ON: zero-G anywhere, OFF: gravity in zero-G rooms"
                                               : row == coop_debug::kPhasingEnemies ? "The enemies flicker in and out of sight (the curse PHANTOM), on this machine"

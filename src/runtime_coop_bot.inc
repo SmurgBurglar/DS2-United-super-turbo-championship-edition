@@ -2420,6 +2420,12 @@ constexpr uint32_t kStasisInternalRva = 0x7B1B40;
 safetyhook::InlineHook stasisEntityHook;
 float playerStasisSeconds = 0.0f;
 volatile LONG playerStasisCuts = 0;
+// 0.1.3.244 (the user: "add inf length stasis"): the debug menu's CHEATS row "Endless stasis": a
+// stasis on an enemy lasts kEndlessStasisSeconds (an hour) instead of its few seconds; players and
+// bots keep theirs. Set here, so the partner gets the same length (SendKongStasis).
+bool endlessStasis = false;
+constexpr float kEndlessStasisSeconds = 3600.0f;
+volatile LONG endlessStasisLines = 0;
 bool ApplyKongStasis(uint32_t entity, float factor, float duration) {
     uint32_t manager = 0;
     if (!stasisEntityHook || !Read(base + 0x1C21348, &manager, 4) || !manager) return false;
@@ -2445,6 +2451,12 @@ void __fastcall OnStasisEntity(void* manager, void*, uint32_t entity, float fact
         duration = playerStasisSeconds;
     }
     if (std::isfinite(duration) && duration > 0.0f) duration *= escalation::StasisFactor(entity);   // boss stasis resistance
+    if (endlessStasis && std::isfinite(duration) && duration > 0.0f && entity && !(Read(entity, &vtable, 4) && vtable == base + placement::kPlayerPrimaryVtableRva)) {
+        if (InterlockedIncrement(&endlessStasisLines) <= 20)
+            gate::Event("cheat endless stasis: stasis on %08X (vtable %08X) %.2f s -> %.0f s (factor %.2f)", entity, vtable - static_cast<uint32_t>(base), duration,
+                        kEndlessStasisSeconds, factor);
+        duration = kEndlessStasisSeconds;
+    }
     stasisEntityHook.thiscall<void>(manager, entity, factor, duration);
     hits::SendKongStasis(entity, factor, duration);
 }
