@@ -5509,7 +5509,13 @@ uint32_t FindReal(uint32_t vt, uint32_t notThis) {
     return 0;
 }
 bool HeapLike(uint32_t v) { return v >= 0x01000000u && v < 0x80000000u && !(v >= base && v < base + 0x2000000u) && (v & 3u) == 0; }
-void DiffWords(const char* what, const uint32_t* a, const uint32_t* c, uint32_t n);
+void DiffWords(const char* what, const uint32_t* a, const uint32_t* c, uint32_t n, const uint32_t* aPv = nullptr);
+// 0.1.3.243: the class (vtable RVA) of what a pointer field points at, 0 if none of the game's
+uint32_t PointeeClass(uint32_t v) {
+    uint32_t vt = 0;
+    if (!HeapLike(v) || !Read(v, &vt, 4) || vt < base + gate::kRdataLo || vt >= base + 0x1880000) return 0;
+    return vt - static_cast<uint32_t>(base);
+}
 void DiffBlock(const char* what, uint32_t real, uint32_t copy, uint32_t bytes) {
     static uint32_t a[0x100], c[0x100];
     const uint32_t n = bytes / 4 > 0x100 ? 0x100 : bytes / 4;
@@ -5519,7 +5525,8 @@ void DiffBlock(const char* what, uint32_t real, uint32_t copy, uint32_t bytes) {
 // 0.1.3.242 (0.1.3.241's log: "no real pod of class 0174E0E8 in the level": a pod exists only once a
 // cyst throws it, for a moment): the probe keeps a thrown pod's state as it first sees it (object
 // 0x400 bytes, components 0x200 each), and the copy is compared with that
-struct Snap { bool have = false; uint32_t object = 0; DWORD at = 0; uint32_t obj[0x100]; uint32_t compVt[12]; uint32_t comp[12][0x80]; };
+// 0.1.3.243: with the class each pointer field pointed at then (objPv, compPv)
+struct Snap { bool have = false; uint32_t object = 0; DWORD at = 0; uint32_t obj[0x100]; uint32_t objPv[0x100]; uint32_t compVt[12]; uint32_t comp[12][0x80]; uint32_t compPv[12][0x80]; };
 Snap snap{};
 void TakeSnap(uint32_t object, DWORD now) {
     Snap s{};
@@ -5530,20 +5537,29 @@ void TakeSnap(uint32_t object, DWORD now) {
             uint32_t c = 0;
             if (Read(list + i * 4, &c, 4) && c && Read(c, &s.compVt[i], 4) && !Read(c, s.comp[i], sizeof(s.comp[i]))) s.compVt[i] = 0;
         }
+    for (uint32_t i = 0; i < 0x100; ++i) s.objPv[i] = PointeeClass(s.obj[i]);
+    for (uint32_t k = 0; k < 12; ++k)
+        if (s.compVt[k]) for (uint32_t i = 0; i < 0x80; ++i) s.compPv[k][i] = PointeeClass(s.comp[k][i]);
     s.have = true;
     s.object = object;
     s.at = now;
     snap = s;
     gate::Event("cyst mine: a thrown pod's state kept (%08X): the TEST row's copy is compared with it", object);
 }
-void DiffWords(const char* what, const uint32_t* a, const uint32_t* c, uint32_t n) {
-    char line[900];
+void DiffWords(const char* what, const uint32_t* a, const uint32_t* c, uint32_t n, const uint32_t* aPv) {
+    char line[1400];
     size_t at = 0;
     unsigned shown = 0, pointers = 0, same = 0;
     for (uint32_t i = 1; i < n; ++i) {
         if (a[i] == c[i]) { ++same; continue; }
-        if (HeapLike(a[i]) && HeapLike(c[i])) { ++pointers; continue; }
-        if (shown < 40 && at + 32 < sizeof(line)) at += std::snprintf(line + at, sizeof(line) - at, " +%03X %08X/%08X", i * 4, a[i], c[i]);
+        // 0.1.3.243: a pointer's class beside it ("[real/copy class]"); two pointers at the same class
+        // are only counted, two at different classes (or one missing) are shown
+        const uint32_t av = aPv ? aPv[i] : PointeeClass(a[i]), cv = PointeeClass(c[i]);
+        if (HeapLike(a[i]) && HeapLike(c[i]) && av == cv) { ++pointers; continue; }
+        if (shown < 40 && at + 48 < sizeof(line)) {
+            at += std::snprintf(line + at, sizeof(line) - at, " +%03X %08X/%08X", i * 4, a[i], c[i]);
+            if (av || cv) at += std::snprintf(line + at, sizeof(line) - at, "[%08X/%08X]", av, cv);
+        }
         ++shown;
     }
     if (!at) std::snprintf(line, sizeof(line), " (none)");
@@ -5554,7 +5570,7 @@ void Compare(uint32_t copy, uint32_t vt) {
     if (!real && snap.have) {   // 0.1.3.242: the kept state of a thrown pod
         gate::Event("cyst mine: comparing the copy %08X with the thrown pod %08X as it was %lu s ago", copy, snap.object, static_cast<unsigned long>((GetTickCount() - snap.at) / 1000));
         static uint32_t c[0x100];
-        if (Read(copy, c, sizeof(c))) DiffWords("object (thrown pod)", snap.obj, c, 0x100);
+        if (Read(copy, c, sizeof(c))) DiffWords("object (thrown pod)", snap.obj, c, 0x100, snap.objPv);
         uint32_t cl = 0;
         if (!Read(copy + 0x48, &cl, 4) || !cl) return;
         for (uint32_t i = 0; i < 12; ++i) {
@@ -5563,7 +5579,7 @@ void Compare(uint32_t copy, uint32_t vt) {
             if (!snap.compVt[i] || !Read(cl + i * 4, &cc, 4) || !cc || !Read(cc, &cv, 4)) continue;
             char what[64];
             std::snprintf(what, sizeof(what), "component %u (%08X%s, thrown pod)", i, snap.compVt[i] - static_cast<uint32_t>(base), cv == snap.compVt[i] ? "" : ", NOT the same class");
-            if (cv == snap.compVt[i] && Read(cc, cw, sizeof(cw))) DiffWords(what, snap.comp[i], cw, 0x80);
+            if (cv == snap.compVt[i] && Read(cc, cw, sizeof(cw))) DiffWords(what, snap.comp[i], cw, 0x80, snap.compPv[i]);
         }
         return;
     }
