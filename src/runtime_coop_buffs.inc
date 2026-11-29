@@ -268,11 +268,25 @@ bool CheatToggle(int b) {
     gate::Event("buffs: %s switched on (cheat menu): it runs until switched off", survival_buffs::Name(b));
     return true;
 }
+// 0.1.3.239 (the user: "I lost SK at the start of the next round", a cheat-held one): it ended
+// about 60 s after it was switched on, so this hold had stopped renewing it, and nothing in the log
+// says why. A held buff is now put back whatever ended it, logged with how long ago it ended.
+volatile LONG cheatRevivals = 0;
 void CheatHoldTick(DWORD now) {
+    int revived = -1;
+    DWORD endedAgo = 0, until = 0;
     AcquireSRWLockExclusive(&lock);
-    for (int b = 1; b < survival_buffs::kBuffEnd; ++b)
-        if (cheatHeld[b] && active.On(b, now)) active.until[b] = now + 60000;
+    for (int b = 1; b < survival_buffs::kBuffEnd; ++b) {
+        if (!cheatHeld[b]) continue;
+        if (!active.On(b, now) && revived < 0) { revived = b; until = active.until[b]; endedAgo = now - active.until[b]; }
+        active.until[b] = (now + 60000) | 1u;
+        if (!active.total[b]) active.total[b] = 60000;
+        endShown[b] = false;
+    }
     ReleaseSRWLockExclusive(&lock);
+    if (revived >= 0 && InterlockedIncrement(&cheatRevivals) <= 20)
+        gate::Event("buffs: cheat hold: %s had ended (its end %08X, %lu ms ago, now %08X): put back, it runs until switched off", survival_buffs::Name(revived), until,
+                    static_cast<unsigned long>(endedAgo), now);
 }
 // The host's or a solo director: everyone gets it (a personal one only `target`, the others are told).
 void HostActivate(int buff, int ms, int target) {
@@ -1695,7 +1709,7 @@ void __fastcall OnTutorialUpdate(void* message, void*, uint32_t time, uint32_t p
 namespace superk { void Install(const std::string& file); }   // below: Super Kinesis on living enemies
 namespace repel { void Install(const std::string& file); }    // below: Repellant (0.222)
 namespace fxprobe { void Install(FILE* log, const std::string& ini); void Tick(DWORD now); }
-namespace skcolor { void Install(FILE* log, const std::string& file); }   // below: red kinesis under Super Kinesis (0.1.3.238)   // below: the effect probe (0.1.3.234)
+namespace skcolor { void Install(FILE* log, const std::string& file); void Reread(const std::string& file); }   // below: red kinesis under Super Kinesis (0.1.3.238)   // below: the effect probe (0.1.3.234)
 namespace pick { void Install(FILE* log, const std::string& file); }   // below: what kinesis takes
 namespace hide { void InstallLocalPlayer(FILE* log); }   // below: See No Evil keeps Isaac the local player
 bool chaosBrawl = true;   // [Buffs] ChaosBrawl (ChaosBrawlTick, below)
@@ -1806,6 +1820,7 @@ void LiveReload(DWORD now) {
     if (!reloadPending || LocalCampaignPlayer()) return;
     reloadPending = false;
     ReadSettings(settingsFile);
+    skcolor::Reread(settingsFile);   // 0.1.3.239: SuperKinesisRed too
     InterlockedIncrement(&reloads);
     gate::Event("buffs: DS2Survival.ini read again (no Isaac in the world): berserk x%.1f +%u ms a kill, super kinesis x%.1f, name card %d, notice %d",
                 berserkMelee, berserkKillMs, superKinesis, nameCard ? 1 : 0, noticePlace);
@@ -4679,7 +4694,7 @@ void Install(FILE* log, const std::string& ini) {
 // (0x0089B965) within 1.5 s of his. Other players' kinesis keeps the game's colour.
 // [Buffs] SuperKinesisRed=1 (0: off). Logged: "sk colour: ..." lines.
 namespace skcolor {
-bool on = true;
+bool on = true, hooked = false;
 safetyhook::MidHook loadHook, spawnHook;
 struct Clone { uint32_t original[4]; alignas(16) uint32_t guid[4]; uint8_t* data; volatile LONG ready; };
 Clone clones[32]{};
@@ -4704,7 +4719,7 @@ uint32_t SizeOf(const uint8_t* data, uint32_t beside, bool& fromBeside) {
 }
 void OnLoad(safetyhook::Context& ctx) {
     __try {
-        if (!on) return;
+        if (!hooked) return;   // 0.1.3.239: the copies are made whatever SuperKinesisRed says; it decides the swap
         uint32_t data = 0, beside = 0, gp = 0, g[4]{};
         if (!Read(static_cast<uint32_t>(ctx.esp) + 8, &data, 4) || !data || !Read(static_cast<uint32_t>(ctx.esp) + 0xC, &beside, 4)) return;
         if (!Read(static_cast<uint32_t>(ctx.ebx) + 4, &gp, 4) || !gp || !Read(gp, g, 16)) return;
@@ -4748,7 +4763,7 @@ void OnLoad(safetyhook::Context& ctx) {
 }
 void OnSpawn(safetyhook::Context& ctx) {
     __try {
-        if (!on || !cloneCount || !On(survival_buffs::kSuperKinesis)) return;
+        if (!on || !hooked || !cloneCount || !On(survival_buffs::kSuperKinesis)) return;
         uint32_t a[7]{}, g[4]{};   // the return address, &out, &guid, matrix, bone, 0, entity
         if (!Read(static_cast<uint32_t>(ctx.esp), a, sizeof(a)) || !a[2] || !Read(a[2], g, 16)) return;
         const LONG count = cloneCount, n = count < static_cast<LONG>(std::size(clones)) ? count : static_cast<LONG>(std::size(clones));
@@ -4771,15 +4786,22 @@ void OnSpawn(safetyhook::Context& ctx) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
+// 0.1.3.239 (the user: SuperKinesisRed=0 did nothing in the next match): read again with the
+// other DS2Survival.ini settings (between matches, no Isaac in the world)
+void Reread(const std::string& file) {
+    const bool was = on;
+    on = GetPrivateProfileIntA("Buffs", "SuperKinesisRed", 1, file.c_str()) != 0;
+    if (on != was) gate::Event("sk colour: [Buffs] SuperKinesisRed=%d read again: %s", on ? 1 : 0, on ? "red kinesis under Super Kinesis" : "kinesis keeps its colour");
+}
 void Install(FILE* log, const std::string& file) {
     on = GetPrivateProfileIntA("Buffs", "SuperKinesisRed", 1, file.c_str()) != 0;
-    if (!on) { std::fprintf(log, "sk colour off ([Buffs] SuperKinesisRed=0)\n"); return; }
+    std::fprintf(log, "sk colour %s ([Buffs] SuperKinesisRed=%d); the red copies are made either way\n", on ? "on" : "off", on ? 1 : 0);
     static const unsigned char kLoadHead[] = {0x8B, 0x43, 0x04, 0x8B, 0x4C, 0x24, 0x08};   // mov eax,[ebx+4] / mov ecx,[esp+8]
     static const unsigned char kSpawnHead[] = {0x83, 0xEC, 0x10, 0x8B, 0x44, 0x24, 0x28, 0x8B, 0x4C, 0x24, 0x30};
     const bool a = hook_site::InstallMid(log, "sk colour: effect loads (a red copy of each kinesis effect)", base + 0x43FE7D, kLoadHead, sizeof(kLoadHead), OnLoad, loadHook);
     const bool b = a && hook_site::InstallMid(log, "sk colour: effect spawns (the red copy for this Isaac's Super Kinesis)", base + limbglow::kSpawnFxRva, kSpawnHead,
                                               sizeof(kSpawnHead), OnSpawn, spawnHook);
-    if (!b) on = false;
+    hooked = b;
 }
 }  // namespace skcolor
 // 0.185: the power-up beacon is the main menu's Marker (the user: "replace the buff marker with the
