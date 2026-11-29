@@ -3671,6 +3671,11 @@ void Tick(DWORD now) {
     const uint32_t me = LocalCampaignPlayer();
     coop_bot::Vec3 mine{};
     if (!me || !bot_sense::Pos(me, mine)) return;
+    // 0.1.3.233 (the user: Repellant as a filter, "so I can use it to find the enemies not affected by
+    // Super Kinesis"): the same enemies Super Kinesis looks at, found the same way (superk::Target):
+    // the SimManager's objects and the director's living enemies not among them; a kind the mod does
+    // not know, a player and a phasing (PHANTOM) enemy are left, as Super Kinesis leaves them. What
+    // survives it is what Super Kinesis cannot take.
     uint32_t sim = 0;
     if (!Read(base + 0x1C1C0A0, &sim, 4) || !sim) return;
     static uint32_t objs[4096];
@@ -3691,7 +3696,7 @@ void Tick(DWORD now) {
         if (!Read(e, &vt, 4)) continue;
         const auto k = bot_sense::KindOf(vt);
         const bool uber = k == coop_bot::EnemyKind::Hunter;
-        if ((!Killable(k) && !uber) || IsPlayerOrNecroEntity(e)) continue;
+        if ((!Killable(k) && !uber) || IsPlayerOrNecroEntity(e) || phantom::Is(e)) continue;   // 0.1.3.233: as Super Kinesis (phasing ones too)
         coop_bot::Vec3 at{};
         if (!bot_sense::Pos(e, at) || coop_bot::Distance(at, mine) > meters) continue;
         if (uber) { TearUber(me, e, at, mine, now); continue; }
