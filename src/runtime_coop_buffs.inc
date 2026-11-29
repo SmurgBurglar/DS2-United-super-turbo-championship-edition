@@ -3137,6 +3137,8 @@ bool GameDead(uint32_t npc) {
         return true;
     }
 }
+// 0.1.3.236's log: the dead check said 1 (dead) for two living parts at health 15, so it is not a
+// part's life either; it is only logged now. Alive: health above 0 or the check saying alive.
 bool PartAlive(uint32_t npc) { return HitReactOk() && !GameDead(npc); }
 struct PartTry { uint32_t e; DWORD at; };
 PartTry partTries[32]{};
@@ -3158,15 +3160,15 @@ bool KillPart(uint32_t me, uint32_t e, const char* who) {
     if (hc) Read(hc + hits::kHealthCurrent, &h0, 4);
     const bool dead0 = GameDead(e);
     int zones = 0, torn = 0;
-    for (uint32_t z = 0; z < 10 && !GameDead(e); ++z) {
+    for (uint32_t z = 0; z < 10; ++z) {
         if (!HasZone(e, z)) continue;
         ++zones;
         pullLethal = true;
         if (HitZone(e, z, me)) ++torn;
         pullLethal = false;
     }
-    int r = 2;   // 2: no hit needed
-    if (!GameDead(e) && hc) {
+    int r = 2;   // 2: no health component to hit
+    if (hc) {   // 0.1.3.237: always (the dead check is no guide on a part)
         std::memset(partDd, 0, sizeof(partDd));
         for (uint32_t o : {0x00u, 0x54u, 0x5Cu, 0x60u, 0x64u, 0x68u, 0x6Cu, 0x90u}) std::memcpy(partDd + o, hitmsg::Template() + o, 4);
         coop_bot::Vec3 at{};
@@ -3182,11 +3184,12 @@ bool KillPart(uint32_t me, uint32_t e, const char* who) {
         r = CallHit(e, hc, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(partDd)));
     }
     if (hc) Read(hc + hits::kHealthCurrent, &h1, 4);
-    const bool dead1 = GameDead(e);
+    const bool deadCheck = GameDead(e);
+    const bool dead1 = hc && !(h1 > 0.0f);   // 0.1.3.237: by its health after the hit
     InterlockedIncrement(dead1 ? &partKills : &partMisses);
     if (InterlockedIncrement(&partLines) <= 60)
         gate::Event("divider part %08X (%s): health %.0f -> %.0f, the game's dead check %d -> %d, zones %d (torn %d), hit of 1000 %s: %s", e, who, h0, h1, dead0 ? 1 : 0,
-                    dead1 ? 1 : 0, zones, torn, r == 2 ? "not needed" : r == 1 ? "taken" : r == 0 ? "refused" : "FAULT", dead1 ? "DEAD" : "STILL ALIVE");
+                    deadCheck ? 1 : 0, zones, torn, r == 2 ? "not sent (no health component)" : r == 1 ? "taken" : r == 0 ? "refused" : "FAULT", dead1 ? "health 0" : "STILL ALIVE");
     return dead1;
 }
 // The living enemy nearest the aim (within a cone that widens close up), 0 for none.
@@ -3778,7 +3781,10 @@ void Tick(DWORD now) {
         if (!bot_sense::Pos(e, at) || coop_bot::Distance(at, mine) > meters) continue;
         if (uber) { TearUber(me, e, at, mine, now); continue; }
         if (k == coop_bot::EnemyKind::DividerPart) {   // 0.1.3.235: alive by the game's check, at most every 2 s
-            if (superk::PartAlive(e) && superk::PartTryDue(e, now, 2000)) superk::KillPart(me, e, "repellant");
+            const uint32_t phc = hits::FindHealthComponent(e);
+            float ph = 0.0f;
+            const bool alive = (phc && Read(phc + hits::kHealthCurrent, &ph, 4) && ph > 0.0f) || superk::PartAlive(e);
+            if (alive && superk::PartTryDue(e, now, 2000)) superk::KillPart(me, e, "repellant");
             continue;
         }
         const uint32_t hc = hits::FindHealthComponent(e);
@@ -4616,17 +4622,36 @@ void Tick(DWORD now) {
         uint32_t element = 0;
         float t[4]{};
         char tint[64] = "no element (ended or none)";
+        char colours[200] = " (not read)";
         if ((p.have ? (element = p.element) != 0 : Read(p.out, &element, 4)) && element >= 0x10000) {
             const bool read = Read(element + 0x8C, t, sizeof(t));
             const bool colour = read && t[3] > 0.05f && t[3] <= 4.0f && t[0] >= 0.0f && t[0] <= 4.0f && t[1] >= 0.0f && t[1] <= 4.0f && t[2] >= 0.0f && t[2] <= 4.0f;
             if (colour) { std::snprintf(tint, sizeof(tint), "TINT %.2f %.2f %.2f %.2f", t[0], t[1], t[2], t[3]); InterlockedIncrement(&withTint); }
             else std::snprintf(tint, sizeof(tint), "no tint (+0x8C %08X %08X)", read ? *reinterpret_cast<uint32_t*>(&t[0]) : 0u, read ? *reinterpret_cast<uint32_t*>(&t[3]) : 0u);
+            // 0.1.3.237: +0x8C read (a, a, 1, 1) with a from 0.01 to 3.5 in the 0.1.3.236 run: not a
+            // colour. Every 16-byte-aligned group of four floats in the element's first 0x200 bytes
+            // that looks like one (each 0..1, alpha above 0, the three not all equal or all 1)
+            float w[0x80]{};
+            if (Read(element, w, sizeof(w))) {
+                size_t used = 0;
+                int found = 0;
+                for (int i = 0; i + 3 < 0x80 && found < 4; i += 4) {
+                    const float r = w[i], g = w[i + 1], b = w[i + 2], a = w[i + 3];
+                    auto unit = [](float v) { return std::isfinite(v) && v >= 0.0f && v <= 1.0f; };
+                    if (!unit(r) || !unit(g) || !unit(b) || !unit(a) || !(a > 0.0f)) continue;
+                    if ((r == g && g == b) || (r == 0.0f && g == 0.0f) || (g == 0.0f && b == 0.0f) || (r == 0.0f && b == 0.0f)) continue;
+                    used += static_cast<size_t>(std::snprintf(colours + used, sizeof(colours) - used, " +%03X(%.2f %.2f %.2f %.2f)", i * 4, r, g, b, a));
+                    ++found;
+                    if (used >= sizeof(colours)) break;
+                }
+                if (!found) std::snprintf(colours, sizeof(colours), " none");
+            }
         }
         SYSTEMTIME st{};
         GetLocalTime(&st);
         InterlockedIncrement(&logged);
-        gate::Event("fx probe %02u:%02u:%02u: %s %08X-%08X-%08X-%08X from %08X on %s (%08X), element %08X: %s", st.wHour, st.wMinute, st.wSecond, p.ui ? "UI" : "world",
-                    p.guid[0], p.guid[1], p.guid[2], p.guid[3], p.caller, Whose(p.parent), p.parent, element, tint);
+        gate::Event("fx probe %02u:%02u:%02u: %s %08X-%08X-%08X-%08X from %08X on %s (%08X), element %08X: %s; colour-like:%s", st.wHour, st.wMinute, st.wSecond,
+                    p.ui ? "UI" : "world", p.guid[0], p.guid[1], p.guid[2], p.guid[3], p.caller, Whose(p.parent), p.parent, element, tint, colours);
     }
 }
 void Install(FILE* log, const std::string& ini) {
