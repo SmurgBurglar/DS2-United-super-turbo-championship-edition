@@ -5436,7 +5436,7 @@ void Scan(DWORD now) {
                         const Cyst* by = nullptr;
                         for (int i = 0; i < cystCount && !by; ++i)
                             if (D2(p, cysts[i].pos) < kNear * kNear) by = &cysts[i];
-                        if (by) {
+                        if (by && object != stuck) {   // 0.1.3.241: not the TEST row's own copy
                             Remember(object);
                             // a cyst seen on the scan before: the object is new by it (else the cyst and its
                             // surroundings came in together, as the level streamed)
@@ -5487,6 +5487,59 @@ void Unstick(const char* why) {
 }
 bool Ready() { return kindCount > 0; }
 bool Running() { return stuck != 0; }
+// 0.1.3.241 (the user: the copy is "an invisible glowing item", the screenshot: a bare orange light
+// on the slasher): a real pod of the same class still in the level, if any, compared with the copy
+// dword by dword (the object's first 0x400 bytes, then each component's first 0x200), so the field
+// that keeps the copy's model off shows. Pairs that are both heap pointers are only counted.
+uint32_t FindReal(uint32_t vt, uint32_t notThis) {
+    uint32_t sim = 0;
+    if (!Read(base + phasing::kSimRva, &sim, 4) || !sim) return 0;
+    for (uint32_t b = 0; b < 4096; ++b) {
+        uint32_t node = 0;
+        if (!Read(sim + 0x70 + b * 4, &node, 4)) break;
+        for (unsigned guard = 0; node && guard < 64; ++guard) {
+            uint32_t object = 0, v = 0;
+            if (Read(node + 0x40, &object, 4) && object && object != notThis && Read(object, &v, 4) && v == vt) return object;
+            if (!Read(node + 0x34, &node, 4)) break;
+        }
+    }
+    return 0;
+}
+bool HeapLike(uint32_t v) { return v >= 0x01000000u && v < 0x80000000u && !(v >= base && v < base + 0x2000000u) && (v & 3u) == 0; }
+void DiffBlock(const char* what, uint32_t real, uint32_t copy, uint32_t bytes) {
+    static uint32_t a[0x100], c[0x100];
+    const uint32_t n = bytes / 4 > 0x100 ? 0x100 : bytes / 4;
+    if (!Read(real, a, n * 4) || !Read(copy, c, n * 4)) { gate::Event("cyst mine: diff %s: not readable (real %08X, copy %08X)", what, real, copy); return; }
+    char line[900];
+    size_t at = 0;
+    unsigned shown = 0, pointers = 0, same = 0;
+    for (uint32_t i = 1; i < n; ++i) {
+        if (a[i] == c[i]) { ++same; continue; }
+        if (HeapLike(a[i]) && HeapLike(c[i])) { ++pointers; continue; }
+        if (shown < 40 && at + 32 < sizeof(line)) at += std::snprintf(line + at, sizeof(line) - at, " +%03X %08X/%08X", i * 4, a[i], c[i]);
+        ++shown;
+    }
+    if (!at) std::snprintf(line, sizeof(line), " (none)");
+    gate::Event("cyst mine: diff %s (real/copy): %u differ, %u both pointers, %u same:%s", what, shown, pointers, same, line);
+}
+void Compare(uint32_t copy, uint32_t vt) {
+    const uint32_t real = FindReal(vt, copy);
+    if (!real) { gate::Event("cyst mine: no real pod of class %08X in the level to compare the copy with", vt - static_cast<uint32_t>(base)); return; }
+    float rp[3]{};
+    PosOf(real, rp);
+    gate::Event("cyst mine: comparing the copy %08X with the real pod %08X at (%.1f %.1f %.1f)", copy, real, rp[0], rp[1], rp[2]);
+    DiffBlock("object", real, copy, 0x400);
+    uint32_t rl = 0, cl = 0;
+    if (!Read(real + 0x48, &rl, 4) || !Read(copy + 0x48, &cl, 4) || !rl || !cl) return;
+    for (uint32_t i = 0; i < 12; ++i) {
+        uint32_t rc = 0, cc = 0, rv = 0, cv = 0;
+        if (!Read(rl + i * 4, &rc, 4) || !Read(cl + i * 4, &cc, 4) || !rc || !cc || !Read(rc, &rv, 4) || !Read(cc, &cv, 4)) continue;
+        char what[48];
+        std::snprintf(what, sizeof(what), "component %u (%08X%s)", i, rv - static_cast<uint32_t>(base), rv == cv ? "" : ", NOT the same class");
+        if (rv == cv) DiffBlock(what, rc, cc, 0x200);
+        else gate::Event("cyst mine: diff %s: the copy's is %08X", what, cv - static_cast<uint32_t>(base));
+    }
+}
 const char* Stick(char* out, size_t size) {
     if (stuck) { Unstick("pressed again"); std::snprintf(out, size, "Cyst mine copy removed"); return out; }
     LoadKinds();
@@ -5511,6 +5564,12 @@ const char* Stick(char* out, size_t size) {
         }
     }
     if (!made) { std::snprintf(out, size, "The cyst mine (vtable %08X) did not spawn: see the log", k.vtable); return out; }
+    Compare(made, base + k.vtable);   // 0.1.3.241: before anything is changed on it
+    // 0.1.3.241: the copy showed only its light: shown (vtable +0x6C, as phasing brings a hidden enemy
+    // back) and fully opaque
+    const bool shown = phasing::Call(made, phasing::kShowSlot);
+    const bool opaque = phasing::SetAlpha(made, 1.0f);
+    gate::Event("cyst mine: the copy %08X shown: %s, alpha 1: %s", made, shown ? "called" : "FAILED", opaque ? "set" : "FAILED");
     stuck = made;
     stuckVtable = base + k.vtable;
     target = enemy;
