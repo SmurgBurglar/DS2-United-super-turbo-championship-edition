@@ -3124,6 +3124,71 @@ float aimLift = 1.1f;   // set per enemy by Target: 0.4 m for the small ones, 1.
 float AimOff(const coop_bot::Vec3& dir, const coop_bot::Vec3& eye, const coop_bot::Vec3& at) {
     return bot::AngleDeg(dir, coop_bot::Sub({at.x, at.y + aimLift, at.z}, eye));   // one point, as before 0.112
 }
+// 0.1.3.235 (the user: "Repellant/SK does not affect divider parts"): a Divider part lives with health
+// 0 (15 of 21 parts in the 30.11. log were born with 0, and 3 Repellant took from 15 to 0 lived on), so
+// both skipped it as dead. A part's life is the game's own dead check (+0x5C, 0x007E1130, as the
+// hit handler asks it); its kill: every zone it has torn by the lethal pull hit, then a hit of 1000.
+// Logged per part, so the next log says whether the dead check and the kill work on parts.
+bool GameDead(uint32_t npc) {
+    if (!HitReactOk()) return false;
+    __try {
+        return reinterpret_cast<bool(__thiscall*)(uint32_t)>(base + kNpcDeadRva)(npc + 0x5C);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return true;
+    }
+}
+bool PartAlive(uint32_t npc) { return HitReactOk() && !GameDead(npc); }
+struct PartTry { uint32_t e; DWORD at; };
+PartTry partTries[32]{};
+volatile LONG partLines = 0, partKills = 0, partMisses = 0;
+alignas(16) unsigned char partDd[hitmsg::kTemplateBytes];
+// false when this part was tried within the last ms (Repellant looks ten times a second)
+bool PartTryDue(uint32_t e, DWORD now, DWORD ms) {
+    PartTry* slot = &partTries[0];
+    for (PartTry& t : partTries) {
+        if (t.e == e) { if (now - t.at < ms) return false; t.at = now; return true; }
+        if (!t.e || now - t.at > 30000) slot = &t;
+    }
+    *slot = PartTry{e, now};
+    return true;
+}
+bool KillPart(uint32_t me, uint32_t e, const char* who) {
+    const uint32_t hc = hits::FindHealthComponent(e);
+    float h0 = -1.0f, h1 = -1.0f;
+    if (hc) Read(hc + hits::kHealthCurrent, &h0, 4);
+    const bool dead0 = GameDead(e);
+    int zones = 0, torn = 0;
+    for (uint32_t z = 0; z < 10 && !GameDead(e); ++z) {
+        if (!HasZone(e, z)) continue;
+        ++zones;
+        pullLethal = true;
+        if (HitZone(e, z, me)) ++torn;
+        pullLethal = false;
+    }
+    int r = 2;   // 2: no hit needed
+    if (!GameDead(e) && hc) {
+        std::memset(partDd, 0, sizeof(partDd));
+        for (uint32_t o : {0x00u, 0x54u, 0x5Cu, 0x60u, 0x64u, 0x68u, 0x6Cu, 0x90u}) std::memcpy(partDd + o, hitmsg::Template() + o, 4);
+        coop_bot::Vec3 at{};
+        bot_sense::Pos(e, at);
+        const float where[4] = {at.x, at.y + 0.3f, at.z, 1.0f}, d[3] = {0.0f, 1.0f, 0.0f}, amount = 1000.0f, push = 10.0f;
+        const uint32_t attacker = me + 0x10, inflictor = kTkInflictor;
+        std::memcpy(partDd + 0x40, where, 16);
+        std::memcpy(partDd + 0x50, &amount, 4);
+        std::memcpy(partDd + 0x70, d, 12);
+        std::memcpy(partDd + 0x7C, &push, 4);
+        std::memcpy(partDd + 0x80, &attacker, 4);
+        std::memcpy(partDd + 0x94, &inflictor, 4);
+        r = CallHit(e, hc, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(partDd)));
+    }
+    if (hc) Read(hc + hits::kHealthCurrent, &h1, 4);
+    const bool dead1 = GameDead(e);
+    InterlockedIncrement(dead1 ? &partKills : &partMisses);
+    if (InterlockedIncrement(&partLines) <= 60)
+        gate::Event("divider part %08X (%s): health %.0f -> %.0f, the game's dead check %d -> %d, zones %d (torn %d), hit of 1000 %s: %s", e, who, h0, h1, dead0 ? 1 : 0,
+                    dead1 ? 1 : 0, zones, torn, r == 2 ? "not needed" : r == 1 ? "taken" : r == 0 ? "refused" : "FAULT", dead1 ? "DEAD" : "STILL ALIVE");
+    return dead1;
+}
 // The living enemy nearest the aim (within a cone that widens close up), 0 for none.
 volatile LONG crawlerCenters = 0;
 uint32_t Target(uint32_t me, coop_bot::EnemyKind& kind, float& distance) {
@@ -3228,6 +3293,8 @@ uint32_t Target(uint32_t me, coop_bot::EnemyKind& kind, float& distance) {
                     const bool inRange = posOk && coop_bot::Distance(at, eye) <= range + 2.0f;
                     const uint32_t hc = inRange ? hits::FindHealthComponent(object) : 0;
                     const bool healthOk = hc && Read(hc + hits::kHealthCurrent, &health, 4);
+                    // 0.1.3.235: a Divider part lives with health 0: the game's dead check decides
+                    if (healthOk && !(health > 0.0f) && k == coop_bot::EnemyKind::DividerPart && PartAlive(object)) health = 1.0f;
                     if (posOk && coop_bot::Distance(at, eye) <= 25.0f) {
                         const coop_bot::Vec3 to0 = coop_bot::Sub({at.x, at.y + 0.4f, at.z}, eye);
                         const float d0 = coop_bot::Length(to0);
@@ -3385,7 +3452,14 @@ void Tick() {
         // (living_seen=0 in every log, no pick at all on 27 grabs), so nothing was taken. A crawler is
         // killed quietly again (its health set to 0: no hit, its sac untouched) and its body grabbed,
         // now with the reach stretched to it and the grab aimed at the middle of its parts (0.173)
-        if (kind == coop_bot::EnemyKind::TubeBeetle || part) {
+        if (part) {   // 0.1.3.235: its zones torn and a hit of 1000 (its health is not its life)
+            if (!KillPart(me, enemy, "super kinesis")) return;
+            InterlockedIncrement(&killed);
+            killstats::Note(me, kTkInflictor, enemy);
+            StartRegrab(GetTickCount(), enemy);
+            return;
+        }
+        if (kind == coop_bot::EnemyKind::TubeBeetle) {
             const uint32_t chc = hits::FindHealthComponent(enemy);
             if (!chc || !hits::CallSetHealth(chc, 0.0f)) {
                 if (InterlockedIncrement(&pressLines) <= 300) gate::Event("super kinesis: the crawler's health could not be set (component %08X)", chc);
@@ -3703,6 +3777,10 @@ void Tick(DWORD now) {
         coop_bot::Vec3 at{};
         if (!bot_sense::Pos(e, at) || coop_bot::Distance(at, mine) > meters) continue;
         if (uber) { TearUber(me, e, at, mine, now); continue; }
+        if (k == coop_bot::EnemyKind::DividerPart) {   // 0.1.3.235: alive by the game's check, at most every 2 s
+            if (superk::PartAlive(e) && superk::PartTryDue(e, now, 2000)) superk::KillPart(me, e, "repellant");
+            continue;
+        }
         const uint32_t hc = hits::FindHealthComponent(e);
         float health = 0.0f;
         if (!hc || !Read(hc + hits::kHealthCurrent, &health, 4) || !(health > 0.0f)) continue;
@@ -4472,15 +4550,15 @@ void Tick(DWORD now) {
 namespace fxprobe {
 bool on = false;
 safetyhook::MidHook worldHook;
-struct Pending { uint32_t out, guid[4], parent, caller; DWORD at; bool ui; };
+struct Pending { uint32_t out, guid[4], parent, caller, element; DWORD at; bool ui, have; };
 Pending pending[256]{};
 unsigned pendHead = 0, pendCount = 0;
 SRWLOCK lock = SRWLOCK_INIT;
 uint32_t seen[600]{};
 unsigned seenCount = 0;
 volatile LONG spawns = 0, logged = 0, withTint = 0, dropped = 0;
-void Note(uint32_t out, const uint32_t* guid, uint32_t parent, uint32_t caller, bool ui) {
-    if (!on || !out) return;
+void Note(uint32_t out, const uint32_t* guid, uint32_t parent, uint32_t caller, bool ui, bool have = false, uint32_t element = 0) {
+    if (!on || (!out && !have)) return;
     InterlockedIncrement(&spawns);
     AcquireSRWLockExclusive(&lock);
     if (pendCount < std::size(pending)) {
@@ -4491,16 +4569,24 @@ void Note(uint32_t out, const uint32_t* guid, uint32_t parent, uint32_t caller, 
         p.caller = caller;
         p.at = GetTickCount();
         p.ui = ui;
+        p.have = have;
+        p.element = element;
         ++pendCount;
     } else {
         InterlockedIncrement(&dropped);
     }
     ReleaseSRWLockExclusive(&lock);
 }
-void OnWorldSpawn(safetyhook::Context& ctx) {
+// 0.1.3.235: at the spawn's end (0x006A04FB, pop esi: esi is &out, the element just written; the
+// stack 0x14 below the entry's). 0.1.3.234 read &out 100 ms later, from a caller's stack long reused:
+// its "no element"/"no tint" verdicts were noise.
+void OnWorldSpawnEnd(safetyhook::Context& ctx) {
     __try {
-        uint32_t a[7]{}, g[4]{};   // the return address, &out, &guid, matrix, bone, 0, entity
-        if (Read(static_cast<uint32_t>(ctx.esp), a, sizeof(a)) && a[2] && Read(a[2], g, 16)) Note(a[1], g, a[6], a[0], false);
+        uint32_t a[7]{}, g[4]{}, element = 0;   // the return address, &out, &guid, matrix, bone, 0, entity
+        if (Read(static_cast<uint32_t>(ctx.esp) + 0x14, a, sizeof(a)) && a[2] && Read(a[2], g, 16)) {
+            if (!ctx.esi || !Read(static_cast<uint32_t>(ctx.esi), &element, 4)) element = 0;
+            Note(a[1], g, a[6], a[0], false, true, element);
+        }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
@@ -4530,7 +4616,7 @@ void Tick(DWORD now) {
         uint32_t element = 0;
         float t[4]{};
         char tint[64] = "no element (ended or none)";
-        if (Read(p.out, &element, 4) && element >= 0x10000) {
+        if ((p.have ? (element = p.element) != 0 : Read(p.out, &element, 4)) && element >= 0x10000) {
             const bool read = Read(element + 0x8C, t, sizeof(t));
             const bool colour = read && t[3] > 0.05f && t[3] <= 4.0f && t[0] >= 0.0f && t[0] <= 4.0f && t[1] >= 0.0f && t[1] <= 4.0f && t[2] >= 0.0f && t[2] <= 4.0f;
             if (colour) { std::snprintf(tint, sizeof(tint), "TINT %.2f %.2f %.2f %.2f", t[0], t[1], t[2], t[3]); InterlockedIncrement(&withTint); }
@@ -4546,9 +4632,9 @@ void Tick(DWORD now) {
 void Install(FILE* log, const std::string& ini) {
     on = GetPrivateProfileIntA("Debug", "FxProbe", 0, ini.c_str()) != 0;
     if (!on) return;
-    // sub esp,10h / mov eax,[esp+28h] / mov ecx,[esp+30h]
-    static const unsigned char kHead[] = {0x83, 0xEC, 0x10, 0x8B, 0x44, 0x24, 0x28, 0x8B, 0x4C, 0x24, 0x30};
-    const bool ok = hook_site::InstallMid(log, "fx probe: world effect spawns", base + limbglow::kSpawnFxRva, kHead, sizeof(kHead), OnWorldSpawn, worldHook);
+    // the spawn's end, 0x5B past its start: pop esi / add esp,10h / ret
+    static const unsigned char kHead[] = {0x5E, 0x83, 0xC4, 0x10, 0xC3};
+    const bool ok = hook_site::InstallMid(log, "fx probe: world effect spawns (at their end)", base + limbglow::kSpawnFxRva + 0x5B, kHead, sizeof(kHead), OnWorldSpawnEnd, worldHook);
     std::fprintf(log, "fx probe on ([Debug] FxProbe=1): world spawns %s, UI spawns through the store's hook\n", ok ? "hooked" : "NOT hooked");
 }
 }  // namespace fxprobe
@@ -4751,7 +4837,10 @@ constexpr int kColourCount = static_cast<int>(sizeof(kColours) / sizeof(kColours
 const char* ColourName() { return kColours[colour].name; }
 DWORD refreshedAtForColour = 0;
 struct Fx { uint32_t entity; limbglow::Glow glow; };
-Fx fx[400]{};   // 0.198: Isaac's every joint too
+Fx fx[400]{};
+// 0.1.3.235 (the user: the effect test crashed, "probably because there were too many, limit them to
+// 2 per actor"): at most 2 copies on each enemy and on Isaac (they were up to 5 an enemy and 64 on Isaac)
+constexpr int kPerActor = 2;   // 0.198: Isaac's every joint too
 volatile LONG placed = 0, failed = 0, noColour = 0;   // noColour: effects with no colour at +0x8C (left as they are)
 DWORD refreshedAt = 0;
 int Count() { limbglow::Gather(); return limbglow::candCount; }
@@ -4878,8 +4967,8 @@ void Apply(DWORD now) {
                 uint32_t object = 0, vt = 0;
                 if (Read(node + 0x40, &object, 4) && object && Read(object, &vt, 4) && bot_sense::KindOf(vt) != coop_bot::EnemyKind::Unknown &&
                     !IsPlayerOrNecroEntity(object) && phasing::Alive(object)) {
-                    uint32_t bones[5]{};
-                    const int n = LimbBones(object, bones, 5);
+                    uint32_t bones[kPerActor]{};
+                    const int n = LimbBones(object, bones, kPerActor);
                     for (int i = 0; i < n; ++i) limbs += Put(object, bones[i], guid) ? 1u : 0u;
                     ++enemies;
                 }
@@ -4893,6 +4982,7 @@ void Apply(DWORD now) {
         uint32_t bones[64]{};
         int n = AllBones(me, bones, 64);
         if (!n) n = SkeletonBones(me, bones, 48);   // 0.199: Isaac has no ragdoll of that class: his animation skeleton
+        if (n > kPerActor) { bones[1] = bones[n / 2]; n = kPerActor; }   // 0.1.3.235: the first bone and one from the middle
         for (int i = 0; i < n; ++i) isaacParts += Put(me, bones[i], guid) ? 1u : 0u;
         if (!n) isaacParts = Put(me, 0xFFFFu, guid) ? 1u : 0u;
         isaac = isaacParts > 0;
