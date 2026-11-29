@@ -80,9 +80,9 @@ Cloud sessions can't reach the user's PC folders (the PC does not offer them); t
   per enemy. Same cursed enemies on every machine. Schedule: curses on waves 3, 6, 8, constant from
   10; two curses on 13, 16, 18, constant two from 20; and so on per decade.
 - RgbCycle off by default.
-- Effect test: crashed effects are remembered in `plugins\DS2EffectTest.txt` and skipped; effects 4
-  (17B1A102-8F0D0EB7) and 14 (92350E2A-9A4CBD11) are blocked in code; a session resumes after the
-  effect tried last.
+- Effect test: at most 2 copies per actor (0.1.3.235). Since 0.1.3.236 no effect is blocked (the
+  user re-enabled the ones that crashed); a session resumes at the effect that was on when the game
+  went down, or after the one tried last.
 
 ## Open work (check the checklist's "Still open" group for the full list)
 

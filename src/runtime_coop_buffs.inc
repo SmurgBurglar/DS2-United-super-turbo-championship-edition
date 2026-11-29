@@ -5012,6 +5012,10 @@ const char* NextColour(char* out, size_t size) {
 // at "on" at the next start names one that crashed: it goes to the list of bad ones there.
 std::string stateFile;
 uint32_t lastA = 0, lastB = 0;   // 0.208: the effect tried last (the file's last "on"), the test resumes after it
+bool lastCrashed = false;   // 0.1.3.235: it was still on when the game went down: the test resumes AT it (tried again)
+// 0.1.3.235 (the user: "effects that caused crashes were disabled, re-enable them"): with 2 copies
+// per actor the crashes may be gone, so nothing is remembered as bad across sessions any more and
+// effects 4 and 14 are no longer blocked in code; this list is only this session's three-fault skips
 uint32_t bad[64][2]{};
 unsigned badCount = 0;
 bool badLoaded = false;
@@ -5025,27 +5029,23 @@ void LoadBad() {
     bool open = false;
     while (std::fgets(line, sizeof(line), f)) {
         unsigned a = 0, b = 0;
-        if (std::sscanf(line, "bad %8x-%8x", &a, &b) == 2 && badCount < 64) { bad[badCount][0] = a; bad[badCount++][1] = b; }
-        else if (std::sscanf(line, "on %8x-%8x", &a, &b) == 2) { onA = a; onB = b; open = true; }
+        if (std::sscanf(line, "bad %8x-%8x", &a, &b) == 2) continue;   // 0.1.3.235: old crash memory, ignored
+        if (std::sscanf(line, "on %8x-%8x", &a, &b) == 2) { onA = a; onB = b; open = true; }
         else if (std::strncmp(line, "ok", 2) == 0) open = false;
     }
     std::fclose(f);
     if (onA || onB) { lastA = onA; lastB = onB; }   // 0.208: the test goes on after this one
-    if (open && badCount < 64) {
-        bad[badCount][0] = onA;
-        bad[badCount++][1] = onB;
-        gate::Event("effect test: effect %08X-%08X was on when the game last went down: never tried again", onA, onB);
+    if (open) {
+        lastCrashed = true;
+        gate::Event("effect test: effect %08X-%08X was on when the game last went down: the test starts at it again", onA, onB);
     }
-    // the file again: the bad ones only
+    // the file again: the last one only (no bad list since 0.1.3.235)
     if (fopen_s(&f, stateFile.c_str(), "w") == 0 && f) {
-        for (unsigned i = 0; i < badCount; ++i) std::fprintf(f, "bad %08X-%08X\n", bad[i][0], bad[i][1]);
         if (lastA || lastB) std::fprintf(f, "on %08X-%08X\nok\n", lastA, lastB);   // kept for the next start
         std::fclose(f);
     }
 }
 bool IsBad(const uint32_t* g) {
-    if (g[0] == 0x17B1A102u && g[3] == 0x8F0D0EB7u) return true;   // 28.11.: crashed the game on Isaac (0x006F4669)
-    if (g[0] == 0x92350E2Au && g[3] == 0x9A4CBD11u) return true;   // 0.209: effect 14 (settings +534), crashed the game 28.11.
     for (unsigned i = 0; i < badCount; ++i) if (bad[i][0] == g[0] && bad[i][1] == g[3]) return true;
     return false;
 }
@@ -5068,12 +5068,13 @@ const char* Next(char* out, size_t size) {
     if (pick == 1 && (lastA || lastB)) {
         for (unsigned i = 0; i < limbglow::candCount; ++i)
             if (limbglow::cands[i].guid[0] == lastA && limbglow::cands[i].guid[3] == lastB) {
-                pick = (i + 2) % (limbglow::candCount + 1);
+                pick = lastCrashed ? static_cast<int>(i + 1) : static_cast<int>((i + 2) % (limbglow::candCount + 1));
                 if (!pick) pick = 1;
-                gate::Event("effect test: goes on after %08X-%08X (effect %u last time)", lastA, lastB, i + 1);
+                gate::Event("effect test: goes on %s %08X-%08X (effect %u last time)", lastCrashed ? "at" : "after", lastA, lastB, i + 1);
                 break;
             }
         lastA = lastB = 0;
+        lastCrashed = false;
     }
     while (pick && IsBad(limbglow::cands[pick - 1].guid)) {   // a bad one is stepped over
         gate::Event("effect test: effect %d skipped (it crashed the game before)", pick);
