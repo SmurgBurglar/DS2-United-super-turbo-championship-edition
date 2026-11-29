@@ -1694,7 +1694,8 @@ void __fastcall OnTutorialUpdate(void* message, void*, uint32_t time, uint32_t p
 }
 namespace superk { void Install(const std::string& file); }   // below: Super Kinesis on living enemies
 namespace repel { void Install(const std::string& file); }    // below: Repellant (0.222)
-namespace fxprobe { void Install(FILE* log, const std::string& ini); void Tick(DWORD now); }   // below: the effect probe (0.1.3.234)
+namespace fxprobe { void Install(FILE* log, const std::string& ini); void Tick(DWORD now); }
+namespace skcolor { void Install(FILE* log, const std::string& file); }   // below: red kinesis under Super Kinesis (0.1.3.238)   // below: the effect probe (0.1.3.234)
 namespace pick { void Install(FILE* log, const std::string& file); }   // below: what kinesis takes
 namespace hide { void InstallLocalPlayer(FILE* log); }   // below: See No Evil keeps Isaac the local player
 bool chaosBrawl = true;   // [Buffs] ChaosBrawl (ChaosBrawlTick, below)
@@ -1743,6 +1744,7 @@ void Install(FILE* log, const std::string& ini) {
     pick::Install(log, file);
     dividerguard::Install(log);   // 0.220: crash 8560
     fxprobe::Install(log, ini);   // 0.1.3.234: [Debug] FxProbe
+    skcolor::Install(log, file);   // 0.1.3.238: [Buffs] SuperKinesisRed
     bot::EnsureTkAttack(log);   // Super Kinesis's grab after a kill aims at the body (superk::RegrabAim)
     blockTutorials = GetPrivateProfileIntA("Hud", "BlockTutorials", 1, ini.c_str()) != 0;
     if (blockTutorials) {
@@ -4663,6 +4665,123 @@ void Install(FILE* log, const std::string& ini) {
     std::fprintf(log, "fx probe on ([Debug] FxProbe=1): world spawns %s, UI spawns through the store's hook\n", ok ? "hooked" : "NOT hooked");
 }
 }  // namespace fxprobe
+// 0.1.3.238 (the user: "players with buffs have red kinesis rather than blue, but only that
+// player"): the effect probe found no colour of its own on a running effect (0.1.3.237: no
+// colour-like fields in an element's first 0x200 bytes; +0x8C is no tint), so the colour is the
+// effect's loaded buffer, shared by everyone. A kinesis effect gets a second buffer: as the game
+// hands the VFX manager an effect's raw data (0x0083FE7D, before VFXManager::LoadInit 0x006A0B60:
+// ebx the resource, its GUID at [ebx+4], the data at [esp+8], the word beside it at [esp+0xC]),
+// the data of an effect fxcolor names a kinesis one is copied, given its own GUID, put through
+// the game's own steps (PatchInit 0x006DA2C0 through fxcolor's hook, the GUID pointer at +0x10,
+// the register 0x006A0A60) and painted red (fxcolor::PaintBuffer). At a world effect's spawn
+// (0x006A04A0, &guid at [esp+8], the entity at [esp+0x18]) a kinesis effect for this Isaac while
+// Super Kinesis runs gets the red copy's GUID; so does one kinesis code starts on what he holds
+// (0x0089B965) within 1.5 s of his. Other players' kinesis keeps the game's colour.
+// [Buffs] SuperKinesisRed=1 (0: off). Logged: "sk colour: ..." lines.
+namespace skcolor {
+bool on = true;
+safetyhook::MidHook loadHook, spawnHook;
+struct Clone { uint32_t original[4]; alignas(16) uint32_t guid[4]; uint8_t* data; volatile LONG ready; };
+Clone clones[32]{};
+volatile LONG cloneCount = 0, made = 0, refused = 0, swaps = 0, lines = 0, sizesSeen = 0;
+DWORD localAt = 0;
+const float kRed[3] = {1.0f, 0.1f, 0.1f};
+// the bytes a raw effect needs: past its last record (the record ends are not stored: the word
+// beside the data when it is a size, else the last record's offset plus 0x800)
+uint32_t SizeOf(const uint8_t* data, uint32_t beside, bool& fromBeside) {
+    const unsigned n = data[0x1C];
+    fromBeside = false;
+    if (!n || n > 63) return 0;
+    uint32_t last = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        uint32_t o = 0;
+        std::memcpy(&o, data + 0x40 + 0x24 * i, 4);
+        if (o < 0x40 + 0x24 * n || o >= 0x10000 || o <= last) return 0;
+        last = o;
+    }
+    if (beside > last && beside <= 0x40000) { fromBeside = true; return beside; }
+    return last + 0x800;
+}
+void OnLoad(safetyhook::Context& ctx) {
+    __try {
+        if (!on) return;
+        uint32_t data = 0, beside = 0, gp = 0, g[4]{};
+        if (!Read(static_cast<uint32_t>(ctx.esp) + 8, &data, 4) || !data || !Read(static_cast<uint32_t>(ctx.esp) + 0xC, &beside, 4)) return;
+        if (!Read(static_cast<uint32_t>(ctx.ebx) + 4, &gp, 4) || !gp || !Read(gp, g, 16)) return;
+        uint8_t* raw = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(data));
+        const ds2fx::Effect* e = fxcolor::Find(raw);
+        if (!e || (e->group != ds2fx::kKinesis && e->group != ds2fx::kKinesisThrow)) return;
+        bool fromBeside = false;
+        const uint32_t size = SizeOf(raw, beside, fromBeside);
+        if (InterlockedIncrement(&sizesSeen) <= 40)
+            gate::Event("sk colour: kinesis effect %s %08X-%08X loads (data %08X, the word beside it %08X, %u bytes copied, %s)", e->name, g[0], g[3], data, beside, size,
+                        fromBeside ? "that word as its size" : "the last record + 0x800");
+        if (!size) { InterlockedIncrement(&refused); return; }
+        const LONG at = InterlockedIncrement(&cloneCount) - 1;
+        if (at >= static_cast<LONG>(std::size(clones))) { InterlockedIncrement(&refused); return; }
+        // kept for good: the game may hold on to it
+        uint8_t* copy = static_cast<uint8_t*>(VirtualAlloc(nullptr, size + 0x40, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        if (!copy || !Read(data, copy, size)) { InterlockedIncrement(&refused); return; }
+        Clone& c = clones[at];
+        std::memcpy(c.original, g, 16);
+        std::memcpy(c.guid, g, 16);
+        c.guid[3] ^= 0x5ED0C0DEu;   // its own GUID: the same but for the last word
+        c.data = copy;
+        // through fxcolor's hook first: the configured colours, the palette PaintBuffer uses
+        const bool patched = reinterpret_cast<bool(__cdecl*)(uint8_t*)>(base + fxcolor::kPatchInitRva)(copy);
+        if (!patched) {
+            gate::Event("sk colour: the copy of %s was refused by PatchInit", e->name);
+            InterlockedIncrement(&refused);
+            return;
+        }
+        const uint32_t guidAt = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(c.guid));
+        std::memcpy(copy + 0x10, &guidAt, 4);
+        reinterpret_cast<void(__cdecl*)(uint8_t*)>(base + 0x2A0A60)(copy);
+        const unsigned painted = fxcolor::PaintBuffer(copy, kRed);
+        InterlockedExchange(&c.ready, 1);
+        InterlockedIncrement(&made);
+        gate::Event("sk colour: red copy of %s %08X-%08X registered as %08X-%08X at %08X: %u colour field(s) red", e->name, g[0], g[3], c.guid[0], c.guid[3],
+                    static_cast<uint32_t>(reinterpret_cast<uintptr_t>(copy)), painted);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        InterlockedIncrement(&refused);
+    }
+}
+void OnSpawn(safetyhook::Context& ctx) {
+    __try {
+        if (!on || !cloneCount || !On(survival_buffs::kSuperKinesis)) return;
+        uint32_t a[7]{}, g[4]{};   // the return address, &out, &guid, matrix, bone, 0, entity
+        if (!Read(static_cast<uint32_t>(ctx.esp), a, sizeof(a)) || !a[2] || !Read(a[2], g, 16)) return;
+        const LONG count = cloneCount, n = count < static_cast<LONG>(std::size(clones)) ? count : static_cast<LONG>(std::size(clones));
+        for (LONG i = 0; i < n; ++i) {
+            Clone& c = clones[i];
+            if (!c.ready || std::memcmp(c.original, g, 16) != 0) continue;
+            const uint32_t me = LocalCampaignPlayer();
+            const DWORD now = GetTickCount();
+            const bool mine = me && (a[6] == me || a[6] == me + 0x10);
+            const bool held = a[0] == static_cast<uint32_t>(base) + 0x49B965 && localAt && now - localAt < 1500;
+            if (!mine && !held) return;
+            if (mine) localAt = now;
+            uint32_t to = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(c.guid));
+            WriteBytes(static_cast<uint32_t>(ctx.esp) + 8, &to, 4);
+            InterlockedIncrement(&swaps);
+            if (InterlockedIncrement(&lines) <= 30)
+                gate::Event("sk colour: %08X-%08X from %08X on %s %08X: the red copy", g[0], g[3], a[0], mine ? "this Isaac" : "what he holds", a[6]);
+            return;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+void Install(FILE* log, const std::string& file) {
+    on = GetPrivateProfileIntA("Buffs", "SuperKinesisRed", 1, file.c_str()) != 0;
+    if (!on) { std::fprintf(log, "sk colour off ([Buffs] SuperKinesisRed=0)\n"); return; }
+    static const unsigned char kLoadHead[] = {0x8B, 0x43, 0x04, 0x8B, 0x4C, 0x24, 0x08};   // mov eax,[ebx+4] / mov ecx,[esp+8]
+    static const unsigned char kSpawnHead[] = {0x83, 0xEC, 0x10, 0x8B, 0x44, 0x24, 0x28, 0x8B, 0x4C, 0x24, 0x30};
+    const bool a = hook_site::InstallMid(log, "sk colour: effect loads (a red copy of each kinesis effect)", base + 0x43FE7D, kLoadHead, sizeof(kLoadHead), OnLoad, loadHook);
+    const bool b = a && hook_site::InstallMid(log, "sk colour: effect spawns (the red copy for this Isaac's Super Kinesis)", base + limbglow::kSpawnFxRva, kSpawnHead,
+                                              sizeof(kSpawnHead), OnSpawn, spawnHook);
+    if (!b) on = false;
+}
+}  // namespace skcolor
 // 0.185: the power-up beacon is the main menu's Marker (the user: "replace the buff marker with the
 // menu marker made transparent and coloured"). randomizer\ds2coop_marker.str (the Marker alone,
 // tools/build_marker_package.py) is loaded while a level runs and drops stand; each drop gets a
