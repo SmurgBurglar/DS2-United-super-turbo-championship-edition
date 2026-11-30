@@ -2569,7 +2569,7 @@ void StallTick(DWORD now) {
         s = Stall{};
     }
 }
-float range = 25.0f;
+float range = 100.0f;   // 0.1.3.261 (the user: "SK should have 100m range")
 coop_shop::Edge press;
 struct Cut { uint32_t entity; unsigned mask; };
 Cut cuts[16]{};
@@ -3317,7 +3317,7 @@ uint32_t Target(uint32_t me, coop_bot::EnemyKind& kind, float& distance) {
                     const bool healthOk = hc && Read(hc + hits::kHealthCurrent, &health, 4);
                     // 0.1.3.235: a Divider part lives with health 0: the game's dead check decides
                     if (healthOk && !(health > 0.0f) && k == coop_bot::EnemyKind::DividerPart && PartAlive(object)) health = 1.0f;
-                    if (posOk && coop_bot::Distance(at, eye) <= 25.0f) {
+                    if (posOk && coop_bot::Distance(at, eye) <= range + 2.0f) {   // 0.1.3.261: the whole range (was 25 m)
                         const coop_bot::Vec3 to0 = coop_bot::Sub({at.x, at.y + 0.4f, at.z}, eye);
                         const float d0 = coop_bot::Length(to0);
                         const float cone0 = std::atan2(0.9f, d0 > 0.1f ? d0 : 0.1f) * 180.0f / 3.14159265f + ExtraCone(k, d0);
@@ -3397,11 +3397,12 @@ volatile LONG refusedReach = 0, refusedBlocked = 0;
 bool GrabLikely(uint32_t me, uint32_t enemy, coop_bot::EnemyKind kind, float distance) {
     coop_bot::Vec3 feet{}, at{};
     if (!bot_sense::Pos(me, feet) || !bot_sense::Pos(enemy, at)) return true;
-    float reach = 0.0f;
-    if (Read(me + kTkRange, &reach, 4) && std::isfinite(reach) && reach > 1.0f && distance > reach + 1.0f) {
+    // 0.1.3.261: no reach limit of its own: Super Kinesis reaches SuperKinesisRange (100 m), the grab
+    // after the kill stretches the kinesis reach to the body (StretchReach); only Target's range counts
+    if (distance > range + 2.0f) {
         InterlockedIncrement(&refusedReach);
         if (InterlockedIncrement(&pressLines) <= 300)
-            gate::Event("super kinesis: not killed: the %s %08X is %.1f m away, past the kinesis reach of %.1f m", KindName(kind), enemy, distance, reach);
+            gate::Event("super kinesis: not killed: the %s %08X is %.1f m away, past SuperKinesisRange %.0f m", KindName(kind), enemy, distance, range);
         return false;
     }
     const coop_bot::Vec3 eye = bot::CameraEyeOf(feet, 0);
@@ -3728,8 +3729,8 @@ void Install(const std::string& file) {
     padControls = GetPrivateProfileIntA("Buffs", "SuperKinesisPadZone", 1, file.c_str()) != 0;
     tearPercent = std::min(1000u, static_cast<unsigned>(GetPrivateProfileIntA("Buffs", "SuperKinesisTearPercent", 100, file.c_str())));
     killSmall = GetPrivateProfileIntA("Buffs", "SuperKinesisKillSmall", 1, file.c_str()) != 0;
-    const int r = static_cast<int>(GetPrivateProfileIntA("Buffs", "SuperKinesisRange", 25, file.c_str()));
-    range = static_cast<float>(r < 3 ? 3 : r > 40 ? 40 : r);
+    const int r = static_cast<int>(GetPrivateProfileIntA("Buffs", "SuperKinesisRange", 100, file.c_str()));   // 0.1.3.261: 100 (the user), at most 150
+    range = static_cast<float>(r < 3 ? 3 : r > 150 ? 150 : r);
     pullByHit = GetPrivateProfileIntA("Buffs", "SuperKinesisPullByHit", 1, file.c_str()) != 0;
     pullFullHit = GetPrivateProfileIntA("Buffs", "SuperKinesisPullFullHit", 1, file.c_str()) != 0;
     minLaunchPower = static_cast<float>(GetPrivateProfileIntA("Buffs", "SuperKinesisLaunchPower", 150, file.c_str()));
