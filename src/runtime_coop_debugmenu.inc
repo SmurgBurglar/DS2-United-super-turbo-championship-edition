@@ -199,7 +199,8 @@ namespace modelscale { void Use(uint32_t player); }   // below: the Model scale 
 namespace rigcolor { extern volatile bool dumpOn; extern volatile LONG dumpCount; const char* DumpToggle(char* out, size_t size); }   // runtime_coop_rigcolor.inc (0.204)
 namespace buffs { namespace curseicons { extern bool running, wanted, storeTest; const char* Start(char* out, size_t size); const char* StoreToggle(char* out, size_t size); } }
 namespace buffs { namespace ghostair { extern bool running; const char* Start(char* out, size_t size); } }
-namespace buffs { namespace limbbomb { extern bool on; const char* Toggle(char* out, size_t size); } }   // runtime_coop_buffs.inc: limb bombs (0.1.3.248)
+namespace buffs { namespace limbbomb { extern bool on; const char* Toggle(char* out, size_t size); } }
+namespace buffs { namespace rider { extern int pose; const char* PoseName(int p); const char* NextPose(char* out, size_t size); } }   // runtime_coop_buffs.inc: the riders' pose (0.1.3.257)   // runtime_coop_buffs.inc: limb bombs (0.1.3.248)
 namespace buffs { namespace cystmine { bool Ready(); bool Running(); const char* Stick(char* out, size_t size); } }   // runtime_coop_buffs.inc: the cyst mine test (0.1.3.240)
 namespace buffs { namespace fxtest { extern int pick; int Count(); const char* Next(char* out, size_t size); const char* NextColour(char* out, size_t size); const char* ColourName(); } }   // runtime_coop_buffs.inc: the effect test
 namespace debugmenu {
@@ -1357,7 +1358,7 @@ void MarkerUse(uint32_t player) {
     SetStatus(coop_shop::kStatusInfo, "Loading %s for the Marker...", markerStream.c_str());
 }
 // Rows: SCAN, MENU MARKER, SPAWN ALL ALWAYS, SPAWN ALL, EFFECT TEST, EFFECT COLOUR, then one per type.
-constexpr int kFixedRows = 17;   // 0.1.3.253: + the crawler rider (moved from CHEATS)   // 0.1.3.252: + voice, tutorial box, icon and limb glow tests (moved from CHEATS: the user)   // 0.1.3.251: + limb bombs (moved from CHEATS: the user, tests go here)   // 0.1.3.240: + the cyst mine on an enemy   // 0.195: + the curse icon test; 0.203: + the store's; 0.204: + the texture dump   // 0.186: + the effect test; 0.187: + its colour; 0.190: + the partner air timer test
+constexpr int kFixedRows = 18;   // 0.1.3.257: + the crawler riders' pose   // 0.1.3.253: + the crawler rider (moved from CHEATS)   // 0.1.3.252: + voice, tutorial box, icon and limb glow tests (moved from CHEATS: the user)   // 0.1.3.251: + limb bombs (moved from CHEATS: the user, tests go here)   // 0.1.3.240: + the cyst mine on an enemy   // 0.195: + the curse icon test; 0.203: + the store's; 0.204: + the texture dump   // 0.186: + the effect test; 0.187: + its colour; 0.190: + the partner air timer test
 int Rows() { return kFixedRows + typeCount; }
 void QueueAll(bool alwaysOnly) {
     queueHead = queueTail = 0;
@@ -1403,6 +1404,12 @@ void RowText(int row, uint32_t player, coop_shop::Row& r, char* detail, size_t d
         else std::snprintf(r.right, sizeof(r.right), "%s", "START");
         if (!player) r.style = coop_shop::kRowUnavailable;
         std::snprintf(detail, detailSize, "%s", "Each press: the next effect on every enemy limb, Isaac and every Marker; the last press: off");
+        return;
+    }
+    if (row == 17) {
+        std::snprintf(r.label, sizeof(r.label), "%s", "Crawler rider pose");
+        std::snprintf(r.right, sizeof(r.right), "%d %s", buffs::rider::pose, buffs::rider::PoseName(buffs::rider::pose));
+        std::snprintf(detail, detailSize, "%s", "Each press: the next way the riders sit in the limb (upright, growing out, lying along, deep, head first)");
         return;
     }
     if (row == 16) {
@@ -1512,6 +1519,12 @@ void Use(int row, uint32_t player) {
         iconPage = 0;
         iconAt = 0;
         SetStatus(coop_shop::kStatusGood, "Icon test: %d pages, 6 s each (press again to stop)", IconPages());
+        return;
+    }
+    if (row == 17) {   // 0.1.3.257: the pose the host places its riders in
+        char line[96];
+        buffs::rider::NextPose(line, sizeof(line));
+        SetStatus(coop_shop::kStatusGood, "%s", line);
         return;
     }
     if (row == 15) {   // 28.11. (2): each press the next effect on one limb of every enemy, then off

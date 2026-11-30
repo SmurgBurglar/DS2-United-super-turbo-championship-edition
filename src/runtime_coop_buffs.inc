@@ -6384,10 +6384,18 @@ bool Toggle(int crawlerFamily, char* out, size_t size) {
 // bombs' blast finds it); the ragdoll body (JointWorld, not moved while the enemy is animated) and
 // the back (1.4 m over the feet) only when that cannot be read. `how` says which.
 volatile LONG viaBone = 0, viaBody = 0, viaBack = 0;
+// 0.1.3.257 (the user: "dont have them on the infector probuscus"): an infector's zone 1 (the first
+// limb zone, where its crawler went) is left out; the others keep 1-5 in order.
 bool LimbPoint(uint32_t host, int& joint, coop_bot::Vec3& at, const char** how = nullptr) {
-    if (joint < 0)
-        for (uint32_t z : {1u, 2u, 3u, 4u, 5u})
-            if ((joint = superk::JointOf(host, z)) >= 0) break;
+    if (joint < 0) {
+        uint32_t hv = 0;
+        const bool infector = Read(host, &hv, 4) && bot_sense::KindOf(hv) == coop_bot::EnemyKind::Infector;
+        static const uint32_t kAll[] = {1u, 2u, 3u, 4u, 5u}, kInfector[] = {3u, 4u, 2u, 5u};
+        const uint32_t* zones = infector ? kInfector : kAll;
+        const int n = infector ? 4 : 5;
+        for (int i = 0; i < n; ++i)
+            if ((joint = superk::JointOf(host, zones[i])) >= 0) break;
+    }
     if (joint >= 0) {
         uint32_t vtable = 0, ragdollAt = 0, healthAt = 0, maps = 0, count = 0, bone = 0, fn = 0;
         alignas(16) float p[4]{};
@@ -6413,6 +6421,102 @@ bool LimbPoint(uint32_t host, int& joint, coop_bot::Vec3& at, const char** how =
     at.y += 1.4f;
     InterlockedIncrement(&viaBack);
     if (how) *how = "back";
+    return true;
+}
+// 0.1.3.257 (the user: "i want them embedded in a limb", "placed in such a way that looks like there
+// growing out of them"): the crawler is turned along the limb (the limb's bone minus its parent
+// joint's bone, both from the animated skeleton) and sunk into it. Which axis of the crawler is its
+// "out" is not known, so the TEST tab's "Crawler rider pose" row steps through the poses:
+//  0 upright (as before: its own turn, on the bone)
+//  1 growing out: its up along the limb, sunk 0.08 m
+//  2 lying along: its forward along the limb, up kept up
+//  3 growing out, deep: its up along the limb, sunk 0.2 m
+//  4 head first: its forward along the limb, sunk 0.15 m
+int pose = 1;
+constexpr int kPoses = 5;
+const char* PoseName(int p) {
+    static const char* const k[kPoses] = {"upright", "growing out", "lying along", "growing out, deep", "head first"};
+    return p >= 0 && p < kPoses ? k[p] : "?";
+}
+const char* NextPose(char* out, size_t size) {
+    pose = (pose + 1) % kPoses;
+    std::snprintf(out, size, "Crawler rider pose %d: %s", pose, PoseName(pose));
+    gate::Event("crawler rider: pose %d (%s)", pose, PoseName(pose));
+    return out;
+}
+// the limb's direction, its parent joint's bone to its own (outward), from the animated skeleton
+bool LimbDir(uint32_t host, int joint, coop_bot::Vec3& dir) {
+    uint32_t vtable = 0, ragdollAt = 0, healthAt = 0, maps = 0, count = 0, bone = 0, pbone = 0, fn = 0;
+    int32_t parent = -1;
+    if (joint < 0 || !Read(host, &vtable, 4) || !bot_sense::ComponentOffsets(host, vtable, ragdollAt, healthAt)) return false;
+    const uint32_t ragdoll = bot_sense::ComponentAt(host, ragdollAt, bot_sense::kRagdollVtableRva);
+    if (!ragdoll || !Read(ragdoll + bot_sense::kJointMaps, &maps, 4) || !maps || !Read(ragdoll + bot_sense::kJointMapCount, &count, 4) ||
+        static_cast<uint32_t>(joint) >= count || count > bot_sense::kMaxJoints)
+        return false;
+    const uint32_t map = maps + joint * bot_sense::kJointMapSize;
+    if (!Read(map + bot_sense::kJointBone, &bone, 4) || !Read(map + bot_sense::kJointParent, &parent, 4) || parent < 0 || static_cast<uint32_t>(parent) >= count ||
+        !Read(maps + parent * bot_sense::kJointMapSize + bot_sense::kJointBone, &pbone, 4) || !Read(vtable + bot_sense::kWorldBonePosSlot, &fn, 4) ||
+        fn < base + 0x1000 || fn >= base + gate::kRdataLo)
+        return false;
+    alignas(16) float a[4]{}, b[4]{};
+    if (!bot_sense::WorldBonePos(host, fn, pbone >> 2, a) || !bot_sense::WorldBonePos(host, fn, bone >> 2, b)) return false;
+    dir = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+    const float len = coop_bot::Length(dir);
+    if (!(len > 0.02f) || len > 2.0f) return false;
+    dir = coop_bot::Scale(dir, 1.0f / len);
+    return true;
+}
+coop_bot::Vec3 Cross(const coop_bot::Vec3& a, const coop_bot::Vec3& b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+coop_bot::Vec3 Unit(const coop_bot::Vec3& v) {
+    const float l = coop_bot::Length(v);
+    return l > 1e-5f ? coop_bot::Scale(v, 1.0f / l) : coop_bot::Vec3{0.0f, 1.0f, 0.0f};
+}
+// the entity's whole matrix (rows: right, up, forward, position), set as bot::MoveEntity sets it
+__declspec(noinline) bool SetMatrix(uint32_t entity, const coop_bot::Vec3& right, const coop_bot::Vec3& up, const coop_bot::Vec3& fwd, const coop_bot::Vec3& pos) {
+    alignas(16) float m[16];
+    if (!Read(entity + necro::kEntityMatrix, m, sizeof(m))) return false;
+    m[0] = right.x; m[1] = right.y; m[2] = right.z;
+    m[4] = up.x; m[5] = up.y; m[6] = up.z;
+    m[8] = fwd.x; m[9] = fwd.y; m[10] = fwd.z;
+    m[12] = pos.x; m[13] = pos.y; m[14] = pos.z;
+    __try {
+        uint32_t vtable = 0, setMatrix = 0;
+        if (!Read(entity, &vtable, 4) || !Read(vtable + necro::kEntitySetMatrixSlot, &setMatrix, 4) || !setMatrix) return false;
+        using MatrixCall = void(__thiscall*)(uint32_t, const float*);
+        reinterpret_cast<MatrixCall>(setMatrix)(entity, m);
+        if (const uint32_t cmc = necro::FindCmc(entity)) reinterpret_cast<MatrixCall>(base + necro::kCmcSetMatrixRva)(cmc, m);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+volatile LONG posed = 0, poseNoDir = 0;
+// the crawler on the limb in the chosen pose; no direction to the limb: upright on the bone
+bool Place(uint32_t crawler, uint32_t host, int joint, const coop_bot::Vec3& at) {
+    coop_bot::Vec3 dir{};
+    if (pose == 0 || !LimbDir(host, joint, dir)) {
+        if (pose != 0) InterlockedIncrement(&poseNoDir);
+        return bot::MoveEntity(crawler, at, 0.0f);
+    }
+    const coop_bot::Vec3 worldUp{0.0f, 1.0f, 0.0f};
+    coop_bot::Vec3 right{}, up{}, fwd{};
+    float sink = 0.0f;
+    if (pose == 1 || pose == 3) {   // its up along the limb
+        up = dir;
+        const coop_bot::Vec3 ref = std::fabs(coop_bot::Dot(up, worldUp)) > 0.9f ? coop_bot::Vec3{1.0f, 0.0f, 0.0f} : worldUp;
+        right = Unit(Cross(up, ref));
+        fwd = Unit(Cross(right, up));
+        sink = pose == 1 ? 0.08f : 0.2f;
+    } else {   // its forward along the limb
+        fwd = dir;
+        const coop_bot::Vec3 ref = std::fabs(coop_bot::Dot(fwd, worldUp)) > 0.9f ? coop_bot::Vec3{1.0f, 0.0f, 0.0f} : worldUp;
+        right = Unit(Cross(ref, fwd));
+        up = Unit(Cross(fwd, right));
+        sink = pose == 4 ? 0.15f : 0.0f;
+    }
+    const coop_bot::Vec3 pos = coop_bot::Sub(at, coop_bot::Scale(dir, sink));
+    if (!SetMatrix(crawler, right, up, fwd, pos)) return false;
+    InterlockedIncrement(&posed);
     return true;
 }
 bool Riding(uint32_t e) {
@@ -6497,7 +6601,7 @@ void Tick(DWORD now) {
         // 0.176: the crawler is moved as the mod moves bots and players (its matrix and its character
         // controller together, bot::MoveEntity). Writing its position fields (+0xC0, +0x100) alone
         // left it standing where it spawned: no crawler was ever seen on an enemy.
-        if (!bot::MoveEntity(r.crawler, at, 0.0f)) {
+        if (!Place(r.crawler, r.host, r.joint, at)) {   // 0.1.3.257: in the chosen pose
             if (InterlockedIncrement(&moveFails) <= 20) gate::Event("crawler rider: %08X could not be moved onto %08X", r.crawler, r.host);
             continue;
         }
