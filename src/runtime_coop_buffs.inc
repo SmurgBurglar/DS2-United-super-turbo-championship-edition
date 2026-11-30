@@ -5748,12 +5748,35 @@ const char* Stick(char* out, size_t size) {
             if (e) debugmenu::spawntest::DeleteRaw(e);
         }
     }
+    // 0.1.3.247 (0.1.3.246's log: the package came in after 32 ms with no object of its own in the
+    // table, and neither pod GUID spawned away from the cyst room): the package's template from the
+    // DS2 Debug Menu 1.1 spawner's own table (LANDMINELAUNCHER [HELPER], "hidden_helper"):
+    // 58CA22B1-E0A7D16D-3045454C-58373634, the pod's package tag. Probably the launcher that makes the
+    // pods (a thrown pod's +0x1C points at class 0174C3D8): spawned whatever its class, logged, and
+    // ridden on the enemy like the pod.
+    uint32_t madeVt = base + k.vtable;
+    if (!made) {
+        static const uint32_t kLauncher[4] = {0x58CA22B1u, 0xE0A7D16Du, 0x3045454Cu, 0x58373634u};
+        const uint32_t e = debugmenu::spawntest::SpawnEntityRaw(kLauncher);
+        uint32_t lv = 0;
+        if (e && Read(e, &lv, 4) && lv >= base + gate::kRdataLo && lv < base + 0x1880000) {
+            made = e;
+            madeVt = lv;
+            how = "the cyst package's LANDMINELAUNCHER template";
+            char comps[300];
+            Components(e, comps, sizeof(comps));
+            gate::Event("cyst mine: the landmine launcher template 58CA22B1-E0A7D16D spawned %08X, class %08X; components %s", e, lv - static_cast<uint32_t>(base), comps);
+        } else {
+            gate::Event("cyst mine: the landmine launcher template 58CA22B1-E0A7D16D gave %08X (class %08X)", e, e && lv ? lv - static_cast<uint32_t>(base) : 0u);
+            if (e) debugmenu::spawntest::DeleteRaw(e);
+        }
+    }
     if (!made) { std::snprintf(out, size, "The cyst mine (vtable %08X) did not spawn: see the log", k.vtable); return out; }
-    Compare(made, base + k.vtable);   // 0.1.3.241: before anything is changed on it
+    if (madeVt == base + k.vtable) Compare(made, base + k.vtable);   // 0.1.3.241: before anything is changed on it
     // 0.1.3.245 (the user: still only visible while paused, "can you restore the glow?"): the show
     // call and alpha of 0.1.3.241/242 are gone again; the copy is left as it spawns (its glow)
     stuck = made;
-    stuckVtable = base + k.vtable;
+    stuckVtable = madeVt;
     target = enemy;
     stuckAt = stuckLog = GetTickCount();
     targetDeadLogged = false;
