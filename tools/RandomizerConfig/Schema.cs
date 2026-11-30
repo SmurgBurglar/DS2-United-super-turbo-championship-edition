@@ -214,9 +214,10 @@ namespace DS2CoopConfig
                         ? "kept lower than most on purpose; more makes Crawlers much more common." : null);
             }
 
-            Table(list, Enemies, "Sources", "Sources: may be replaced",
-                "Spawn points of a checked kind may be replaced. This does not bypass missing resources or unsupported arrivals.",
-                null, AllFamilies, Kind.Bool, 1, 0, 1, true, "1 = spawn points of this kind may be replaced.");
+            // 0.1.3.269 (the user): percentages, not checkboxes
+            Table(list, Enemies, "Sources", "Sources: replacement chance per kind (%)",
+                "How likely spawn points of each kind are to be replaced, in percent of the Replacement chance: 100 = the Replacement chance as it is, 50 = half as often, 0 = never. This does not bypass missing resources or unsupported arrivals.",
+                null, AllFamilies, Kind.Int, 100, 0, 100, true, "Percent of the Replacement chance: 100 = as it is, 0 = never replaced.");
             Table(list, Enemies, "Targets", "Targets: may appear as a replacement",
                 "A checked kind may appear as a replacement.",
                 null, AllFamilies, Kind.Bool, 1, 0, 1, true, "1 = this kind may appear as a replacement.");

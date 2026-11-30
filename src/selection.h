@@ -65,6 +65,8 @@ struct EnemyRecord {
     // Runtime factors of a variant, in percent: animation playback (movement
     // follows it) and visual size. 100 leaves the base enemy as it is.
     unsigned speedPercent = 100, scalePercent = 100;
+    // 0.1.3.269: [Sources] as a percentage: how likely this family's spawns are to be replaced, of Chance
+    unsigned sourceChance = 100;
 };
 enum class SelectionStatus : unsigned {
     Disabled, SourceReadFailed, UnknownSource, NoCandidate, InvalidOriginal,
@@ -227,7 +229,10 @@ inline SelectionPlan buildPlan(const PoolSettings& settings, const EnemyRecord& 
     if (!source.ordinary && !scripted) return reject(SelectionStatus::UnsupportedClass);
     const bool vent = settings.ventVariants && ventContext(source.context) && !source.arrivalKey.empty();
     if (!directContext(source.context) && !vent && !scripted) return reject(SelectionStatus::UnsupportedArrival);
-    const bool chanceHit = stableHash(settings.seed, source.guid, source.model, 0x43484E43u) % 100 < std::min(settings.chance, 100u);
+    // 0.1.3.269 (the user: [Sources] "percentages rather than toggles"): the family's own percentage
+    // scales Chance (100 = Chance as it is, 50 = half of it)
+    const unsigned effectiveChance = std::min(settings.chance, 100u) * std::min(source.sourceChance, 100u) / 100u;
+    const bool chanceHit = stableHash(settings.seed, source.guid, source.model, 0x43484E43u) % 100 < effectiveChance;
     // A slasher or pregnant the ordinary draw leaves alone may still become its Severed
     // counterpart; then only retargeted copies of its own family are candidates.
     const unsigned severedChance = source.family == "Zombie" ? settings.twitcherChance : source.family == "Pregnant" ? settings.pregnantChance : 0;

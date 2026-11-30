@@ -227,7 +227,9 @@ void LoadEnemyPool(const std::string& ini) {
         record.spawnDoneMessage = messages.spawnDone;
         record.awareMessage = messages.aware;
         for (const auto& entry : ds2::kVentGuids) if (entry.target == row.guid) { record.vent = entry.vent; break; }
-        record.sourceEnabled = GetPrivateProfileIntA("Sources", record.family.c_str(), 1, ini.c_str()) != 0;
+        // 0.1.3.269: [Sources] is a percentage (0 to 100; it was 0/1)
+        record.sourceChance = static_cast<unsigned>(ConfigInt(ini, "Sources", record.family.c_str(), 100, 0, 100));
+        record.sourceEnabled = record.sourceChance > 0;
         record.sceneLocked = IsSceneActor(row.guid);
         record.targetEnabled = !record.sceneLocked && GetPrivateProfileIntA("Targets", record.family.c_str(), 1, ini.c_str()) != 0;
         record.weight = ConfigInt(ini, "Weights", row.family, 100, 0, 1000);
