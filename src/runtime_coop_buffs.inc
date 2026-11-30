@@ -6413,7 +6413,9 @@ void AskNext() {
 // a spawn's result: kept when it is an enemy, else deleted (false)
 bool Took(uint32_t made, const char* way) {
     if (!made) { gate::Event("hunter test: %08X-%08X-%08X-%08X: nothing made (%s)", templ[0], templ[1], templ[2], templ[3], way); return false; }
-    if (way[0] == 'r') bot::MoveEntity(made, coop_bot::Vec3{spot[0], spot[1], spot[2]});
+    // 0.1.3.290 (0.1.3.289: the spawner's Ubermorph stood at the spawner, 49 m away, unseen): every way, moved
+    // to the spot 5 m in front of Isaac
+    bot::MoveEntity(made, coop_bot::Vec3{spot[0], spot[1], spot[2]});
     char what[96];
     std::snprintf(what, sizeof(what), "%08X-%08X-%08X-%08X made (%s):", templ[0], templ[1], templ[2], templ[3], way);
     Describe(made, what);
@@ -6427,7 +6429,8 @@ bool Took(uint32_t made, const char* way) {
     spawnedAt = GetTickCount();
     looks = 0;
     cystmine::PosOf(actor, spawnedPos);
-    gate::Event("hunter test: the Hunter is %08X-%08X-%08X-%08X", templ[0], templ[1], templ[2], templ[3]);
+    if (swapping || std::strstr(way, "Ubermorph")) gate::Event("hunter test: the Ubermorph with the Hunter's stream is %08X, moved 5 m in front of Isaac: which look has it?", made);
+    else gate::Event("hunter test: the Hunter is %08X-%08X-%08X-%08X", templ[0], templ[1], templ[2], templ[3]);
     return true;
 }
 void Tick(DWORD now) {
