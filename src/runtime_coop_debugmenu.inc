@@ -300,13 +300,6 @@ void UseCheat(int row, uint32_t player) {
         SetStatus(coop_shop::kStatusGood, "God mode %s", god ? "ON" : "OFF");
         Line("god mode %s", god ? "on" : "off");
         return;
-    case coop_debug::kLimbBombs: {   // 0.1.3.248
-        char line[96];
-        buffs::limbbomb::Toggle(line, sizeof(line));
-        SetStatus(coop_shop::kStatusGood, "%s", line);
-        Line("%s", line);
-        return;
-    }
     case coop_debug::kEndlessStasis:   // 0.1.3.244
         if (!bot::stasisEntityHook) { SetStatus(coop_shop::kStatusBad, "Endless stasis: the stasis hook is not in (see the log: stasis_hook=)"); return; }
         bot::endlessStasis = !bot::endlessStasis;
@@ -1407,7 +1400,7 @@ void MarkerUse(uint32_t player) {
     SetStatus(coop_shop::kStatusInfo, "Loading %s for the Marker...", markerStream.c_str());
 }
 // Rows: SCAN, MENU MARKER, SPAWN ALL ALWAYS, SPAWN ALL, EFFECT TEST, EFFECT COLOUR, then one per type.
-constexpr int kFixedRows = 11;   // 0.1.3.240: + the cyst mine on an enemy   // 0.195: + the curse icon test; 0.203: + the store's; 0.204: + the texture dump   // 0.186: + the effect test; 0.187: + its colour; 0.190: + the partner air timer test
+constexpr int kFixedRows = 12;   // 0.1.3.251: + limb bombs (moved from CHEATS: the user, tests go here)   // 0.1.3.240: + the cyst mine on an enemy   // 0.195: + the curse icon test; 0.203: + the store's; 0.204: + the texture dump   // 0.186: + the effect test; 0.187: + its colour; 0.190: + the partner air timer test
 int Rows() { return kFixedRows + typeCount; }
 void QueueAll(bool alwaysOnly) {
     queueHead = queueTail = 0;
@@ -1453,6 +1446,13 @@ void RowText(int row, uint32_t player, coop_shop::Row& r, char* detail, size_t d
         else std::snprintf(r.right, sizeof(r.right), "%s", "START");
         if (!player) r.style = coop_shop::kRowUnavailable;
         std::snprintf(detail, detailSize, "%s", "Each press: the next effect on every enemy limb, Isaac and every Marker; the last press: off");
+        return;
+    }
+    if (row == 11) {
+        std::snprintf(r.label, sizeof(r.label), "%s", "Limb bombs");
+        std::snprintf(r.right, sizeof(r.right), "%s", buffs::limbbomb::on ? "ON" : "OFF");
+        if (!player) r.style = coop_shop::kRowUnavailable;
+        std::snprintf(detail, detailSize, "%s", "A lit limb on every enemy; hit that limb and it blows up (4 m, enemies only; this machine only)");
         return;
     }
     if (row == 10) {
@@ -1518,6 +1518,13 @@ void Use(int row, uint32_t player) {
         buffs::fxtest::Next(line, sizeof(line));
         SetStatus(coop_shop::kStatusGood, "%s", line);
         Line("effect test: %s", line);
+        return;
+    }
+    if (row == 11) {
+        char line[96];
+        buffs::limbbomb::Toggle(line, sizeof(line));
+        SetStatus(coop_shop::kStatusGood, "%s", line);
+        Line("%s", line);
         return;
     }
     if (row == 10) {
@@ -1619,7 +1626,6 @@ void RowText(int tab, int row, uint32_t player, DWORD now, coop_shop::Row& r, ch
         if (row == coop_debug::kGodMode) std::snprintf(r.right, sizeof(r.right), "%s", god ? "ON" : "OFF");
         else if (row == coop_debug::kInfiniteStasis) std::snprintf(r.right, sizeof(r.right), "%s", infiniteStasis ? "ON" : "OFF");
         else if (row == coop_debug::kEndlessStasis) std::snprintf(r.right, sizeof(r.right), "%s", bot::endlessStasis ? "ON" : "OFF");
-        else if (row == coop_debug::kLimbBombs) std::snprintf(r.right, sizeof(r.right), "%s", buffs::limbbomb::on ? "ON" : "OFF");
         else if (row == coop_debug::kShowEnemies) std::snprintf(r.right, sizeof(r.right), "%s", InterlockedCompareExchange(&marks::showAll, 0, 0) ? "ON" : "OFF");
         else if (row == coop_debug::kZeroG) std::snprintf(r.right, sizeof(r.right), "%s", coop_debug::ZeroGName(static_cast<int>(zeroG)));
         else if (row == coop_debug::kPhasingEnemies) std::snprintf(r.right, sizeof(r.right), "%s", phasing::cheat ? "ON" : "OFF");
@@ -1642,7 +1648,6 @@ void RowText(int tab, int row, uint32_t player, DWORD now, coop_shop::Row& r, ch
         if ((!player && !coop_debug::CheatNeedsNoIsaac(row)) || (row == coop_debug::kVoiceTest && !voices::installed)) r.style = coop_shop::kRowUnavailable;
         std::snprintf(detail, detailSize, "%s", row == coop_debug::kGodMode ? "No damage reaches Isaac's health (scripted deaths still kill)"
                                               : row == coop_debug::kInfiniteStasis ? "The stasis module is refilled twice a second"
-                                              : row == coop_debug::kLimbBombs ? "A glowing limb on every enemy; hit that limb and it blows up (4 m, enemies only; this machine only)"
                                               : row == coop_debug::kEndlessStasis ? "Stasis on an enemy lasts an hour (any stasis: yours, a bot's, Super Stasis); players keep theirs"
                                               : row == coop_debug::kShowEnemies ? "Every living enemy of the level: kind, health, distance (nearest 60)"
                                               : row == coop_debug::kZeroG ? "You only. AUTO: as the map says, ON: zero-G anywhere, OFF: gravity in zero-G rooms"
