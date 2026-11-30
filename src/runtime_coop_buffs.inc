@@ -6237,8 +6237,13 @@ SpawnResultFn controlFn = nullptr;   // 0.1.3.287: DS2Survival_SpawnControl
 // 0.1.3.285: the stream holds no enemy template (0.1.3.282/283: every ID a prop), so an Ubermorph is
 // spawned with its record's model and model-stream IDs swapped for the Hunter's (the DS2 Debug Menu's
 // table: UBERMORPH 32CB0923-34B8135D / 32CB092B-CDEF8A88 SMOLEN10, HUNTER TROSIN16 / WREDE204)
-const uint32_t kSwapIds[16] = {0x32CB0923u, 0x34B8135Du, 0x4C4F4D53u, 0x30314E45u,   0x32CB092Bu, 0xCDEF8A88u, 0x4C4F4D53u, 0x30314E45u,
-                               0x38C82665u, 0xBAAA6256u, 0x534F5254u, 0x36314E49u,   0x36C88089u, 0x366BC2A0u, 0x44455257u, 0x34303245u};
+// 0.1.3.294 (read offline from the pool copy's record and the two character streams' SHDRs): the model is the
+// MetaModel (ubermorph.meta.xml A9337145.. / zombiehunter.meta.xml 93A87861..), the stream the package root
+// (SMOLEN10 / WREDE204), the dismemberment entity the pool copy's 32CB0923-34B8135D RNDM POOL / the Hunter's
+// TROSIN16; rig and the eight animation banks are the same in both packages
+const uint32_t kSwapIds[24] = {0xA9337145u, 0xA9337145u, 0xA9337145u, 0xAD81D369u,   0x32CB092Bu, 0xCDEF8A88u, 0x4C4F4D53u, 0x30314E45u,
+                               0x93A87861u, 0x93A87861u, 0x93A87861u, 0x606C07DFu,   0x36C88089u, 0x366BC2A0u, 0x44455257u, 0x34303245u,
+                               0x32CB0923u, 0x34B8135Du, 0x4D444E52u, 0x4C4F4F50u,   0x38C82665u, 0xBAAA6256u, 0x534F5254u, 0x36314E49u};
 bool swapping = false;
 DWORD pinAt = 0;      // 0.1.3.291
 unsigned pins = 0;

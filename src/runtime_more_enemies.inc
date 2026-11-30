@@ -1370,7 +1370,9 @@ void RawTemplateTick() {
 // IDs, every exact match is overwritten with the Hunter's two, one forced spawn is driven through a
 // level spawner, and 3 s later every written spot is put back (only where it still holds what was
 // written). Every match is logged; nothing is written where no exact match is found.
-struct SwapAsk { Guid from[2], to[2]; float pos[3]; };
+// 0.1.3.294: three pairs: the model (CMD_SetModel), the model stream (CMD_SetModelStream), the dismemberment
+// entity (RagdollComponent CMD_SetDismembermentEntity), read off the pool copy's record offline
+struct SwapAsk { Guid from[3], to[3]; float pos[3]; };
 std::vector<SwapAsk> swapAsks;
 struct SwapSpot { uint32_t at; Guid was, now; };
 volatile LONG rawControl = 0;   // 0.1.3.287: the control spawn's actor (DS2Survival_SpawnControl)
@@ -1382,6 +1384,8 @@ void QueueSwapped(const uint32_t* ids, const float* pos) {
     std::memcpy(a.from[1].data(), ids + 4, 16);
     std::memcpy(a.to[0].data(), ids + 8, 16);
     std::memcpy(a.to[1].data(), ids + 12, 16);
+    std::memcpy(a.from[2].data(), ids + 16, 16);   // 0.1.3.294
+    std::memcpy(a.to[2].data(), ids + 20, 16);
     std::memcpy(a.pos, pos, 12);
     std::lock_guard<std::mutex> guard(rawLock);
     swapAsks.push_back(a);
@@ -1441,13 +1445,14 @@ unsigned SwapScan(uint32_t region, const char* what, const SwapAsk& a, char* tex
     unsigned char buf[0x2000 + 16];
     if (!Read(region, buf, sizeof(buf))) return 0;
     for (uint32_t o = 0; o + 16 <= sizeof(buf); o += 4)
-        for (int k = 0; k < 2; ++k)
+        for (int k = 0; k < 3; ++k)
             if (std::memcmp(buf + o, a.from[k].data(), 16) == 0) {
                 const uint32_t at = region + o;
                 const bool ok = Writable(at, 16) && WriteBytes(at, a.to[k].data(), 16);
                 if (ok) swapSpots.push_back(SwapSpot{at, a.from[k], a.to[k]});
                 ++found;
-                std::snprintf(text, size, "swap: %s +%04X: the Ubermorph's %s ID %s", what, o, k ? "stream" : "model", ok ? "replaced by the Hunter's" : "found but NOT writable");
+                static const char* const kWhat[3] = {"model", "stream", "dismemberment"};
+                std::snprintf(text, size, "swap: %s +%04X: the Ubermorph's %s ID %s", what, o, kWhat[k], ok ? "replaced by the Hunter's" : "found but NOT writable");
                 placement::Queue(text);
             }
     return found;
@@ -1516,14 +1521,7 @@ void SwappedTick() {
     unsigned found = SwapScan(info.record, "record", a, text, sizeof(text));
     found += SwapScan(info.attributes, "attributes", a, text, sizeof(text));
     found += SwapScan(info.componentSet, "components", a, text, sizeof(text));
-    if (pool[donor].privateTemplate) {   // 0.1.3.292: the pool copy's remapped references
-        SwapPoolRefs(info.record, "record", pool[donor].guid, a.to[0], manager, text, sizeof(text));
-        SwapPoolRefs(info.attributes, "attributes", pool[donor].guid, a.to[0], manager, text, sizeof(text));
-        SwapPoolRefs(info.componentSet, "components", pool[donor].guid, a.to[0], manager, text, sizeof(text));
-    }
-    SwapSeek(info.record, "record", a, text, sizeof(text));   // 0.1.3.287: where the model ID is
-    SwapSeek(info.attributes, "attributes", a, text, sizeof(text));
-    SwapSeek(info.componentSet, "components", a, text, sizeof(text));
+    (void)&SwapPoolRefs; (void)&SwapSeek;   // 0.1.3.294: the right IDs are known now; the searches are not run
     InterlockedExchange(&rawControl, 0);
     if (swapSpots.empty()) {
         InterlockedExchange(&rawResult, -2);
