@@ -6220,11 +6220,14 @@ void Install(const std::string& ini) {
 // position is logged 3 and 8 s later (does it move?). A second press removes it and gives the stream back.
 namespace hunterlook {
 const char* const kStream = "global_assets\\global_assets\\ds_assets\\char_str\\npc\\hunt_cct\\hunter";
-// the IDs in hunter.simgroup.bin (offsets 164, 232, 300, 368)
-const uint32_t kCandidates[4][4] = {{0x31C88660u, 0x55C30484u, 0x534D4954u, 0x39314E4Fu},
+// the IDs in hunter.simgroup.bin (offsets 164, 232, 300, 368: 0.1.3.282 showed them a prop, its body piece
+// and the two claws) and, 0.1.3.283, the second ID the DS2 Debug Menu's table gives its HUNTER (after
+// TROSIN16; WREDE204 there for the slasher too: the enemy's own template, it seems)
+const uint32_t kCandidates[5][4] = {{0x31C88660u, 0x55C30484u, 0x534D4954u, 0x39314E4Fu},
                                      {0x38C82665u, 0xBAAA6256u, 0x534F5254u, 0x36314E49u},
                                      {0x36CA3598u, 0xE04CA897u, 0x4E59414Du, 0x30445241u},
-                                     {0x36CA3598u, 0xE7DA4536u, 0x4E59414Du, 0x30445241u}};
+                                     {0x36CA3598u, 0xE7DA4536u, 0x4E59414Du, 0x30445241u},
+                                     {0x36C88089u, 0x366BC2A0u, 0x44455257u, 0x34303245u}};
 using SpawnTemplateFn = int(__cdecl*)(const uint32_t*, const float*);
 using SpawnResultFn = int(__cdecl*)();
 SpawnTemplateFn spawnFn = nullptr;
@@ -6344,7 +6347,7 @@ void Arrived() {
     // whatever is no enemy is deleted again before the next is tried
     orderCount = 0;
     tryAt = 0;
-    for (const int i : {1, 0, 2, 3}) {
+    for (const int i : {4, 1, 0, 2, 3}) {   // 0.1.3.283: the debug menu's second ID first
         uint32_t rec = 0;
         const bool ok = Resolves(kCandidates[i], rec);
         gate::Event("hunter test: spawn file ID %08X-%08X-%08X-%08X: %s (record %08X)", kCandidates[i][0], kCandidates[i][1], kCandidates[i][2], kCandidates[i][3],
