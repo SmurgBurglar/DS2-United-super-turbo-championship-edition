@@ -78,6 +78,46 @@ extern volatile LONG wave;   // below
 // (PermanentStartPercent, +PermanentStepPercent each time again, at most PermanentCapPercent);
 // otherwise never. The host (or a solo game) picks; it tells its partners once a second (survnet
 // kind 33, cursepick::Tick), so everybody has the same curse and, through cursepick, the same enemies.
+// 0.1.3.272 (the user: "replace the curse cheat with options to set the level of each curse in a new
+// tab called Gameplay", "and have it work in campaign"): the GAMEPLAY tab's level of each curse (0 the
+// schedule's / the campaign cycle's, 1..10, survival_curses::kLevelOff never). Applied here to the
+// shares in survival waves and in story levels; the host's (or a solo game's) own, a partner the
+// host's (survnet kind 34, cursepick::Tick, once a second). The director gets them too (admin
+// kCurseLevel) for the curses it runs itself (Horde, Twitchy, Play Time!, POP!, Hunted, Drought).
+namespace curselevel {
+volatile LONG level[14]{};
+LONG fromHost[14]{};
+DWORD receivedAt = 0;
+SRWLOCK lock = SRWLOCK_INIT;
+survival_curses::Config cfg;   // only its level numbers ([Curses] LevelBasePercent ..., campaigncurse::ReadSettings)
+volatile LONG packets = 0;
+LONG Get(int c) { return c > 0 && c < 14 ? InterlockedCompareExchange(&level[c], 0, 0) : 0; }
+void Set(int c, int l) { if (c > 0 && c < 14) InterlockedExchange(&level[c], l < 0 || l > survival_curses::kLevelOff ? 0 : l); }
+unsigned Percent(int c) { return survival_curses::PercentOfLevel(static_cast<int>(Get(c)), cfg); }
+// For cursepick::Tick on the host: the levels as 14 bytes.
+void Bytes(char* out) { for (int c = 0; c < 14; ++c) out[c] = static_cast<char>(Get(c)); }
+// The receive thread on a partner.
+void OnPacket(const char* text, size_t size) {
+    if (size < 14) return;
+    AcquireSRWLockExclusive(&lock);
+    for (int c = 0; c < 14; ++c) fromHost[c] = static_cast<unsigned char>(text[c]);
+    receivedAt = GetTickCount() | 1;
+    ReleaseSRWLockExclusive(&lock);
+    InterlockedIncrement(&packets);
+}
+// From escalation::Tick: a partner takes the host's (none once they stop coming).
+void Tick(DWORD now) {
+    if (!network || IsHost()) return;
+    LONG s[14]{};
+    AcquireSRWLockShared(&lock);
+    if (receivedAt && now - receivedAt < 5000) std::memcpy(s, fromHost, sizeof(s));
+    ReleaseSRWLockShared(&lock);
+    for (int c = 1; c < 14; ++c) {
+        const LONG was = InterlockedExchange(&level[c], s[c]);
+        if (was != s[c]) gate::Event("curse level: the host set %s to %ld", survival_curses::Name(c), s[c]);
+    }
+}
+}  // namespace curselevel
 namespace campaigncurse {
 bool enabled = true, permanent = false;
 unsigned minutes = 5, percent = 25, permFrom = 5, permStart = 5, permStep = 5, permCap = 50;
@@ -119,6 +159,13 @@ void ReadSettings(const std::string& file) {
     frail = static_cast<LONG>(num("FrailDamage", 200, 100, 1000));
     thick = static_cast<LONG>(num("ThickSkinDamage", 50, 5, 100));
     jam = static_cast<LONG>(num("StasisJamPercent", 25, 0, 100));
+    curselevel::cfg.levels = num("Levels", 1, 0, 1) != 0;   // 0.1.3.272: the GAMEPLAY tab's levels
+    curselevel::cfg.levelBase = num("LevelBasePercent", 15, 1, 100);
+    curselevel::cfg.levelStep = num("LevelStepPercent", 5, 0, 100);
+    curselevel::cfg.permanentFrom = permFrom;
+    curselevel::cfg.permanentStart = permStart;
+    curselevel::cfg.permanentStep = permStep;
+    curselevel::cfg.permanentCap = permCap;
     static bool logged = false;
     if (!logged) {
         logged = true;
@@ -277,9 +324,17 @@ void Tick(DWORD now) {
     else if (!curseSharesFn && survival_curses::Valid(c[0])) shares[c[0]] = 100;   // an older director: the whole wave
     // 0.1.3.271: outside a survival wave, in a story level: the campaign curse
     campaigncurse::Tick(now);
-    if (!(w > 0 && waveRuns) && campaigncurse::Active()) {
+    curselevel::Tick(now);
+    const bool inWave = w > 0 && waveRuns, story = InterlockedCompareExchange(&campaigncurse::storyNow, 0, 0) != 0;
+    if (!inWave && campaigncurse::Active()) {
         for (int i = 0; i < 14; ++i) shares[i] = static_cast<int>(InterlockedCompareExchange(&campaigncurse::share[i], 0, 0));
         shares[14] = shares[15] = 0;
+    }
+    // 0.1.3.272: the GAMEPLAY tab's levels, in a survival wave and in a story level
+    if (inWave || story)
+        for (int k = 1; k < 14; ++k)
+            if (curselevel::Get(k)) shares[k] = static_cast<int>(curselevel::Percent(k));
+    if (!inWave && story) {   // the strengths (the director names them only in a wave)
         c[1] = static_cast<int>(campaigncurse::frail);
         c[2] = static_cast<int>(campaigncurse::thick);
         c[4] = static_cast<int>(campaigncurse::jam);

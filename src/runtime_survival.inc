@@ -1024,7 +1024,14 @@ survival_curses::Curse WaveCurse(unsigned wave) {
 }
 bool WaveRun();   // below
 // 0.191: the share of a wave's enemies a curse takes (its level, or permanent), survival waves only.
-unsigned CursePct(int curse, unsigned wave) { return WaveRun() ? survival_curses::PercentFor(curse, wave, cfg.curses, forcedCurse) : 0u; }
+// 0.1.3.272: the debug menu's GAMEPLAY tab: a curse's level set by hand (admin kCurseLevel; 0 the
+// schedule's, survival_curses::kLevelOff never), in every wave
+int curseLevel[survival_curses::kCurseEnd]{};
+unsigned CursePct(int curse, unsigned wave) {
+    if (!WaveRun()) return 0u;
+    if (curse > 0 && curse < survival_curses::kCurseEnd && curseLevel[curse]) return survival_curses::PercentOfLevel(curseLevel[curse], cfg.curses);
+    return survival_curses::PercentFor(curse, wave, cfg.curses, forcedCurse);
+}
 void RestoreChaosGroups();   // below: [Buffs] Chaos
 void RestoreCloakGroups();   // below: [Buffs] Cloak
 bool cloakOn = false;
@@ -5363,7 +5370,8 @@ void StartWave(unsigned n, uint32_t now) {
     // [Curses] Hunted: the Ubermorph comes only with it (26.11.); then one comes, whatever the wave's line
     if (WaveRun()) {
         // 0.191: one Ubermorph per Hunted level (and once permanent, in every wave)
-        const unsigned want = survival_curses::HuntersFor(n, cfg.curses, forcedCurse);
+        const unsigned want = curseLevel[survival_curses::kHunted] ? survival_curses::HuntersOfLevel(curseLevel[survival_curses::kHunted], cfg.curses)   // 0.1.3.272
+                                                                  : survival_curses::HuntersFor(n, cfg.curses, forcedCurse);
         const bool hunted = want > 0;
         unsigned hunters = 0, removed = 0;
         for (auto it = run.queue.begin(); it != run.queue.end();) {
@@ -5835,7 +5843,7 @@ void WriteDiagnostics(FILE* log) {
 // course (a wave jump, a skipped wave, an extra enemy, the hold, the cap) marks the
 // run, and a marked run saves no best.
 namespace admin {
-enum Command : int { kStartNow = 1, kJumpWave, kEndWave, kSpawn, kHold, kCap, kRestartRun, kBuff, kTwitchy, kBuffHold, kCurse };   // kBuff: the cheat menu's power-ups; kTwitchy: its Twitchy toggle
+enum Command : int { kStartNow = 1, kJumpWave, kEndWave, kSpawn, kHold, kCap, kRestartRun, kBuff, kTwitchy, kBuffHold, kCurse, kCurseLevel };   // kBuff: the cheat menu's power-ups; kTwitchy: its Twitchy toggle
 struct Ask { int command, value; };
 SRWLOCK lock = SRWLOCK_INIT;
 Ask asks[8]{};
@@ -6117,6 +6125,19 @@ void AdminStep(uint32_t now, const Viewer* viewers, unsigned viewerCount) {
                 buffdrops::host.until[b] = now - 1;
             }
             admin::Say(true, "%s %s", survival_buffs::Name(b), on ? "ON" : "OFF");
+            break;
+        }
+        case admin::kCurseLevel: {   // 0.1.3.272: the GAMEPLAY tab
+            const int c = value & 0xFF, l = (value >> 8) & 0xFF;
+            if (c <= survival_curses::kNone || c >= survival_curses::kCurseEnd || l > survival_curses::kLevelOff) { admin::Say(false, "curse level %d for curse %d: no such", l, c); break; }
+            curseLevel[c] = l;
+            if (l && run.state != State::Off) run.adminUsed = true;
+            char what[32];
+            if (!l) std::snprintf(what, sizeof(what), "%s", "the schedule's");
+            else if (l == survival_curses::kLevelOff) std::snprintf(what, sizeof(what), "%s", "OFF");
+            else std::snprintf(what, sizeof(what), "level %d, %u%%", l, survival_curses::PercentOfLevel(l, cfg.curses));
+            admin::Say(true, "%s: %s", survival_curses::Name(c), what);
+            Event("host tool: curse %s set to %s (every wave)", survival_curses::Name(c), what);
             break;
         }
         case admin::kCurse:

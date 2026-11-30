@@ -258,7 +258,6 @@ void IconTick(DWORD now) {
     ShowIconPage(iconPage++);
     iconAt = now;
 }
-int curseCheat = 0;          // the director's forced curse (0: the schedule), the debug menu's "Curse" row
 bool chaosCheat = false, cloakCheat = false;   // Chaos, See No Evil held on in the director
 void UseCheat(int row, uint32_t player) {
     InterlockedIncrement(&cheatsUsed);
@@ -310,16 +309,6 @@ void UseCheat(int row, uint32_t player) {
         InterlockedExchange(&marks::showAll, on ? 1 : 0);
         SetStatus(coop_shop::kStatusGood, "All enemies on the screen %s", on ? "ON" : "OFF");
         Line("show all enemies %s", on ? "on" : "off");
-        return;
-    }
-    case coop_debug::kForceCurse: {
-        // each press the next curse, then the schedule again (27.11.)
-        if (NetRole() == 2) { SetStatus(coop_shop::kStatusBad, "Only the host picks the curse (the host's director runs the waves)"); return; }
-        curseCheat = curseCheat + 1 >= survival_curses::kCurseEnd ? 0 : curseCheat + 1;
-        char text[64];
-        std::snprintf(text, sizeof(text), "Curse: %s", curseCheat ? survival_curses::Name(curseCheat) : "the schedule's");
-        AskDirector(coop_debug::kAdminCurse, curseCheat, text);
-        Line("curse forced %s", curseCheat ? survival_curses::Name(curseCheat) : "off");
         return;
     }
     case coop_debug::kModelScale:
@@ -1612,6 +1601,25 @@ void Use(int row, uint32_t player) {
 }
 }  // namespace spawntest
 
+// 0.1.3.272: the GAMEPLAY tab: each curse's level (escalation::curselevel; the director's too)
+static_assert(coop_debug::kCurseLevelOff == survival_curses::kLevelOff && coop_debug::kCurseRows == static_cast<int>(survival_curses::kCurseCount), "the GAMEPLAY tab follows survival_curses.h");
+void CurseLevelText(int curse, int level, char* out, size_t size) {
+    if (!level) std::snprintf(out, size, "%s", "AUTO");
+    else if (level >= coop_debug::kCurseLevelOff) std::snprintf(out, size, "%s", "OFF");
+    else if (curse == survival_curses::kHunted) std::snprintf(out, size, "LV%d", level);
+    else std::snprintf(out, size, "LV%d %u%%", level, escalation::curselevel::Percent(curse));
+}
+void StepCurseLevel(int curse, int d) {
+    if (NetRole() == 2) { SetStatus(coop_shop::kStatusBad, "Only the host sets the curse levels (everyone gets the host's)"); return; }
+    const int level = coop_debug::NextCurseLevel(static_cast<int>(escalation::curselevel::Get(curse)), d);
+    escalation::curselevel::Set(curse, level);
+    char lv[24], text[64];
+    CurseLevelText(curse, level, lv, sizeof(lv));
+    std::snprintf(text, sizeof(text), "%s: %s", survival_curses::Name(curse), lv);
+    AskDirector(coop_debug::kAdminCurseLevel, coop_debug::CurseLevelValue(curse, level), text);
+    SetStatus(coop_shop::kStatusGood, "%s", text);
+    Line("curse level %s -> %s", survival_curses::Name(curse), lv);
+}
 // --- the panel ---
 int RowCount(int tab) {
     switch (tab) {
@@ -1620,6 +1628,7 @@ int RowCount(int tab) {
     case coop_debug::kSupplies: return SupplyCount();
     case coop_debug::kSuits: return bot::kSuitKinds;
     case coop_debug::kCheats: return coop_debug::kCheatCount;
+    case coop_debug::kGameplay: return coop_debug::kCurseRows;
     case coop_debug::kHost: return coop_debug::kHostRowCount;
     case coop_debug::kTest: spawntest::ScanIfNew(); return spawntest::Rows();
     default: return 0;
@@ -1674,7 +1683,6 @@ void RowText(int tab, int row, uint32_t player, DWORD now, coop_shop::Row& r, ch
         else if (row == coop_debug::kZeroG) std::snprintf(r.right, sizeof(r.right), "%s", coop_debug::ZeroGName(static_cast<int>(zeroG)));
         else if (row == coop_debug::kPhasingEnemies) std::snprintf(r.right, sizeof(r.right), "%s", phasing::cheat ? "ON" : "OFF");
         else if (row == coop_debug::kTwitchyEnemies) std::snprintf(r.right, sizeof(r.right), "%s", NetRole() == 2 ? "HOST ONLY" : twitchyCheat ? "ON" : "OFF");
-        else if (row == coop_debug::kForceCurse) std::snprintf(r.right, sizeof(r.right), "%s", NetRole() == 2 ? "HOST ONLY" : curseCheat ? survival_curses::Name(curseCheat) : "SCHEDULE");
         else if (row == coop_debug::kModelScale) std::snprintf(r.right, sizeof(r.right), "NEXT %d%%", modelscale::kSizes[modelscale::next % 5]);
         else if (row == coop_debug::kSuperKinesisZone) {
             if (buffs::superk::zoneCheat < 0) std::snprintf(r.right, sizeof(r.right), "%s", "AUTO");
@@ -1693,7 +1701,6 @@ void RowText(int tab, int row, uint32_t player, DWORD now, coop_shop::Row& r, ch
                                               : row == coop_debug::kZeroG ? "You only. AUTO: as the map says, ON: zero-G anywhere, OFF: gravity in zero-G rooms"
                                               : row == coop_debug::kPhasingEnemies ? "The enemies flicker in and out of sight (the curse PHANTOM), on this machine"
                                               : row == coop_debug::kTwitchyEnemies ? "The run's enemies lunge in sudden bursts of speed (the curse TWITCHY), every wave"
-                                              : row == coop_debug::kForceCurse ? "Each press: the next curse for every wave (its enemies from the next wave), then the schedule's again"
                                               : row == coop_debug::kSuperKinesisZone ? "Each press: the next zone (0 head, 1-4 limbs, 5 tail, 6 sac, 7-9 other, 10 torso) Super Kinesis rips, then AUTO"
                                               : row == coop_debug::kPowerMaxAmmo ? "Ammo for every gun each player carries, at his feet"
                                               : row == coop_debug::kPowerNuke ? "Every enemy frozen in stasis for 20 s, no spawns, the store opens"
@@ -1704,6 +1711,16 @@ void RowText(int tab, int row, uint32_t player, DWORD now, coop_shop::Row& r, ch
                                               : row == coop_debug::kPowerSuperKinesis ? "What you throw by kinesis hits harder ([Buffs] SuperKinesisDamage) for DurationSeconds"
                                               : "Applied at once");
         return;
+    case coop_debug::kGameplay: {
+        const int curse = row + 1;
+        char lv[24];
+        CurseLevelText(curse, static_cast<int>(escalation::curselevel::Get(curse)), lv, sizeof(lv));
+        std::snprintf(r.label, sizeof(r.label), "Curse: %s", survival_curses::Name(curse));
+        if (NetRole() == 2) { std::snprintf(r.right, sizeof(r.right), "HOST: %s", lv); r.style = coop_shop::kRowUnavailable; }
+        else std::snprintf(r.right, sizeof(r.right), "%s", lv);
+        std::snprintf(detail, detailSize, "%s%s", survival_curses::Line(curse), coop_debug::CurseSurvivalOnly(curse) ? " (survival waves only)" : " (survival and campaign)");
+        return;
+    }
     case coop_debug::kHost:
         HostRowText(row, now, r, detail, detailSize);
         return;
@@ -1750,10 +1767,10 @@ void Publish(uint32_t player, DWORD now) {
     else if (status[0] && (static_cast<LONG>(now - statusAt) <= 0 || now - statusAt < kStatusMs)) { std::snprintf(v.status, sizeof(v.status), "%s", status); v.statusKind = statusKind; }
     char keyName[16];
     std::snprintf(v.hint, sizeof(v.hint), "A/D TAB  W/S ROW  Q/E %s  SPACE OR CLICK USE  %s CLOSE",
-                  cursor.tab == coop_debug::kLevels ? "CHAPTER" : cursor.tab == coop_debug::kHost ? "VALUE" : "PAGE", coop_shop::KeyName(key, keyName));
+                  cursor.tab == coop_debug::kLevels ? "CHAPTER" : cursor.tab == coop_debug::kHost ? "VALUE" : cursor.tab == coop_debug::kGameplay ? "LEVEL" : "PAGE", coop_shop::KeyName(key, keyName));
     if (input.padLast)
         std::snprintf(v.hint, sizeof(v.hint), "LB/RB TAB  D-PAD ROW  LEFT/RIGHT %s  A USE  B CLOSE",
-                      cursor.tab == coop_debug::kLevels ? "CHAPTER" : cursor.tab == coop_debug::kHost ? "VALUE" : "PAGE");
+                      cursor.tab == coop_debug::kLevels ? "CHAPTER" : cursor.tab == coop_debug::kHost ? "VALUE" : cursor.tab == coop_debug::kGameplay ? "LEVEL" : "PAGE");
     if (published && std::memcmp(&v, &lastView, sizeof(v)) == 0) return;
     lastView = v;
     published = true;
@@ -1837,6 +1854,9 @@ void Use(uint32_t player, DWORD now) {
         return;
     case coop_debug::kCheats:
         UseCheat(row, player);
+        return;
+    case coop_debug::kGameplay:
+        StepCurseLevel(row + 1, 1);
         return;
     case coop_debug::kHost:
         UseHost(row, player, now);
@@ -1942,6 +1962,7 @@ void TickInner() {
     if ((f.pageUp || f.pageDown) && tab == coop_debug::kLevels) cursor.row[tab] = coop_debug::ChapterJump(cursor.row[tab], f.pageDown ? 1 : -1);
     else if ((f.pageUp || f.pageDown) && tab == coop_debug::kHost && coop_debug::HostRowHasValue(cursor.row[tab]))
         coop_debug::StepHostValue(hostValues, cursor.row[tab], (f.pageDown ? 1 : -1) * ((GetAsyncKeyState(VK_SHIFT) & 0x8000) ? 5 : 1), familyCount);
+    else if ((f.pageUp || f.pageDown) && tab == coop_debug::kGameplay) StepCurseLevel(cursor.row[tab] + 1, f.pageDown ? 1 : -1);   // 0.1.3.272
     else if (f.pageUp || f.pageDown) coop_debug::StepRow(cursor, f.pageDown ? kRowsShown : -kRowsShown, count);
     // The view's rows start at the tab's top row.
     if (f.hoverRow >= 0 && cursor.top[tab] + f.hoverRow < count) cursor.row[tab] = cursor.top[tab] + f.hoverRow;

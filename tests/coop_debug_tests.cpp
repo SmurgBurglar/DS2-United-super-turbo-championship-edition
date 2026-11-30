@@ -95,6 +95,10 @@ void Cursoring() {
 void HostTab() {
     assert(std::strcmp(TabName(kHost), "HOST") == 0);
     assert(std::strcmp(TabName(kTest), "TEST") == 0);
+    // 0.1.3.272: the GAMEPLAY tab's curse levels: AUTO, 1..10, OFF, around
+    assert(std::strcmp(TabName(kGameplay), "GAMEPLAY") == 0 && kGameplay == kCheats + 1);
+    assert(NextCurseLevel(0, 1) == 1 && NextCurseLevel(10, 1) == kCurseLevelOff && NextCurseLevel(kCurseLevelOff, 1) == 0 && NextCurseLevel(0, -1) == kCurseLevelOff);
+    assert(CurseLevelValue(13, 11) == (13 | (11 << 8)) && CurseSurvivalOnly(11) && !CurseSurvivalOnly(1));
     for (int r = 0; r < kHostRowCount; ++r) assert(std::strcmp(HostRowName(r), "?") != 0);
     assert(HostRowIsDirector(kStartRun) && HostRowIsDirector(kRestartRun) && !HostRowIsDirector(kKillAll));
     assert(HostRowIsEveryone(kHealAll) && HostRowIsEveryone(kGodAll) && !HostRowIsEveryone(kRestartCheckpoint));

@@ -166,6 +166,30 @@ inline unsigned PercentFor(int curse, unsigned wave, const Config& c, int forced
     const unsigned p = c.permanentStart + c.permanentStep * (n - c.permanentFrom);
     return p > c.permanentCap ? c.permanentCap : p;
 }
+// 0.1.3.272 (the user: "replace the curse cheat with options to set the level of each curse"): the
+// debug menu's GAMEPLAY tab sets a curse's level by hand. 0: the schedule's; 1..kLevelMax: that level
+// in every wave and in the campaign (its share as on its n-th cursed wave; from PermanentFrom on the
+// permanent share); kLevelOff: never.
+constexpr int kLevelMax = 10, kLevelOff = 11;
+inline unsigned PercentOfLevel(int level, const Config& c) {
+    if (level <= 0 || level >= kLevelOff) return 0;
+    if (!c.levels) return 100;
+    const unsigned n = static_cast<unsigned>(level);
+    if (n < c.permanentFrom) {
+        const unsigned p = c.levelBase + c.levelStep * (n - 1);
+        return p > 100 ? 100 : p;
+    }
+    const unsigned p = c.permanentStart + c.permanentStep * (n - c.permanentFrom);
+    return p > c.permanentCap ? c.permanentCap : p;
+}
+// Hunted at a level set by hand: its Ubermorphs (as HuntersFor on its own wave).
+inline unsigned HuntersOfLevel(int level, const Config& c) {
+    if (level <= 0 || level >= kLevelOff) return 0;
+    if (!c.levels) return 1;
+    const unsigned n = static_cast<unsigned>(level);
+    const unsigned h = n < c.permanentFrom ? n : 1 + (n - c.permanentFrom);
+    return h > c.huntersCap ? c.huntersCap : h;
+}
 // The level the curse has reached by `wave` (0: never came), for the cards.
 inline unsigned LevelFor(int curse, unsigned wave, const Config& c, int forced = 0) { return Occurrences(curse, wave, c, forced); }
 inline bool Permanent(int curse, unsigned wave, const Config& c, int forced = 0) { return c.levels && Occurrences(curse, wave, c, forced) >= c.permanentFrom; }

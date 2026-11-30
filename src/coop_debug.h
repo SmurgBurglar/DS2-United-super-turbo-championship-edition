@@ -14,9 +14,9 @@ using ds2checkpoints::kChapters;
 using ds2checkpoints::kCheckpointCount;
 using ds2checkpoints::kCheckpoints;
 
-enum Tab : int { kLevels, kWeapons, kSupplies, kSuits, kCheats, kHost, kTest, kTabCount };
+enum Tab : int { kLevels, kWeapons, kSupplies, kSuits, kCheats, kGameplay, kHost, kTest, kTabCount };   // 0.1.3.272: GAMEPLAY
 inline const char* TabName(int t) {
-    static const char* const kNames[kTabCount] = {"LEVELS", "WEAPONS", "SUPPLIES", "SUITS", "CHEATS", "HOST", "TEST"};
+    static const char* const kNames[kTabCount] = {"LEVELS", "WEAPONS", "SUPPLIES", "SUITS", "CHEATS", "GAMEPLAY", "HOST", "TEST"};
     return t >= 0 && t < kTabCount ? kNames[t] : "?";
 }
 
@@ -78,12 +78,12 @@ inline int EveryoneCommandFor(int row) {
 
 enum Cheat : int {
     kGodMode, kInfiniteStasis, kShowEnemies, kZeroG, kPhasingEnemies, kTwitchyEnemies, kFullHealth, kRefillStasis, kAddCredits, kAddNodes,
-    kPowerMaxAmmo, kPowerNuke, kPowerDoublePoints, kPowerInvulnerable, kPowerHandCannon, kPowerBerserk, kPowerSuperKinesis, kPowerChaos, kPowerCloak, kPowerRepellant, kForceCurse, kSuperKinesisZone, kModelScale, kEndlessStasis, kCheatCount
+    kPowerMaxAmmo, kPowerNuke, kPowerDoublePoints, kPowerInvulnerable, kPowerHandCannon, kPowerBerserk, kPowerSuperKinesis, kPowerChaos, kPowerCloak, kPowerRepellant, kSuperKinesisZone, kModelScale, kEndlessStasis, kCheatCount
 };
 inline const char* CheatName(int c) {
     static const char* const kNames[kCheatCount] = {"God mode", "Infinite stasis", "Show all enemies", "Zero G", "Phasing enemies", "Twitchy enemies", "Full health", "Refill stasis", "Add credits", "Add power nodes",
                                                     "Power-up: Endless Mag", "Power-up: Super Stasis", "Power-up: Double Points", "Power-up: Invulnerable",
-                                                    "Power-up: Hand Cannon", "Power-up: Berserk", "Power-up: Super Kinesis", "Power-up: Chaos", "Power-up: See No Evil", "Power-up: Repellant", "Curse", "Super Kinesis zone", "Model scale (enemy in the aim)", "Endless stasis"};
+                                                    "Power-up: Hand Cannon", "Power-up: Berserk", "Power-up: Super Kinesis", "Power-up: Chaos", "Power-up: See No Evil", "Power-up: Repellant", "Super Kinesis zone", "Model scale (enemy in the aim)", "Endless stasis"};
     return c >= 0 && c < kCheatCount ? kNames[c] : "?";
 }
 // The power-up rows: the buff (survival_buffs.h numbers), 0 for any other row. The director gives it
@@ -111,7 +111,15 @@ constexpr int kAdminBuff = 8;   // DS2Survival_Admin: give a power-up
 constexpr int kAdminBuffHold = 10;   // DS2Survival_Admin: a power-up held on (value buff + 100) or let go (value buff)
 constexpr int kAdminTwitchy = 9;   // DS2Survival_Admin: the curse TWITCHY forced on (1) or off (0)
 constexpr int kAdminCurse = 11;   // DS2Survival_Admin: every survival wave gets curse `value` (survival_curses.h), 0 = the schedule again
-inline bool CheatIsToggle(int c) { return c == kGodMode || c == kInfiniteStasis || c == kShowEnemies || c == kPhasingEnemies || c == kTwitchyEnemies || c == kForceCurse || c == kSuperKinesisZone || c == kEndlessStasis; }   // 0.1.3.252: the test rows went to the TEST tab
+// 0.1.3.272: the GAMEPLAY tab (it replaced the CHEATS tab's "Curse" row): one row per curse (row + 1 =
+// survival_curses.h's number), its level: 0 AUTO (the schedule's), 1..10, 11 OFF (survival_curses::kLevelOff).
+constexpr int kAdminCurseLevel = 12;   // DS2Survival_Admin: value = curse | level << 8
+constexpr int kCurseRows = 13, kCurseLevelOff = 11, kCurseLevelCount = 12;
+inline int NextCurseLevel(int level, int d) { return ((level + d) % kCurseLevelCount + kCurseLevelCount) % kCurseLevelCount; }
+constexpr int CurseLevelValue(int curse, int level) { return (curse & 0xFF) | ((level & 0xFF) << 8); }
+// The curses only the director's survival waves bring (Horde, Twitchy, Play Time!, POP!, Hunted).
+constexpr bool CurseSurvivalOnly(int curse) { return curse == 6 || curse == 8 || curse == 9 || curse == 10 || curse == 11; }
+inline bool CheatIsToggle(int c) { return c == kGodMode || c == kInfiniteStasis || c == kShowEnemies || c == kPhasingEnemies || c == kTwitchyEnemies || c == kSuperKinesisZone || c == kEndlessStasis; }   // 0.1.3.252: the test rows went to the TEST tab
 // 0.1.3, merged in 0.227: the Zero G cheat (kZeroG above).
 // Zero G steps AUTO (the map's own gravity) -> ON -> OFF (gravity in zero-G rooms) -> AUTO.
 enum ZeroGMode : int { kZeroGAuto, kZeroGOn, kZeroGOff, kZeroGModeCount };

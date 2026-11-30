@@ -196,6 +196,11 @@ DWORD campaignSentAt = 0;
 void CampaignTick(DWORD now) {
     if (now - campaignSentAt < 1000) return;
     campaignSentAt = now;
+    {   // 0.1.3.272: the GAMEPLAY tab's curse levels (survnet kind 34), always: a partner clears them when they stop
+        survnet::Packet p{survnet::kMagic, survnet::kVersion, 34, 0, peerReadiness.token, ++survnet::seqOut, {}};
+        escalation::curselevel::Bytes(p.text);
+        for (unsigned slot = 0; slot < coop_peers::kMaxPeers; ++slot) SendTo(slot, p);
+    }
     LONG s[16]{};
     if (!escalation::campaigncurse::StateToSend(s)) return;
     survnet::Packet p{survnet::kMagic, survnet::kVersion, 33, 0, peerReadiness.token, ++survnet::seqOut, {}};

@@ -88,7 +88,7 @@ void Tick(DWORD now) {
         }
     }
     // 0.1.3.271: the campaign curse MIASMA acts outside the waves too
-    const bool waveRuns = InterlockedCompareExchange(&survmusic::state, 0, 0) == 2 || (Miasma() && escalation::campaigncurse::Active());
+    const bool waveRuns = InterlockedCompareExchange(&survmusic::state, 0, 0) == 2 || (Miasma() && InterlockedCompareExchange(&escalation::campaigncurse::storyNow, 0, 0) != 0);   // 0.1.3.272: and its GAMEPLAY level there
     if (!PercentNow() || !waveRuns) { count = 0; exposed = false; lastAt = now; return; }
     if (now - scanAt >= 250) { scanAt = now; Scan(); }
     const DWORD dt = now - lastAt;   // game time: 0 in the pause, no damage then
