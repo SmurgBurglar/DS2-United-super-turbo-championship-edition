@@ -39,6 +39,7 @@ RgbCycleMode = 1
 
 [Browser]
 Native = 0, 1
+ListPublicly = 0
 
 [Poison]
 Enabled = 1

@@ -552,6 +552,8 @@ namespace DS2CoopConfig
                 "How long Y (the debug menu) or X (the server browser) must be held."));
             add(B(Extras, "Browser", "PadHold", 1, "Hold X opens the server browser",
                 "On a controller, holding X opens and closes the server browser: on the title screen, in the menus, the pause menu and at loading screens, not in play or in the settings. B closes, LB/RB change the tab, X refreshes. Passwords and names still need the keyboard."));
+            add(B(Extras, "Browser", "AutoPublish", 1, "Host Co-op publishes the game",
+                "Picking Host Co-op in the main menu publishes the game in the server browser by itself (named after you, in the public list unless ListPublicly=0)."));
 
             // ---- Bots
             add(B(Bots, "Bot", "Enabled", 0, "Companion bots",

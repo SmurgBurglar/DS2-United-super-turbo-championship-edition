@@ -88,7 +88,8 @@ void SetStatus(uint8_t kind, const char* format, ...) {
 // http://127.0.0.1:8787)
 constexpr char kDefaultMasterUrl[] = "https://ds2-master.duckdns.org";
 char masterUrl[200] = "", hostName[coop_browser::kNameChars + 1] = "";
-bool listPublicly = false, settingsLoaded = false;
+bool listPublicly = true, settingsLoaded = false;   // 0.1.3.267: public by default (the user)
+bool autoPublish = true;   // 0.1.3.267: [Browser] AutoPublish: host co-op picked -> published by itself
 // [Browser] RequireTicket: a published game takes only joiners with the directory's ticket
 // (coop_ticket.h, checked by the lobby). OpenRouterPorts: UPnP while published (runtime_coop_upnp.inc).
 bool requireTicket = true, openRouterPorts = true;
@@ -99,7 +100,8 @@ void LoadSettings() {
     settingsLoaded = true;
     GetPrivateProfileStringA("Browser", "MasterUrl", kDefaultMasterUrl, masterUrl, sizeof(masterUrl), ini.c_str());
     GetPrivateProfileStringA("Browser", "HostName", "", hostName, sizeof(hostName), ini.c_str());
-    listPublicly = GetPrivateProfileIntA("Browser", "ListPublicly", 0, ini.c_str()) != 0;
+    listPublicly = GetPrivateProfileIntA("Browser", "ListPublicly", 1, ini.c_str()) != 0;
+    autoPublish = GetPrivateProfileIntA("Browser", "AutoPublish", 1, ini.c_str()) != 0;
     requireTicket = GetPrivateProfileIntA("Browser", "RequireTicket", 1, ini.c_str()) != 0;
     openRouterPorts = GetPrivateProfileIntA("Browser", "OpenRouterPorts", 1, ini.c_str()) != 0;
     checkForUpdates = GetPrivateProfileIntA("Browser", "CheckForUpdates", 1, ini.c_str()) != 0;
@@ -112,11 +114,11 @@ void LoadSettings() {
         if (GetPrivateProfileStringA("Browser", "RequireTicket", "", value, sizeof(value), p) && value[0]) requireTicket = std::atoi(value) != 0;
         if (GetPrivateProfileStringA("Browser", "OpenRouterPorts", "", value, sizeof(value), p) && value[0]) openRouterPorts = std::atoi(value) != 0;
     }
+    // 0.1.3.267 (the user: "name the server after the user"): the player's own name, as the
+    // nameplate has it ([Nameplate] Name, else the Steam profile name); no longer the Windows user
+    // name (the log showed "User's game", and it is private)
     if (!hostName[0]) {
-        char user[64] = "";
-        const DWORD got = GetEnvironmentVariableA("USERNAME", user, sizeof(user));
-        if (!got || got >= sizeof(user)) user[0] = 0;
-        const std::string clean = coop_browser::CleanText(user, 24);
+        const std::string clean = coop_browser::CleanText(nameplate::ownName, 24);
         std::snprintf(hostName, sizeof(hostName), "%s's game", clean.empty() ? "Isaac" : clean.c_str());
     }
 }
@@ -766,11 +768,8 @@ void RowText(int t, int i, DWORD now, coop_shop::Row& r, char* detail, size_t de
         const bool other = !coop_browser::SameBuild(s.build, versionLabel.c_str());
         if (s.players >= s.maxPlayers) r.style = coop_shop::kRowTooPoor;
         if (other) r.style = coop_shop::kRowUnavailable;
-        if (confirm.Armed(t, i, now, kConfirmMs))
-            std::snprintf(detail, detailSize, "Again to join: the host sees your IP address. Only join hosts you trust.");
-        else
-            std::snprintf(detail, detailSize, "%s%s%s", s.build[0] ? s.build : "unknown build", other ? "  (ANOTHER BUILD: cannot join)" : "",
-                          s.players >= s.maxPlayers ? "  FULL" : s.isProtected ? "  password" : "");
+        std::snprintf(detail, detailSize, "%s%s%s", s.build[0] ? s.build : "unknown build", other ? "  (ANOTHER BUILD: cannot join)" : "",
+                      s.players >= s.maxPlayers ? "  FULL" : s.isProtected ? "  password" : "  (the host sees your IP address)");
         return;
     }
     if (t == kCode) {
@@ -791,7 +790,8 @@ void RowText(int t, int i, DWORD now, coop_shop::Row& r, char* detail, size_t de
         std::snprintf(r.label, sizeof(r.label), "%s", listing.on ? "Stop publishing" : "Publish this game");
         std::snprintf(r.right, sizeof(r.right), "%s", listing.pending ? "..." : listing.on ? (listing.listed ? "LISTED" : "UNLISTED") : "OFF");
         if (!DirectoryOk()) r.style = coop_shop::kRowUnavailable;
-        std::snprintf(detail, detailSize, "%s", !Hosting() ? "Not hosting yet: pick host co-op or start a story game, then publish"
+        std::snprintf(detail, detailSize, "%s", !Hosting() ? (InMainMenu() ? "To host: start a game of \"Story\" or \"Host Co-op\" (Host Co-op is published by itself)"
+                                                                          : "Not hosting yet: pick host co-op or start a story game, then publish")
                                                 : listing.on ? "Heartbeats every 25 s while the game runs; quitting drops it within 90 s"
                                                 : PortsLine());
         if (!Hosting() && !listing.on) r.style = coop_shop::kRowTooPoor;
@@ -915,10 +915,7 @@ void Use(DWORD now) {
             return;
         }
         if (s.players >= s.maxPlayers) { SetStatus(coop_shop::kStatusBad, "%s is full", s.name); return; }
-        if (!confirm.Press(tab, r, now, kConfirmMs)) {
-            SetStatus(coop_shop::kStatusInfo, "Again to join %s: the host will see your IP address", s.name);
-            return;
-        }
+        (void)now;   // 0.1.3.267 (the user): one press joins
         if (s.isProtected) {
             editServer = r;
             BeginEdit(Field::JoinPassword, std::string(), coop_browser::kMaxPassword, true);
@@ -943,8 +940,9 @@ void Use(DWORD now) {
             listing.pending = false;   // the answer is taken down again when it comes
             SetStatus(coop_shop::kStatusInfo, "Publishing cancelled");
         } else {
-            if (!Hosting() && !confirm.Press(tab, r, now, kConfirmMs)) {
-                SetStatus(coop_shop::kStatusInfo, "Not hosting yet: again to publish anyway (pick host co-op next)");
+            if (!Hosting()) {   // 0.1.3.267: no publish-anyway second press
+                SetStatus(coop_shop::kStatusInfo, "%s", InMainMenu() ? "Start a game of \"Story\" or \"Host Co-op\" first (Host Co-op is published by itself)"
+                                                                     : "Not hosting yet: pick host co-op or start a story game first");
                 return;
             }
             Publish();
@@ -1066,9 +1064,27 @@ void Open(DWORD now) {
     if (tab == kServers) Refresh("opened");
 }
 
+// 0.1.3.267 (the user: "if they have chosen to host-co-op to publish the game automatically"): the
+// lobby turning host (the main menu's host co-op) publishes the game once ([Browser] AutoPublish=1)
+void AutoPublishTick() {
+    static bool wasHost = false;
+    const bool host = lobby::role == lobby::Role::Host;
+    if (host && !wasHost) {
+        LoadSettings();
+        char why[120] = "";
+        if (autoPublish && !listing.on && !listing.pending && DirectoryOk(why, sizeof(why))) {
+            Line("host co-op picked: publishing %s by itself (%s)", hostName, listPublicly ? "listed" : "unlisted");
+            Publish();
+        } else if (autoPublish && !listing.on && !listing.pending) {
+            Line("host co-op picked: not published (%s)", why);
+        }
+    }
+    wasHost = host;
+}
 void TickInner() {
     const DWORD now = GetTickCount();
     DrainResults();
+    AutoPublishTick();
     NativeRows(now);
     UpdateTick(now);
     HeartbeatTick(now);
