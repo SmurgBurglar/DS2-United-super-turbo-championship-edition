@@ -309,6 +309,9 @@ namespace DS2CoopConfig
                 .Note("Affects every credit pickup in the game."));
 
             // ---- Player Stats
+            // 0.1.3.268 (the user: "move dlc like engineering to player stats"): [Suits] DlcLikeEngineering had no row
+            add(B(Stats, "Suits", "DlcLikeEngineering", 1, "DLC suits like the Engineering Suit",
+                "The DLC and bonus suits (Arctic Security, Riot Security, Soldier, Patrol, Zealot, Shockpoint, Bloody Vintage, Forged Engineering, EarthGov Security, Heavy Duty Vintage, Hazard, Agility Advanced, Triage, Hacker) get the campaign Engineering Suit's armour and inventory size, in every mode. The campaign suits keep theirs. Works without \"Change weapon and suit stats\"."));
             add(B(Stats, "PlayerStats", "Enabled", 0, "Change weapon and suit stats",
                 "Applies the percents below to your guns and your suit, four times a second, so an upgrade, a weapon switch or a new suit keeps its effect. Restart the game after saving.")
                 .Note("Back up your saves: if the game keeps a raised maximum in a save, a save made with a stat raised can start from the raised value. The log (plugins\\DS2Randomizer.log) shows what each gun held and every suit change.")
