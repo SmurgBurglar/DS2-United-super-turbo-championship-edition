@@ -3427,7 +3427,10 @@ bool GrabLikely(uint32_t me, uint32_t enemy, coop_bot::EnemyKind kind, float dis
                 (vt == base + bot::kDismemberablePropVtableRva || (type && bot::TkComponentOf(object, type)))) {
                 const coop_bot::Vec3 d = coop_bot::Sub(p, eye);
                 const float along = coop_bot::Dot(d, u);
-                if (along > 0.5f && along < len - 0.5f) {
+                // 0.1.3.262 (the user: "SK no longer grabs anyting"; 0.1.3.261's log: every press refused for
+                // object 2447E8C0, class 017515D8, 0.6 m from the eye: something Isaac carries): nothing
+                // within 1.5 m of the eye counts
+                if (along > 1.5f && coop_bot::Length(d) > 1.5f && along < len - 0.5f) {
                     const coop_bot::Vec3 off = coop_bot::Sub(d, coop_bot::Scale(u, along));
                     const float side = coop_bot::Length(off);
                     const float deg = std::atan2(side, along) * 180.0f / 3.14159265f;
