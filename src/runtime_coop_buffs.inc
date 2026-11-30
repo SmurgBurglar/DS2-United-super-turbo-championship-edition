@@ -6283,6 +6283,10 @@ namespace rider {
 struct Ride { uint32_t crawler, host; int joint; float maxDrift; unsigned placed; uint32_t crawlerCmc, hostCmc, crawlerId, hostId; DWORD apartAt, logAt; bool apartSaid; };
 Ride rides[48]{};
 int riders = 0;
+uint32_t served[512]{};   // 0.1.3.254: the enemies that had a crawler (Served, below)
+unsigned servedCount = 0;
+int onTheirWay = 0;
+volatile LONG servedFull = 0;
 bool on = false;
 int family = -1;   // the director's crawler family (the debug menu finds it)
 uint32_t known[128]{};   // crawlers there when the test began (never riders)
@@ -6392,10 +6396,6 @@ bool Riding(uint32_t e) {
 // the ones asked for were still on their way): an enemy gets a crawler once (served, never again
 // after losing it), and the director is asked again only when the crawlers asked for came (or 15 s
 // passed): it is asked for the enemies waiting minus those on their way.
-uint32_t served[512]{};
-unsigned servedCount = 0;
-int onTheirWay = 0;
-volatile LONG servedFull = 0;
 bool Served(uint32_t e) {
     for (unsigned i = 0; i < servedCount; ++i) if (served[i] == e) return true;
     return false;
