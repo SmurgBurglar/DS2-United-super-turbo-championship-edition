@@ -5624,11 +5624,8 @@ const char* Stick(char* out, size_t size) {
     }
     if (!made) { std::snprintf(out, size, "The cyst mine (vtable %08X) did not spawn: see the log", k.vtable); return out; }
     Compare(made, base + k.vtable);   // 0.1.3.241: before anything is changed on it
-    // 0.1.3.241: the copy showed only its light: shown (vtable +0x6C, as phasing brings a hidden enemy
-    // back) and fully opaque
-    const bool shown = phasing::Call(made, phasing::kShowSlot);
-    const bool opaque = phasing::SetAlpha(made, 1.0f);
-    gate::Event("cyst mine: the copy %08X shown: %s, alpha 1: %s", made, shown ? "called" : "FAILED", opaque ? "set" : "FAILED");
+    // 0.1.3.245 (the user: still only visible while paused, "can you restore the glow?"): the show
+    // call and alpha of 0.1.3.241/242 are gone again; the copy is left as it spawns (its glow)
     stuck = made;
     stuckVtable = base + k.vtable;
     target = enemy;
@@ -5656,12 +5653,6 @@ void Tick(DWORD now) {
         return;
     }
     if (now - stuckAt > 20000) { Unstick("20 s up"); return; }
-    // 0.1.3.242 (the user: the copy "appeared for a single frame" after 0.1.3.241's one show): shown
-    // again every frame; logged how often the game had hidden it again (the show call's own state
-    // is not known, so every call counts)
-    static DWORD shows = 0;
-    if (phasing::Call(stuck, phasing::kShowSlot)) ++shows;
-    if (shows == 120) gate::Event("cyst mine: the copy %08X shown every frame (120 calls so far)", stuck);
     float ep[3]{}, sp[3]{};
     const bool alive = target && phasing::Alive(target) && PosOf(target, ep);
     if (!alive) {
