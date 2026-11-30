@@ -3386,6 +3386,63 @@ void ZonePadTick() {
 }
 // 0.213: the RIG probe: each change of the game's top Flash screen in a level, the first 100 (the
 // user: "the break skips when the rig is open"; whether the RIG shows as a screen at all)
+// 0.1.3.260 (the user: "can SK be prevented from killing an enemy it will not grab"; the log: a crawler
+// killed at 23.0 m, past the kinesis reach of 20 m, and the grab after it "took something else" 20.2 m
+// out; one at 6.4 m, the grab took a cut limb 4.3 m from it): before the kill, the enemy must be within
+// this Isaac's kinesis reach (player +0xBCC) plus 1 m, and no loose object kinesis takes (a kinesis
+// component or a cut limb, DismemberableProp) may lie nearer than it near the line to it (within 1 m of
+// the line or 8 degrees of the aim at it). Else nothing happens to the enemy (the kinesis takes what
+// it takes); logged "super kinesis: not killed: ...".
+volatile LONG refusedReach = 0, refusedBlocked = 0;
+bool GrabLikely(uint32_t me, uint32_t enemy, coop_bot::EnemyKind kind, float distance) {
+    coop_bot::Vec3 feet{}, at{};
+    if (!bot_sense::Pos(me, feet) || !bot_sense::Pos(enemy, at)) return true;
+    float reach = 0.0f;
+    if (Read(me + kTkRange, &reach, 4) && std::isfinite(reach) && reach > 1.0f && distance > reach + 1.0f) {
+        InterlockedIncrement(&refusedReach);
+        if (InterlockedIncrement(&pressLines) <= 300)
+            gate::Event("super kinesis: not killed: the %s %08X is %.1f m away, past the kinesis reach of %.1f m", KindName(kind), enemy, distance, reach);
+        return false;
+    }
+    const coop_bot::Vec3 eye = bot::CameraEyeOf(feet, 0);
+    const coop_bot::Vec3 target{at.x, at.y + 1.0f, at.z};
+    const coop_bot::Vec3 line = coop_bot::Sub(target, eye);
+    const float len = coop_bot::Length(line);
+    if (len < 0.5f) return true;
+    const coop_bot::Vec3 u = coop_bot::Scale(line, 1.0f / len);
+    unsigned char type = 0;
+    Read(base + bot::kTkTypeRva, &type, 1);
+    uint32_t sim = 0, blocker = 0, blockerVt = 0;
+    float blockerAt = 0.0f, blockerOff = 0.0f;
+    if (!Read(base + phasing::kSimRva, &sim, 4) || !sim) return true;
+    for (uint32_t b = 0; b < 4096 && !blocker; ++b) {
+        uint32_t node = 0;
+        if (!Read(sim + 0x70 + b * 4, &node, 4)) break;
+        for (unsigned guard = 0; node && guard < 64; ++guard) {
+            uint32_t object = 0, vt = 0;
+            coop_bot::Vec3 p{};
+            if (Read(node + 0x40, &object, 4) && object && object != enemy && object != me && Read(object, &vt, 4) && bot_sense::KindOf(vt) == coop_bot::EnemyKind::Unknown &&
+                !IsPlayerOrNecroEntity(object) && bot_sense::Pos(object, p) &&
+                (vt == base + bot::kDismemberablePropVtableRva || (type && bot::TkComponentOf(object, type)))) {
+                const coop_bot::Vec3 d = coop_bot::Sub(p, eye);
+                const float along = coop_bot::Dot(d, u);
+                if (along > 0.5f && along < len - 0.5f) {
+                    const coop_bot::Vec3 off = coop_bot::Sub(d, coop_bot::Scale(u, along));
+                    const float side = coop_bot::Length(off);
+                    const float deg = std::atan2(side, along) * 180.0f / 3.14159265f;
+                    if (side < 1.0f || deg < 8.0f) { blocker = object; blockerVt = vt; blockerAt = along; blockerOff = side; break; }
+                }
+            }
+            if (!Read(node + 0x34, &node, 4)) break;
+        }
+    }
+    if (!blocker) return true;
+    InterlockedIncrement(&refusedBlocked);
+    if (InterlockedIncrement(&pressLines) <= 300)
+        gate::Event("super kinesis: not killed: the %s %08X (%.1f m) has %08X (class %08X) in front of it, %.1f m out, %.1f m off the line: the grab would take that",
+                    KindName(kind), enemy, distance, blocker, blockerVt - static_cast<uint32_t>(base), blockerAt, blockerOff);
+    return false;
+}
 void RigScreenProbe() {
     static char last[5] = "?";
     static int lines = 0;
@@ -3435,6 +3492,7 @@ void Tick() {
         return;
     }
     if (InterlockedIncrement(&pressLines) <= 300) gate::Event("super kinesis: pressed at a %s %08X, %.1f m", KindName(kind), enemy, distance);
+    if (zoneCheat < 0 && !GrabLikely(me, enemy, kind, distance)) return;   // 0.1.3.260: no kill the grab would miss
     if (zoneCheat >= 0) {   // the debug menu's zone: that one, from any enemy, the piece into the kinesis
         const uint32_t zone = static_cast<uint32_t>(zoneCheat);
         coop_bot::Vec3 at{};
