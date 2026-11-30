@@ -6252,7 +6252,7 @@ uint32_t before[8192];
 unsigned beforeCount = 0;
 float spot[3]{}, spawnedPos[3]{};
 const char* how = "";
-bool Running() { return handle != 0 || actor != 0; }   // 0.1.3.285: an actor of either path
+bool Running() { return actor != 0; }   // 0.1.3.286: the stream stays loaded; a press removes the Hunter
 const char* State() { return actor ? "REMOVE" : wanted ? "LOADING" : asked ? "SPAWNING" : "LOAD"; }
 __declspec(noinline) int Status() {
     const uint32_t m = debugmenu::spawntest::StreamManager();
@@ -6307,12 +6307,15 @@ void Release(const char* why) {
         gate::Event("hunter test: %08X removed (%s): %s", actor, why, gone ? "deleted" : "NOT deleted");
         actor = 0;
     }
-    if (handle) {
+    // 0.1.3.286: the stream stays loaded until the level stops (a press only removes the Hunter)
+    const bool levelStops = std::strcmp(why, "the level stopped") == 0;
+    if (handle && levelStops) {
         const bool unlocked = Unlock();
         gate::Event("hunter test: stream given back (%s): handle %08X %s", why, handle, unlocked ? "unlocked" : "NOT unlocked");
+        handle = 0;
+        locked = false;
     }
-    handle = 0;
-    locked = wanted = asked = false;
+    wanted = asked = swapping = false;
     looks = 0;
 }
 void LookUp() {
@@ -6383,7 +6386,7 @@ void Arrived() {
         gate::Event("hunter test: an Ubermorph asked of the director with the Hunter's model and stream (DS2RandomizerObserver's 'swap:' lines say what was found)");
         return;
     }
-    AskNext();
+    gate::Event("hunter test: the director's DS2Survival_SpawnSwapped is missing: nothing spawned");   // 0.1.3.286: no props test
 }
 bool IsEnemy(uint32_t o) {
     uint32_t vt = 0;
@@ -6446,8 +6449,9 @@ void Tick(DWORD now) {
         if (swapping) {   // 0.1.3.285
             swapping = false;
             if (r > 0) kept = Took(static_cast<uint32_t>(r), "an Ubermorph with the Hunter's model");
-            else gate::Event("hunter test: the swapped Ubermorph was not made (result %d: -2 the Ubermorph's IDs not found in its record, -1 refused): the stream's own IDs next", r);
-            if (!kept) AskNext();
+            // 0.1.3.286: no fallback to the stream's own IDs any more (0.1.3.285: crash 22624 at exe+376787 on the
+            // way to the main menu after those props went through a level spawner)
+            else gate::Event("hunter test: the swapped Ubermorph was not made (result %d: -2 the Ubermorph's IDs not found in its record, -1 refused; see DS2Randomizer.log 'swap:')", r);
             return;
         }
         if (r > 0) kept = Took(static_cast<uint32_t>(r), "through a level spawner");
@@ -6471,11 +6475,11 @@ void SafeTick(DWORD now) {
     __try { Tick(now); } __except (EXCEPTION_EXECUTE_HANDLER) { wanted = asked = false; }
 }
 const char* Press(char* out, size_t size) {
-    if (Running()) { Release("pressed again"); std::snprintf(out, size, "Hunter removed, its stream given back"); return out; }
+    if (Running()) { Release("pressed again"); std::snprintf(out, size, "Hunter removed (its stream stays until the level ends)"); return out; }
     if (!LocalCampaignPlayer()) { std::snprintf(out, size, "No Isaac here"); return out; }
     beforeCount = 0;
     cystmine::EachObject([](uint32_t o, uint32_t) { if (beforeCount < std::size(before)) before[beforeCount++] = o; });
-    if (!Request()) { std::snprintf(out, size, "The Hunter stream could not be asked for"); return out; }
+    if (!handle && !Request()) { std::snprintf(out, size, "The Hunter stream could not be asked for"); return out; }   // 0.1.3.286: asked for once a level
     wanted = true;
     askedAt = GetTickCount();
     std::snprintf(out, size, "Loading the Hunter stream; it comes 5 m in front of you");

@@ -1435,19 +1435,28 @@ void SwappedTick() {
     }
     if (!swapSpots.empty()) SwapRestore("a new swap asked");
     char text[320]{};
-    size_t donor = SIZE_MAX;
-    for (size_t i = 0; i < pool.size() && donor == SIZE_MAX; ++i)
-        if (pool[i].family == "Hunter" && ds2::directContext(pool[i].context)) donor = i;
-    const uintptr_t spawner = donor == SIZE_MAX ? 0 : SpawnerForAreaRule();
+    // 0.1.3.286 (0.1.3.285's log: the first direct Hunter record, 4FCAFDCD, looked up to nothing in that
+    // level, so nothing was written): every direct Hunter record of the pool is looked up, the first that
+    // resolves here (its record, attributes or components non-null) is the donor
     uint32_t manager = 0;
-    if (!spawner || !Read(base + 0x1C1C0A0, &manager, 4) || !manager) {
+    Read(base + 0x1C1C0A0, &manager, 4);
+    size_t donor = SIZE_MAX;
+    ds2::native::SpawnInfo32 info{};
+    unsigned hunters = 0;
+    for (size_t i = 0; i < pool.size() && donor == SIZE_MAX && manager; ++i) {
+        if (pool[i].family != "Hunter" || !ds2::directContext(pool[i].context)) continue;
+        ++hunters;
+        ds2::native::SpawnInfo32 probe{};
+        SwapLookup(manager, pool[i].guid, probe);
+        if (probe.record || probe.attributes) { donor = i; info = probe; }
+    }
+    const uintptr_t spawner = donor == SIZE_MAX ? 0 : SpawnerForAreaRule();
+    if (!spawner || !manager) {
         InterlockedExchange(&rawResult, -1);
-        std::snprintf(text, sizeof(text), "swap: refused (%s)", donor == SIZE_MAX ? "no direct Hunter record in the pool" : "no live spawner here");
+        std::snprintf(text, sizeof(text), "swap: refused (%s; %u direct Hunter record(s) in the pool)", donor == SIZE_MAX ? "no direct Hunter record resolves in this level" : "no live spawner here", hunters);
         placement::Queue(text);
         return;
     }
-    ds2::native::SpawnInfo32 info{};
-    SwapLookup(manager, pool[donor].guid, info);
     std::snprintf(text, sizeof(text), "swap: donor %s %08X-%08X-%08X-%08X: record %08X attributes %08X components %08X", pool[donor].family.c_str(), pool[donor].guid[0], pool[donor].guid[1],
                   pool[donor].guid[2], pool[donor].guid[3], info.record, info.attributes, info.componentSet);
     placement::Queue(text);
