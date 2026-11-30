@@ -3391,8 +3391,8 @@ void VersusHealth(const Tracked& t) {
 // on the escalation's way (the variant runtime's speed, which stasis still slows in proportion).
 volatile LONG popSped = 0;
 float CurseSpeed(unsigned wave) {
-    if (!WaveRun() || cfg.curses.popSpeedPercent == 100 || WaveCurse(wave) != survival_curses::kPop) return 1.0f;
-    return static_cast<float>(cfg.curses.popSpeedPercent) / 100.0f;
+    (void)wave;
+    return 1.0f;   // 0.1.3.275: POP! is no exploder round any more: no speed of its own (PopSpeedPercent unused)
 }
 void Escalate(Tracked& t) {
     t.escalated = true;
@@ -5320,7 +5320,12 @@ void StartWave(unsigned n, uint32_t now) {
     // packs (PlayTimePercent of that share) and by exploders and crawlers (half each, the crawlers
     // PopCrawlerPercent); both may run at once when permanent. An Ubermorph it brings stays.
     {
-        const unsigned playPct = CursePct(survival_curses::kPlayTime, n), popPct = CursePct(survival_curses::kPop, n);
+        // 0.1.3.275 (the user: "change POP! to be the amount of enemy's spawned with a crawler attached rather
+        // than just spawning exploders and regular crawlers"): POP! replaces nothing; its share of the
+        // wave's enemies gets a crawler on a limb (the co-op plugin's crawler riders asks for them)
+        const unsigned playPct = CursePct(survival_curses::kPlayTime, n), popPct = 0;
+        if (const unsigned popNow = CursePct(survival_curses::kPop, n))
+            Event("wave %u POP! (%u%%): that share of the enemies get a crawler on a limb (the co-op plugin's riders)", n, popNow);
         if (playPct || popPct) {
             unsigned regular = 0;
             for (const auto& e : run.spec.entries) if (!survival::Unkillable(e.family)) regular += e.count;
@@ -5937,14 +5942,10 @@ int PlannedEnemies(unsigned wave) {
     // 0.191: the shares of the levels, as StartWave takes them
     const unsigned playPct = CursePct(survival_curses::kPlayTime, wave), popPct = CursePct(survival_curses::kPop, wave);
     const unsigned playShare = survival_curses::ShareOf(regular, playPct);
-    const unsigned popShare = survival_curses::ShareOf(regular > playShare ? regular - playShare : 0, popPct);
-    unsigned total = regular - playShare - popShare;
+    unsigned total = regular - playShare;
     if (playShare) total += survival_curses::PlayTimeCount(playShare, cfg.curses);
-    if (popShare) {
-        unsigned ex = 0, cr = 0;
-        survival_curses::PopCounts(popShare, ex, cr, cfg.curses.popCrawlerPercent);
-        total += ex + cr;
-    }
+    // 0.1.3.275: POP!: a crawler for its share of the enemies
+    if (popPct) total += survival_curses::ShareOf(total, popPct);
     if (const unsigned hordePct = CursePct(survival_curses::kHorde, wave))
         total += cfg.curses.levels ? survival_curses::ShareOf(total, hordePct) : survival_curses::HordeExtra(total, cfg.curses);
     return static_cast<int>(total);

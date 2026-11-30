@@ -6718,8 +6718,9 @@ void QueueKill(uint32_t crawler) {
     const LONG n = InterlockedIncrement(&shotCount);
     shotQueue[(n - 1) & 15] = crawler;
 }
+bool popNow = false;   // 0.1.3.275: POP!'s riders run (Tick)
 bool Shot(uint32_t victim) {
-    if (!on || !victim) return false;
+    if ((!on && !popNow) || !victim) return false;
     for (Ride& r : rides)
         if (r.crawler && (r.crawler == victim || r.crawler == victim - 0x10)) {
             const uint32_t c = r.crawler;
@@ -6746,9 +6747,46 @@ bool Known(uint32_t e) {
     for (unsigned i = 0; i < knownCount; ++i) if (known[i] == e) return true;
     return false;
 }
+// 0.1.3.275 (the user: "change POP! to be the amount of enemy's spawned with a crawler attached"): while
+// a survival wave runs with the curse POP! (its share, escalation::Share), the host (or a solo game)
+// puts one crawler on each enemy picked for it (escalation::Picked, POP!'s share of the wave), as the
+// TEST tab's riders do; the crawlers are asked from the director (its crawler family) and taken only
+// while some are on their way, never the wave's own crawlers there when POP! began. A carrier's death
+// frees its crawler.
+volatile LONG popWaves = 0;
+int FindCrawlerFamily() {
+    for (int i = 0; i < debugmenu::familyCount; ++i)
+        if (std::strstr(debugmenu::familyNames[i], "TubeBeetle") || std::strstr(debugmenu::familyNames[i], "Crawler") || std::strstr(debugmenu::familyNames[i], "crawler")) return i;
+    return -1;
+}
+bool PopWanted() {
+    return escalation::Share(survival_curses::kPop) > 0 && InterlockedCompareExchange(&survmusic::state, 0, 0) == 2 && (!network || IsHost());
+}
 void Tick(DWORD now) {
     KillShot();
-    if (!on) return;
+    const bool pop = !on && PopWanted();
+    if (pop != popNow) {
+        popNow = pop;
+        if (pop) {
+            knownCount = 0;
+            EachEnemy([&](uint32_t e, coop_bot::EnemyKind k) { if (k == coop_bot::EnemyKind::TubeBeetle && knownCount < 128) known[knownCount++] = e; });
+            askedAt = 0;
+            servedCount = 0;
+            onTheirWay = 0;
+            debugmenu::LookUpDirector(now);
+            family = FindCrawlerFamily();
+            InterlockedIncrement(&popWaves);
+            gate::Event("crawler rider: POP! on (%ld%% of the enemies, crawler family %d, %u crawlers already there left alone)", escalation::Share(survival_curses::kPop), family, knownCount);
+        } else {
+            gate::Event("crawler rider: POP! off (%d riding): every crawler goes free", riders);
+            for (Ride& r : rides) if (r.crawler) Free(r, "POP! is over");
+        }
+    }
+    if (pop && family < 0) {   // the director's list may come later
+        static DWORD lookAt = 0;
+        if (now - lookAt >= 3000) { lookAt = now; debugmenu::LookUpDirector(now); family = FindCrawlerFamily(); }
+    }
+    if (!on && !pop) return;
     // the riders: frozen, on their limb; gone or freed
     for (Ride& r : rides) {
         if (!r.crawler) continue;
@@ -6797,10 +6835,13 @@ void Tick(DWORD now) {
     uint32_t hosts[64]{};
     unsigned hostCount = 0;
     EachEnemy([&](uint32_t e, coop_bot::EnemyKind k) {
-        for (int n = Capacity(e, k) - Served(e); n > 0 && hostCount < 64; --n) hosts[hostCount++] = e;   // 0.1.3.258: Capacity each, ever
+        // 0.1.3.275: POP!: one crawler, only on the enemies of its share
+        const int cap = on ? Capacity(e, k) : (Capacity(e, k) > 0 && escalation::Picked(e, survival_curses::kPop) ? 1 : 0);
+        for (int n = cap - Served(e); n > 0 && hostCount < 64; --n) hosts[hostCount++] = e;   // 0.1.3.258: Capacity each, ever
     });
     EachEnemy([&](uint32_t e, coop_bot::EnemyKind k) {
         if (k != coop_bot::EnemyKind::TubeBeetle || Riding(e) || Known(e) || !hostCount) return;
+        if (!on && onTheirWay <= 0) return;   // 0.1.3.275: POP! takes only the crawlers it asked for
         coop_bot::Vec3 c{};
         if (!bot_sense::Pos(e, c)) return;
         unsigned best = hostCount;

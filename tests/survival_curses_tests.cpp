@@ -108,7 +108,7 @@ int main() {
     assert(HordeExtra(10, c) == 5 && HordeExtra(3, c) == 2 && HordeExtra(0, c) == 0);
     // Play Time! and POP!
     Config d;
-    assert(ReplacesWave(kPlayTime) && ReplacesWave(kPop) && !ReplacesWave(kHorde));
+    assert(ReplacesWave(kPlayTime) && !ReplacesWave(kPop) && !ReplacesWave(kHorde));   // 0.1.3.275: POP! gives crawlers, replaces nothing
     assert(PlayTimeCount(10, d) == 20 && PlayTimeCount(0, d) == 1 && PlayTimeCount(500, d) == 120);
     unsigned ex = 0, cr = 0;
     PopCounts(9, ex, cr);

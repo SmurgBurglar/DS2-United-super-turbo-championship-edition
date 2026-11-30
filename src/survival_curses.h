@@ -58,7 +58,7 @@ inline const char* Line(int c) {
     case kPhantom: return "They phase in and out of sight";
     case kTwitchy: return "They lunge without warning";
     case kPlayTime: return "Only packs, and twice as many";
-    case kPop: return "Exploders and crawlers only, and faster";
+    case kPop: return "Some carry a crawler";
     case kHunted: return "The Ubermorph hunts you";
     case kMiasma: return "Their poison fills the air";
     case kRegeneration: return "Some will not stay down";
@@ -216,8 +216,9 @@ inline bool Picked(uint32_t key, int curse, unsigned wave, unsigned percent) {
     if (percent >= 100) return true;
     return Mix(key * 0x9E3779B1u ^ static_cast<uint32_t>(curse) * 0x85EBCA77u ^ wave * 0xC2B2AE3Du) % 100u < percent;
 }
-// A curse that replaces the wave's enemies (Play Time!, POP!).
-inline bool ReplacesWave(int c) { return c == kPlayTime || c == kPop; }
+// A curse that replaces the wave's enemies (Play Time!; 0.1.3.275: no longer POP!, whose share of the
+// enemies carries a crawler instead, runtime_coop_buffs.inc rider).
+inline bool ReplacesWave(int c) { return c == kPlayTime; }
 // Play Time!: how many packs for a wave of `regular` enemies (at most 120, at least 1).
 inline unsigned PlayTimeCount(unsigned regular, const Config& c) {
     const unsigned n = (regular * c.playTimePercent + 50) / 100;

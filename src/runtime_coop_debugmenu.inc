@@ -394,7 +394,7 @@ coop_debug::HostValues hostValues;
 bool godAll = false;
 volatile LONG hostTools = 0, hostRefused = 0, everyoneSent = 0, everyoneApplied = 0, killAllRuns = 0, killAllKilled = 0;
 void LookUpDirector(DWORD now) {
-    if (adminFn || now - adminLookAt < 3000) return;
+    if ((adminFn && familyCount > 0) || now - adminLookAt < 3000) return;   // 0.1.3.275: again while the kinds are missing (POP!'s riders)
     adminLookAt = now;
     const HMODULE module = ds2coop::PartnerModule("DS2RandomizerObserver.asi");
     if (!module) return;

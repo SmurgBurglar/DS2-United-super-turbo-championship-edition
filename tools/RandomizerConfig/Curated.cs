@@ -860,7 +860,7 @@ namespace DS2CoopConfig
             add(C(Curses, "Curses", "Phantom", 1, 0, 100, "Phantom (weight)", "How often this curse comes against the others. 0 = never. The enemies flicker in and out of sight."));
             add(C(Curses, "Curses", "Twitchy", 1, 0, 100, "Twitchy (weight)", "How often this curse comes against the others. 0 = never. Enemies burst into sudden speed."));
             add(C(Curses, "Curses", "PlayTime", 1, 0, 100, "Play Time! (weight)", "How often this curse comes against the others. 0 = never. Only packs, and more of them."));
-            add(C(Curses, "Curses", "Pop", 1, 0, 100, "POP! (weight)", "How often this curse comes against the others. 0 = never. Only exploders and crawlers."));
+            add(C(Curses, "Curses", "Pop", 1, 0, 100, "POP! (weight)", "How often this curse comes against the others. 0 = never. Its share of the enemies carry a crawler on a limb."));
             add(C(Curses, "Curses", "Hunted", 1, 0, 100, "Hunted (weight)", "How often this curse comes against the others. 0 = never. The Ubermorph only comes in a Hunted wave."));
             add(C(Curses, "Curses", "Miasma", 0, 0, 100, "Miasma (weight)", "How often this curse comes against the others. 0 = never. Some enemies carry a poison cloud that hurts you near them."));
             add(C(Curses, "Curses", "MiasmaPercent", 10, 0, 100, "Miasma: poisonous enemies (%)", "How many of the wave's enemies carry the poison cloud."));
@@ -873,8 +873,6 @@ namespace DS2CoopConfig
             add(C(Curses, "Curses", "StasisJamPercent", 25, 0, 100, "Stasis Jam: stasis length (%)", "25 = a quarter as long."));
             add(C(Curses, "Curses", "HordeExtra", 50, 0, 300, "Horde: extra enemies (%)", "50 = half as many again."));
             add(C(Curses, "Curses", "PlayTimePercent", 200, 100, 500, "Play Time!: packs (%)", "Packs in percent of the wave's normal count. 200 = twice."));
-            add(C(Curses, "Curses", "PopSpeedPercent", 150, 50, 300, "POP!: enemy speed (%)", "How fast the exploders and crawlers of a POP! wave move, in percent of their own speed. 150 = half again as fast."));
-            add(C(Curses, "Curses", "PopCrawlerPercent", 300, 0, 1000, "POP!: crawlers (%)", "Crawlers in percent of the half of the wave they would be. 300 = three times as many."));
             add(C(Curses, "Curses", "TwitchySpeed", 250, 110, 1000, "Twitchy: burst speed (%)", "An enemy's speed in a burst. 250 = two and a half times.").Under("Twitchy"));
             add(C(Curses, "Curses", "TwitchySpeedSpread", 20, 0, 90, "Twitchy: speed spread (%)", "Each burst's speed varies this much either way. 0 = always the same."));
             add(C(Curses, "Curses", "TwitchyBurstMinMs", 250, 50, 10000, "Twitchy: burst at least (ms)", "The shortest burst."));
