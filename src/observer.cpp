@@ -1259,6 +1259,14 @@ extern "C" __declspec(dllexport) int __cdecl DS2Survival_SpawnTemplate(const uin
     QueueRawTemplate(guid, pos);   // runtime_more_enemies.inc
     return 1;
 }
+// 0.1.3.285: ids = 16 words: the Ubermorph's model and stream IDs, then the look's model and stream IDs;
+// one Ubermorph spawned through a level spawner at pos with its record's IDs swapped for that spawn.
+// The result comes through DS2Survival_SpawnTemplateResult (-2: the IDs were not found in the record).
+extern "C" __declspec(dllexport) int __cdecl DS2Survival_SpawnSwapped(const uint32_t* ids, const float* pos) {
+    if (!ids || !pos) return 0;
+    QueueSwapped(ids, pos);
+    return 1;
+}
 extern "C" __declspec(dllexport) int __cdecl DS2Survival_SpawnTemplateResult() { return static_cast<int>(InterlockedCompareExchange(&rawResult, 0, 0)); }
 extern "C" __declspec(dllexport) int __cdecl DS2Survival_Admin(int command, int value) {
     return survival_rt::admin::Queue(command, value) ? 1 : 0;

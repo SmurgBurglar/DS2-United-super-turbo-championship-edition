@@ -6232,6 +6232,13 @@ using SpawnTemplateFn = int(__cdecl*)(const uint32_t*, const float*);
 using SpawnResultFn = int(__cdecl*)();
 SpawnTemplateFn spawnFn = nullptr;
 SpawnResultFn resultFn = nullptr;
+SpawnTemplateFn swapFn = nullptr;   // 0.1.3.285: DS2Survival_SpawnSwapped
+// 0.1.3.285: the stream holds no enemy template (0.1.3.282/283: every ID a prop), so an Ubermorph is
+// spawned with its record's model and model-stream IDs swapped for the Hunter's (the DS2 Debug Menu's
+// table: UBERMORPH 32CB0923-34B8135D / 32CB092B-CDEF8A88 SMOLEN10, HUNTER TROSIN16 / WREDE204)
+const uint32_t kSwapIds[16] = {0x32CB0923u, 0x34B8135Du, 0x4C4F4D53u, 0x30314E45u,   0x32CB092Bu, 0xCDEF8A88u, 0x4C4F4D53u, 0x30314E45u,
+                               0x38C82665u, 0xBAAA6256u, 0x534F5254u, 0x36314E49u,   0x36C88089u, 0x366BC2A0u, 0x44455257u, 0x34303245u};
+bool swapping = false;
 uint32_t handle = 0, actor = 0;
 bool locked = false, wanted = false, asked = false;
 DWORD askedAt = 0, spawnedAt = 0;
@@ -6245,7 +6252,7 @@ uint32_t before[8192];
 unsigned beforeCount = 0;
 float spot[3]{}, spawnedPos[3]{};
 const char* how = "";
-bool Running() { return handle != 0 || actor != 0; }
+bool Running() { return handle != 0 || actor != 0; }   // 0.1.3.285: an actor of either path
 const char* State() { return actor ? "REMOVE" : wanted ? "LOADING" : asked ? "SPAWNING" : "LOAD"; }
 __declspec(noinline) int Status() {
     const uint32_t m = debugmenu::spawntest::StreamManager();
@@ -6313,6 +6320,7 @@ void LookUp() {
     if (const HMODULE observer = ds2coop::PartnerModule("DS2RandomizerObserver.asi")) {
         spawnFn = reinterpret_cast<SpawnTemplateFn>(GetProcAddress(observer, "DS2Survival_SpawnTemplate"));
         resultFn = reinterpret_cast<SpawnResultFn>(GetProcAddress(observer, "DS2Survival_SpawnTemplateResult"));
+        swapFn = reinterpret_cast<SpawnTemplateFn>(GetProcAddress(observer, "DS2Survival_SpawnSwapped"));
     }
 }
 void Describe(uint32_t o, const char* what) {
@@ -6369,6 +6377,12 @@ void Arrived() {
     if (bot::AimAngles(me, bot::kGunAim, heading, pitch)) { const auto d = bot::Direction(heading, 0.0f); fwd[0] = d.x; fwd[1] = d.y; fwd[2] = d.z; }
     spot[0] = mp[0] + fwd[0] * 5.0f; spot[1] = mp[1] + 0.1f; spot[2] = mp[2] + fwd[2] * 5.0f;
     LookUp();
+    if (swapFn && swapFn(kSwapIds, spot) == 1) {   // 0.1.3.285: an Ubermorph wearing the Hunter
+        swapping = asked = true;
+        askedAt = GetTickCount();
+        gate::Event("hunter test: an Ubermorph asked of the director with the Hunter's model and stream (DS2RandomizerObserver's 'swap:' lines say what was found)");
+        return;
+    }
     AskNext();
 }
 bool IsEnemy(uint32_t o) {
@@ -6429,6 +6443,13 @@ void Tick(DWORD now) {
         if (r == 0 && now - askedAt < 10000) return;
         asked = false;
         bool kept = false;
+        if (swapping) {   // 0.1.3.285
+            swapping = false;
+            if (r > 0) kept = Took(static_cast<uint32_t>(r), "an Ubermorph with the Hunter's model");
+            else gate::Event("hunter test: the swapped Ubermorph was not made (result %d: -2 the Ubermorph's IDs not found in its record, -1 refused): the stream's own IDs next", r);
+            if (!kept) AskNext();
+            return;
+        }
         if (r > 0) kept = Took(static_cast<uint32_t>(r), "through a level spawner");
         else {
             gate::Event("hunter test: the director could not spawn %08X-%08X-%08X-%08X through a spawner (result %d): raw instead", templ[0], templ[1], templ[2], templ[3], r);

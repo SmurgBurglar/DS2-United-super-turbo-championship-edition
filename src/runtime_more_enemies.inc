@@ -1362,6 +1362,119 @@ void RawTemplateTick() {
     placement::Queue(text);
 }
 
+// 0.1.3.285 (the user: build the unused Hunter "as an Ubermorph wearing its model"): DS2Survival_SpawnSwapped.
+// An enemy is assembled from its record's CMD_SetModelStream (the character stream's identity) and
+// CMD_SetModel (the stream's character template); tools/build_variants.py points those two at another
+// look. Here, for one spawn: a direct Hunter (Ubermorph) record of the pool is looked up, the memory
+// of its record, attributes and component set (0x2000 bytes each) is searched for the Ubermorph's two
+// IDs, every exact match is overwritten with the Hunter's two, one forced spawn is driven through a
+// level spawner, and 3 s later every written spot is put back (only where it still holds what was
+// written). Every match is logged; nothing is written where no exact match is found.
+struct SwapAsk { Guid from[2], to[2]; float pos[3]; };
+std::vector<SwapAsk> swapAsks;
+struct SwapSpot { uint32_t at; Guid was, now; };
+std::vector<SwapSpot> swapSpots;
+DWORD swapRestoreAt = 0;
+void QueueSwapped(const uint32_t* ids, const float* pos) {
+    SwapAsk a;
+    std::memcpy(a.from[0].data(), ids, 16);
+    std::memcpy(a.from[1].data(), ids + 4, 16);
+    std::memcpy(a.to[0].data(), ids + 8, 16);
+    std::memcpy(a.to[1].data(), ids + 12, 16);
+    std::memcpy(a.pos, pos, 12);
+    std::lock_guard<std::mutex> guard(rawLock);
+    swapAsks.push_back(a);
+    InterlockedExchange(&rawResult, 0);
+}
+unsigned SwapScan(uint32_t region, const char* what, const SwapAsk& a, char* text, size_t size) {
+    if (region < 0x10000) return 0;
+    unsigned found = 0;
+    unsigned char buf[0x2000 + 16];
+    if (!Read(region, buf, sizeof(buf))) return 0;
+    for (uint32_t o = 0; o + 16 <= sizeof(buf); o += 4)
+        for (int k = 0; k < 2; ++k)
+            if (std::memcmp(buf + o, a.from[k].data(), 16) == 0) {
+                const uint32_t at = region + o;
+                const bool ok = Writable(at, 16) && WriteBytes(at, a.to[k].data(), 16);
+                if (ok) swapSpots.push_back(SwapSpot{at, a.from[k], a.to[k]});
+                ++found;
+                std::snprintf(text, size, "swap: %s +%04X: the Ubermorph's %s ID %s", what, o, k ? "stream" : "model", ok ? "replaced by the Hunter's" : "found but NOT writable");
+                placement::Queue(text);
+            }
+    return found;
+}
+void SwapRestore(const char* why) {
+    unsigned back = 0, changed = 0;
+    for (auto it = swapSpots.rbegin(); it != swapSpots.rend(); ++it) {
+        Guid cur{};
+        if (Read(it->at, cur.data(), 16) && cur == it->now && WriteBytes(it->at, it->was.data(), 16)) ++back;
+        else ++changed;
+    }
+    char text[160];
+    std::snprintf(text, sizeof(text), "swap: %u spot(s) put back to the Ubermorph's IDs (%s), %u no longer as written", back, why, changed);
+    placement::Queue(text);
+    swapSpots.clear();
+    swapRestoreAt = 0;
+}
+__declspec(noinline) void SwapLookup(uint32_t manager, const Guid& guid, ds2::native::SpawnInfo32& info) {
+    __try {
+        using Lookup = void* (__thiscall*)(void*, ds2::native::SpawnInfo32*, const Guid*, unsigned);
+        reinterpret_cast<Lookup>(base + 0x376440)(reinterpret_cast<void*>(static_cast<uintptr_t>(manager)), &info, &guid, 0);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        std::memset(&info, 0, sizeof(info));
+    }
+}
+void SwappedTick() {
+    if (swapRestoreAt && static_cast<LONG>(GetTickCount() - swapRestoreAt) >= 0) SwapRestore("3 s after the spawn");
+    SwapAsk a;
+    {
+        std::lock_guard<std::mutex> guard(rawLock);
+        if (swapAsks.empty()) return;
+        a = swapAsks.front();
+        swapAsks.erase(swapAsks.begin());
+    }
+    if (!swapSpots.empty()) SwapRestore("a new swap asked");
+    char text[320]{};
+    size_t donor = SIZE_MAX;
+    for (size_t i = 0; i < pool.size() && donor == SIZE_MAX; ++i)
+        if (pool[i].family == "Hunter" && ds2::directContext(pool[i].context)) donor = i;
+    const uintptr_t spawner = donor == SIZE_MAX ? 0 : SpawnerForAreaRule();
+    uint32_t manager = 0;
+    if (!spawner || !Read(base + 0x1C1C0A0, &manager, 4) || !manager) {
+        InterlockedExchange(&rawResult, -1);
+        std::snprintf(text, sizeof(text), "swap: refused (%s)", donor == SIZE_MAX ? "no direct Hunter record in the pool" : "no live spawner here");
+        placement::Queue(text);
+        return;
+    }
+    ds2::native::SpawnInfo32 info{};
+    SwapLookup(manager, pool[donor].guid, info);
+    std::snprintf(text, sizeof(text), "swap: donor %s %08X-%08X-%08X-%08X: record %08X attributes %08X components %08X", pool[donor].family.c_str(), pool[donor].guid[0], pool[donor].guid[1],
+                  pool[donor].guid[2], pool[donor].guid[3], info.record, info.attributes, info.componentSet);
+    placement::Queue(text);
+    unsigned found = SwapScan(info.record, "record", a, text, sizeof(text));
+    found += SwapScan(info.attributes, "attributes", a, text, sizeof(text));
+    found += SwapScan(info.componentSet, "components", a, text, sizeof(text));
+    if (swapSpots.empty()) {
+        InterlockedExchange(&rawResult, -2);
+        std::snprintf(text, sizeof(text), "swap: the Ubermorph's IDs were found %u time(s), none written: no spawn", found);
+        placement::Queue(text);
+        return;
+    }
+    ds2::ExtraSpawnRule rule;
+    rule.kind = "Hunter";
+    rule.count = 1;
+    rule.hasPosition = true;
+    std::copy(a.pos, a.pos + 3, rule.position);
+    rule.arrival = ds2::ExtraArrival::Direct;
+    const bool made = DriveForcedSpawn(spawner, rule, donor);
+    const uint32_t actor = made ? lastCreatedActor : 0;
+    InterlockedExchange(&rawResult, actor ? static_cast<LONG>(actor) : -1);
+    swapRestoreAt = GetTickCount() + 3000;
+    std::snprintf(text, sizeof(text), "swap: %u spot(s) written, the spawn through spawner %08X: %s (actor %08X)", static_cast<unsigned>(swapSpots.size()), static_cast<unsigned>(spawner),
+                  made ? "made" : "NOT made", actor);
+    placement::Queue(text);
+}
+
 void ResetExtraAreas() {
     ResetReenable();
     std::lock_guard<std::mutex> guard(extraLock);
@@ -1461,6 +1574,7 @@ void DrainDeferredRepeats() {
     ExtraAreaTick();
     ReenableTick();            // 0.1.3.276: spawn points that come back
     RawTemplateTick();         // 0.1.3.281: DS2Survival_SpawnTemplate (the Hunter test)
+    SwappedTick();             // 0.1.3.285: DS2Survival_SpawnSwapped (the Hunter as an Ubermorph)
     infector_behavior::Tick();   // 0.1.3.276: [Gameplay] InfectorIgnoresPlayer
     ventq::Scan(GetTickCount());
     if ((!moreEnemies.enabled && !HordesActive()) || moreEnemiesInside) return;
