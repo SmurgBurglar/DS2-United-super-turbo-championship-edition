@@ -1252,6 +1252,14 @@ extern "C" __declspec(dllexport) void __cdecl DS2Survival_NoteMessage(uint32_t h
 
 // The co-op debug menu's HOST tab: a host tool for the director (survival_rt::admin,
 // kStartNow 1 .. kRestartRun 7). 1 when queued for the director's tick. Any thread.
+// 0.1.3.281: one raw template ID (16 bytes) spawned through a live level spawner at pos (xyz), on the
+// game thread; DS2Survival_SpawnTemplateResult: the actor, -1 refused, 0 waiting. The Hunter test.
+extern "C" __declspec(dllexport) int __cdecl DS2Survival_SpawnTemplate(const uint32_t* guid, const float* pos) {
+    if (!guid || !pos) return 0;
+    QueueRawTemplate(guid, pos);   // runtime_more_enemies.inc
+    return 1;
+}
+extern "C" __declspec(dllexport) int __cdecl DS2Survival_SpawnTemplateResult() { return static_cast<int>(InterlockedCompareExchange(&rawResult, 0, 0)); }
 extern "C" __declspec(dllexport) int __cdecl DS2Survival_Admin(int command, int value) {
     return survival_rt::admin::Queue(command, value) ? 1 : 0;
 }

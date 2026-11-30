@@ -1309,6 +1309,59 @@ void ReenableTick() {
     placement::Queue(text);
 }
 
+// 0.1.3.281 (the Hunter test, runtime_coop_buffs.inc hunterlook): DS2Survival_SpawnTemplate. One raw
+// template ID spawned through a live level spawner (SpawnerForAreaRule, DriveForcedSpawn: a FuncSpawn's
+// own arrival, the path that starts an enemy's AI), the selection hook looking that ID up instead of
+// the forced donor's (forcedRawGuid). The forced donor is any direct Hunter (Ubermorph) record, so the
+// rest of the spawn sees an Ubermorph. Result: the actor, -1 refused, 0 still waiting.
+struct RawAsk { Guid guid; float pos[3]; };
+std::mutex rawLock;
+std::vector<RawAsk> rawAsks;
+volatile LONG rawResult = 0;
+void QueueRawTemplate(const uint32_t* guid, const float* pos) {
+    RawAsk a;
+    std::memcpy(a.guid.data(), guid, 16);
+    std::memcpy(a.pos, pos, 12);
+    std::lock_guard<std::mutex> guard(rawLock);
+    rawAsks.push_back(a);
+    InterlockedExchange(&rawResult, 0);
+}
+void RawTemplateTick() {
+    RawAsk a;
+    {
+        std::lock_guard<std::mutex> guard(rawLock);
+        if (rawAsks.empty()) return;
+        a = rawAsks.front();
+        rawAsks.erase(rawAsks.begin());
+    }
+    char text[320]{};
+    size_t donor = SIZE_MAX;
+    for (size_t i = 0; i < pool.size() && donor == SIZE_MAX; ++i)
+        if (pool[i].family == "Hunter" && ds2::directContext(pool[i].context)) donor = i;
+    const uintptr_t spawner = donor == SIZE_MAX ? 0 : SpawnerForAreaRule();
+    if (!spawner) {
+        InterlockedExchange(&rawResult, -1);
+        std::snprintf(text, sizeof(text), "raw template %08X-%08X-%08X-%08X: refused (%s)", a.guid[0], a.guid[1], a.guid[2], a.guid[3],
+                      donor == SIZE_MAX ? "no direct Hunter record in the pool" : "no live spawner here");
+        placement::Queue(text);
+        return;
+    }
+    ds2::ExtraSpawnRule rule;
+    rule.kind = "Hunter";
+    rule.count = 1;
+    rule.hasPosition = true;
+    std::copy(a.pos, a.pos + 3, rule.position);
+    rule.arrival = ds2::ExtraArrival::Direct;
+    forcedRawGuid = &a.guid;
+    const bool made = DriveForcedSpawn(spawner, rule, donor);
+    forcedRawGuid = nullptr;
+    const uint32_t made_actor = made ? lastCreatedActor : 0;
+    InterlockedExchange(&rawResult, made_actor ? static_cast<LONG>(made_actor) : -1);
+    std::snprintf(text, sizeof(text), "raw template %08X-%08X-%08X-%08X through spawner %08X: %s (actor %08X)", a.guid[0], a.guid[1], a.guid[2], a.guid[3],
+                  static_cast<unsigned>(spawner), made ? "made" : "NOT made", made_actor);
+    placement::Queue(text);
+}
+
 void ResetExtraAreas() {
     ResetReenable();
     std::lock_guard<std::mutex> guard(extraLock);
@@ -1407,6 +1460,7 @@ void DrainDeferredRepeats() {
     placement::Poll();
     ExtraAreaTick();
     ReenableTick();            // 0.1.3.276: spawn points that come back
+    RawTemplateTick();         // 0.1.3.281: DS2Survival_SpawnTemplate (the Hunter test)
     infector_behavior::Tick();   // 0.1.3.276: [Gameplay] InfectorIgnoresPlayer
     ventq::Scan(GetTickCount());
     if ((!moreEnemies.enabled && !HordesActive()) || moreEnemiesInside) return;

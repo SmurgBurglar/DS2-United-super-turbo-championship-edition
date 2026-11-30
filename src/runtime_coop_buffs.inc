@@ -6210,6 +6210,224 @@ void Install(const std::string& ini) {
     LoadKinds();
 }
 }  // namespace cystmine
+// 0.1.3.281 (the user: restore the unused Hunter, "start with the Hunter"; the DS2 Debug Menu's HUNTER
+// spawns hunt_cct\hunter.str, the zombiehunter model, and it stood in a T-pose): the TEST row loads that
+// stream by name (as the cyst package), logs every object it brings, tries each ID of its spawn file
+// (hunter.simgroup.bin) and each new object's GUID against the game's spawn lookup (0x00776440, the
+// one every spawner uses), and spawns the first that resolves THROUGH A LEVEL SPAWNER (the director's
+// DS2Survival_SpawnTemplate: a FuncSpawn's own arrival, the path that starts an enemy's AI). If the
+// director refuses, it is spawned raw instead (as the debug menu does) so the two can be compared. Its
+// position is logged 3 and 8 s later (does it move?). A second press removes it and gives the stream back.
+namespace hunterlook {
+const char* const kStream = "global_assets\\global_assets\\ds_assets\\char_str\\npc\\hunt_cct\\hunter";
+// the IDs in hunter.simgroup.bin (offsets 164, 232, 300, 368)
+const uint32_t kCandidates[4][4] = {{0x31C88660u, 0x55C30484u, 0x534D4954u, 0x39314E4Fu},
+                                     {0x38C82665u, 0xBAAA6256u, 0x534F5254u, 0x36314E49u},
+                                     {0x36CA3598u, 0xE04CA897u, 0x4E59414Du, 0x30445241u},
+                                     {0x36CA3598u, 0xE7DA4536u, 0x4E59414Du, 0x30445241u}};
+using SpawnTemplateFn = int(__cdecl*)(const uint32_t*, const float*);
+using SpawnResultFn = int(__cdecl*)();
+SpawnTemplateFn spawnFn = nullptr;
+SpawnResultFn resultFn = nullptr;
+uint32_t handle = 0, actor = 0;
+bool locked = false, wanted = false, asked = false;
+DWORD askedAt = 0, spawnedAt = 0;
+int looks = 0;
+uint32_t templ[4]{};
+uint32_t before[8192];
+unsigned beforeCount = 0;
+float spot[3]{}, spawnedPos[3]{};
+const char* how = "";
+bool Running() { return handle != 0 || actor != 0; }
+const char* State() { return actor ? "REMOVE" : wanted ? "LOADING" : asked ? "SPAWNING" : "LOAD"; }
+__declspec(noinline) int Status() {
+    const uint32_t m = debugmenu::spawntest::StreamManager();
+    if (!m || !handle) return -1;
+    __try {
+        return reinterpret_cast<int(__thiscall*)(void*, uint32_t)>(base + 0xDAA0)(reinterpret_cast<void*>(static_cast<uintptr_t>(m)), handle);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+__declspec(noinline) bool Request() {
+    const uint32_t m = debugmenu::spawntest::StreamManager();
+    if (!m) return false;
+    __try {
+        using Load = uint32_t(__thiscall*)(void*, const char*, float, unsigned, const void*, const char*);
+        using Lock = bool(__thiscall*)(void*, uint32_t);
+        handle = reinterpret_cast<Load>(base + 0x34BDD0)(reinterpret_cast<void*>(static_cast<uintptr_t>(m)), kStream, 0.0f, 2, nullptr, nullptr);
+        if (handle) locked = reinterpret_cast<Lock>(base + 0x34AC80)(reinterpret_cast<void*>(static_cast<uintptr_t>(m)), handle);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+    gate::Event("hunter test: %s asked for: handle %08X, %s", kStream, handle, locked ? "held" : "NOT held");
+    return handle != 0;
+}
+__declspec(noinline) bool Unlock() {
+    const uint32_t m = debugmenu::spawntest::StreamManager();
+    if (!m || !handle || !locked) return true;
+    __try {
+        return reinterpret_cast<bool(__thiscall*)(void*, uint32_t)>(base + 0x34ACB0)(reinterpret_cast<void*>(static_cast<uintptr_t>(m)), handle);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+// Does the game's spawn lookup know this ID? (the first half of SpawnEntityRaw: no entity made)
+__declspec(noinline) bool Resolves(const uint32_t* guid, uint32_t& record) {
+    uint32_t sim = 0;
+    record = 0;
+    if (!Read(base + 0x1C1C0A0, &sim, 4) || !sim) return false;
+    __try {
+        alignas(16) unsigned char info[0x40]{};
+        using GetSpawnInfo = void* (__thiscall*)(void*, void*, const uint32_t*, bool);
+        reinterpret_cast<GetSpawnInfo>(base + 0x376440)(reinterpret_cast<void*>(static_cast<uintptr_t>(sim)), info, guid, false);
+        std::memcpy(&record, info + 0x10, 4);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+    return record != 0;
+}
+void Release(const char* why) {
+    if (actor) {
+        const bool gone = debugmenu::spawntest::DeleteRaw(actor);
+        gate::Event("hunter test: %08X removed (%s): %s", actor, why, gone ? "deleted" : "NOT deleted");
+        actor = 0;
+    }
+    if (handle) {
+        const bool unlocked = Unlock();
+        gate::Event("hunter test: stream given back (%s): handle %08X %s", why, handle, unlocked ? "unlocked" : "NOT unlocked");
+    }
+    handle = 0;
+    locked = wanted = asked = false;
+    looks = 0;
+}
+void LookUp() {
+    if (spawnFn) return;
+    if (const HMODULE observer = ds2coop::PartnerModule("DS2RandomizerObserver.asi")) {
+        spawnFn = reinterpret_cast<SpawnTemplateFn>(GetProcAddress(observer, "DS2Survival_SpawnTemplate"));
+        resultFn = reinterpret_cast<SpawnResultFn>(GetProcAddress(observer, "DS2Survival_SpawnTemplateResult"));
+    }
+}
+void Describe(uint32_t o, const char* what) {
+    uint32_t vt = 0;
+    float p[3]{};
+    Read(o, &vt, 4);
+    const bool hp = cystmine::PosOf(o, p);
+    const auto kind = bot_sense::KindOf(vt);
+    const uint32_t hc = hits::FindHealthComponent(o);
+    float h = -1.0f;
+    if (hc) Read(hc + hits::kHealthCurrent, &h, 4);
+    gate::Event("hunter test: %s %08X class %08X (%s), health %.0f, at %s(%.1f %.1f %.1f)", what, o, vt ? vt - static_cast<uint32_t>(base) : 0u,
+                kind == coop_bot::EnemyKind::Hunter ? "the Ubermorph's class" : kind == coop_bot::EnemyKind::Slasher ? "a slasher's class" : kind == coop_bot::EnemyKind::Unknown ? "no enemy class" : "another enemy class",
+                h, hp ? "" : "no position ", p[0], p[1], p[2]);
+}
+void Arrived() {
+    unsigned n = 0;
+    uint32_t newGuids[64][4]{};
+    unsigned guidCount = 0;
+    cystmine::EachObject([&](uint32_t o, uint32_t vt) {
+        for (unsigned i = 0; i < beforeCount; ++i) if (before[i] == o) return;
+        uint32_t g[4]{};
+        Read(o + 0x24, g, 16);
+        if (n++ < 40)
+            gate::Event("hunter test: new object %08X (class %08X%s) guid %08X-%08X-%08X-%08X", o, vt - static_cast<uint32_t>(base),
+                        bot_sense::KindOf(vt) != coop_bot::EnemyKind::Unknown ? ", an enemy class" : "", g[0], g[1], g[2], g[3]);
+        if ((g[0] | g[1] | g[2] | g[3]) && guidCount < 64) std::memcpy(newGuids[guidCount++], g, 16);
+    });
+    gate::Event("hunter test: the stream brought %u new object(s)", n);
+    bool found = false;
+    for (const auto& c : kCandidates) {
+        uint32_t rec = 0;
+        const bool ok = Resolves(c, rec);
+        gate::Event("hunter test: spawn file ID %08X-%08X-%08X-%08X: %s (record %08X)", c[0], c[1], c[2], c[3], ok ? "RESOLVES" : "unknown to the lookup", rec);
+        if (ok && !found) { std::memcpy(templ, c, 16); found = true; }
+    }
+    for (unsigned i = 0; i < guidCount; ++i) {
+        uint32_t rec = 0;
+        if (Resolves(newGuids[i], rec)) {
+            gate::Event("hunter test: new object's ID %08X-%08X-%08X-%08X RESOLVES (record %08X)", newGuids[i][0], newGuids[i][1], newGuids[i][2], newGuids[i][3], rec);
+            if (!found) { std::memcpy(templ, newGuids[i], 16); found = true; }
+        }
+    }
+    if (!found) { gate::Event("hunter test: no ID of the stream resolves: nothing to spawn (send the log)"); return; }
+    const uint32_t me = LocalCampaignPlayer();
+    float mp[3]{}, fwd[3]{};
+    if (!me || !cystmine::PosOf(me, mp)) return;
+    float heading = 0.0f, pitch = 0.0f;
+    if (bot::AimAngles(me, bot::kGunAim, heading, pitch)) { const auto d = bot::Direction(heading, 0.0f); fwd[0] = d.x; fwd[1] = d.y; fwd[2] = d.z; }
+    spot[0] = mp[0] + fwd[0] * 5.0f; spot[1] = mp[1] + 0.1f; spot[2] = mp[2] + fwd[2] * 5.0f;
+    LookUp();
+    if (spawnFn && spawnFn(templ, spot) == 1) {
+        asked = true;
+        askedAt = GetTickCount();
+        gate::Event("hunter test: %08X-%08X-%08X-%08X asked of the director, through a level spawner, 5 m in front of Isaac", templ[0], templ[1], templ[2], templ[3]);
+        return;
+    }
+    gate::Event("hunter test: the director's DS2Survival_SpawnTemplate is %s: spawned raw instead", spawnFn ? "refusing" : "missing");
+    actor = debugmenu::spawntest::SpawnEntityRaw(templ);
+    if (actor) bot::MoveEntity(actor, coop_bot::Vec3{spot[0], spot[1], spot[2]});
+    how = "raw (as the debug menu)";
+    spawnedAt = GetTickCount();
+    if (actor) Describe(actor, "spawned raw:");
+    else gate::Event("hunter test: the raw spawn made nothing");
+}
+void Tick(DWORD now) {
+    if ((handle || actor) && !LocalCampaignPlayer()) { Release("the level stopped"); return; }
+    if (wanted) {
+        const int status = Status();
+        if (status != 3) {
+            if (now - askedAt > 30000) { wanted = false; gate::Event("hunter test: stream status %d after 30 s: given up", status); }
+            return;
+        }
+        wanted = false;
+        gate::Event("hunter test: stream in after %lu ms", static_cast<unsigned long>(now - askedAt));
+        Arrived();
+        return;
+    }
+    if (asked && resultFn) {
+        const int r = resultFn();
+        if (r == 0 && now - askedAt < 10000) return;
+        asked = false;
+        if (r > 0) {
+            actor = static_cast<uint32_t>(r);
+            how = "through a level spawner";
+            spawnedAt = now;
+            Describe(actor, "spawned through a level spawner:");
+        } else {
+            gate::Event("hunter test: the director could not spawn it through a spawner (result %d): spawned raw instead", r);
+            actor = debugmenu::spawntest::SpawnEntityRaw(templ);
+            if (actor) bot::MoveEntity(actor, coop_bot::Vec3{spot[0], spot[1], spot[2]});
+            how = "raw (as the debug menu)";
+            spawnedAt = now;
+            if (actor) Describe(actor, "spawned raw:");
+        }
+        if (actor) cystmine::PosOf(actor, spawnedPos);
+        return;
+    }
+    if (actor && looks < 2 && now - spawnedAt >= (looks ? 8000u : 3000u)) {
+        ++looks;
+        float p[3]{};
+        const bool hp = cystmine::PosOf(actor, p);
+        const float d = hp ? std::sqrt((p[0] - spawnedPos[0]) * (p[0] - spawnedPos[0]) + (p[2] - spawnedPos[2]) * (p[2] - spawnedPos[2])) : -1.0f;
+        gate::Event("hunter test: %lu s after the spawn (%s): moved %.1f m since it appeared", static_cast<unsigned long>((now - spawnedAt) / 1000), how, d);
+        Describe(actor, "now:");
+    }
+}
+void SafeTick(DWORD now) {
+    __try { Tick(now); } __except (EXCEPTION_EXECUTE_HANDLER) { wanted = asked = false; }
+}
+const char* Press(char* out, size_t size) {
+    if (Running()) { Release("pressed again"); std::snprintf(out, size, "Hunter removed, its stream given back"); return out; }
+    if (!LocalCampaignPlayer()) { std::snprintf(out, size, "No Isaac here"); return out; }
+    beforeCount = 0;
+    cystmine::EachObject([](uint32_t o, uint32_t) { if (beforeCount < std::size(before)) before[beforeCount++] = o; });
+    if (!Request()) { std::snprintf(out, size, "The Hunter stream could not be asked for"); return out; }
+    wanted = true;
+    askedAt = GetTickCount();
+    std::snprintf(out, size, "Loading the Hunter stream; it comes 5 m in front of you");
+    return out;
+}
+}  // namespace hunterlook
 // 0.195: the curse icons as the game's own effects (randomizer\ds2coop_curse_icons.str,
 // tools/build_curse_icon_package.py: a flat sprite effect per curse with its picture). The test
 // (the debug menu's TEST tab): the package asked for as the Marker's, then all 13 effects spawned
@@ -6985,6 +7203,7 @@ void Tick(DWORD now) {
     fxtest::Tick(now);
     limbbomb::SafeTick(now);   // 0.1.3.248
     cystmine::Tick(now);   // 0.1.3.240
+    hunterlook::SafeTick(now);   // 0.1.3.281: the Hunter test
     curseicons::Tick(now);
     ghostair::Tick(now);
     NodeNoticeTick();

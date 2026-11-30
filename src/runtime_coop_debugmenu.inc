@@ -218,6 +218,7 @@ static_assert(coop_debug::CheatBuff(coop_debug::kPowerMaxAmmo) == survival_buffs
               "the cheat menu's power-up rows follow survival_buffs.h");
 bool twitchyCheat = false;   // the director's TWITCHY forced on (the host's)
 }  // namespace debugmenu
+namespace buffs { namespace hunterlook { const char* Press(char* out, size_t size); const char* State(); } }   // 0.1.3.281
 namespace buffs { namespace superk { extern int zoneCheat; } namespace limbglow { extern int pick; const char* Next(char* out, size_t size); } namespace rider { bool Toggle(int crawlerFamily, char* out, size_t size); extern int riders; extern bool on; } }   // runtime_coop_buffs.inc: the zone Super Kinesis rips (-1: its own pick)
 namespace debugmenu {
 // The game's text icons (deadspace2.exe's table at [ARW_RIGHT] .. [LSBottom]) and its action names,
@@ -1347,7 +1348,7 @@ void MarkerUse(uint32_t player) {
     SetStatus(coop_shop::kStatusInfo, "Loading %s for the Marker...", markerStream.c_str());
 }
 // Rows: SCAN, MENU MARKER, SPAWN ALL ALWAYS, SPAWN ALL, EFFECT TEST, EFFECT COLOUR, then one per type.
-constexpr int kFixedRows = 18;   // 0.1.3.257: + the crawler riders' pose   // 0.1.3.253: + the crawler rider (moved from CHEATS)   // 0.1.3.252: + voice, tutorial box, icon and limb glow tests (moved from CHEATS: the user)   // 0.1.3.251: + limb bombs (moved from CHEATS: the user, tests go here)   // 0.1.3.240: + the cyst mine on an enemy   // 0.195: + the curse icon test; 0.203: + the store's; 0.204: + the texture dump   // 0.186: + the effect test; 0.187: + its colour; 0.190: + the partner air timer test
+constexpr int kFixedRows = 19;   // 0.1.3.281: + the Hunter test   // 0.1.3.257: + the crawler riders' pose   // 0.1.3.253: + the crawler rider (moved from CHEATS)   // 0.1.3.252: + voice, tutorial box, icon and limb glow tests (moved from CHEATS: the user)   // 0.1.3.251: + limb bombs (moved from CHEATS: the user, tests go here)   // 0.1.3.240: + the cyst mine on an enemy   // 0.195: + the curse icon test; 0.203: + the store's; 0.204: + the texture dump   // 0.186: + the effect test; 0.187: + its colour; 0.190: + the partner air timer test
 int Rows() { return kFixedRows + typeCount; }
 void QueueAll(bool alwaysOnly) {
     queueHead = queueTail = 0;
@@ -1393,6 +1394,13 @@ void RowText(int row, uint32_t player, coop_shop::Row& r, char* detail, size_t d
         else std::snprintf(r.right, sizeof(r.right), "%s", "START");
         if (!player) r.style = coop_shop::kRowUnavailable;
         std::snprintf(detail, detailSize, "%s", "Each press: the next effect on every enemy limb, Isaac and every Marker; the last press: off");
+        return;
+    }
+    if (row == 18) {   // 0.1.3.281
+        std::snprintf(r.label, sizeof(r.label), "%s", "Hunter (unused zombiehunter)");
+        std::snprintf(r.right, sizeof(r.right), "%s", buffs::hunterlook::State());
+        if (!player) r.style = coop_shop::kRowUnavailable;
+        std::snprintf(detail, detailSize, "%s", "Loads the unused Hunter's stream and spawns it 5 m ahead through a level spawner (its AI); again: removed. Send the log");
         return;
     }
     if (row == 17) {
@@ -1508,6 +1516,13 @@ void Use(int row, uint32_t player) {
         iconPage = 0;
         iconAt = 0;
         SetStatus(coop_shop::kStatusGood, "Icon test: %d pages, 6 s each (press again to stop)", IconPages());
+        return;
+    }
+    if (row == 18) {   // 0.1.3.281: the unused Hunter
+        char line[96];
+        buffs::hunterlook::Press(line, sizeof(line));
+        SetStatus(coop_shop::kStatusInfo, "%s", line);
+        Line("hunter test: %s", line);
         return;
     }
     if (row == 17) {   // 0.1.3.257: the pose the host places its riders in

@@ -47,6 +47,9 @@ struct DividerPlacement {
 thread_local DividerPlacement* dividerPlacement = nullptr;
 thread_local bool extraSpawnActive = false;
 thread_local uint32_t lastCreatedActor = 0;
+// 0.1.3.281: DS2Survival_SpawnTemplate: while set, a forced spawn looks up this template ID instead of
+// the forced donor's (a character stream's template the catalog does not know: the unused Hunter)
+thread_local const Guid* forcedRawGuid = nullptr;
 // A survival vent spawn drives an MP slasher spawner whose target the catalog
 // skips; the director hands OnLookup that target's record, so the forced
 // donor is rebound to its spawning component like a campaign vent spawn.
@@ -571,24 +574,25 @@ void OnLookup(SafetyHookContext& ctx) {
             selectionStatus = static_cast<unsigned>(ds2::SelectionStatus::FamilyNotAllowed);
             continue;
         }
-        selectedGuid = chosen.guid;
+        const Guid& lookupGuid = forcedRawGuid ? *forcedRawGuid : chosen.guid;   // 0.1.3.281
+        selectedGuid = lookupGuid;
         ++state->attempts;
-        if (chosen.privateTemplate && !GlobalDonorAllowed(0)) {
+        if (!forcedRawGuid && chosen.privateTemplate && !GlobalDonorAllowed(0)) {
             selectionStatus = static_cast<unsigned>(ds2::SelectionStatus::GlobalPoolUnavailable); continue;
         }
         ds2::native::SpawnInfo32 donor{};
-        reinterpret_cast<Lookup>(base + 0x376440)(reinterpret_cast<void*>(manager), &donor, &chosen.guid, 0);
+        reinterpret_cast<Lookup>(base + 0x376440)(reinterpret_cast<void*>(manager), &donor, &lookupGuid, 0);
         if (!donor.record || !donor.attributes) continue;
-        if (chosen.privateTemplate && (!donor.field08 || !GlobalDonorAllowed(donor.field08))) {
+        if (!forcedRawGuid && chosen.privateTemplate && (!donor.field08 || !GlobalDonorAllowed(donor.field08))) {
             selectionStatus = static_cast<unsigned>(ds2::SelectionStatus::GlobalPoolUnavailable); continue;
         }
         Guid resolved{};
         unsigned descriptor = 0;
-        if (!Read(donor.recordField0C, resolved.data(), 16) || resolved != chosen.guid ||
+        if (!Read(donor.recordField0C, resolved.data(), 16) || resolved != lookupGuid ||
             !Read(donor.attributes, &descriptor, 4) || !descriptor) { selectionStatus = static_cast<unsigned>(ds2::SelectionStatus::InvalidDonor); continue; }
-        if (knownSource && (!settings.crossFamily || chosen.family == found->family) && descriptor != originalDescriptor) { selectionStatus = static_cast<unsigned>(ds2::SelectionStatus::DescriptorMismatch); continue; }
-        if (!knownSource && ventSource && chosen.family == ventSource->family && descriptor != originalDescriptor) { selectionStatus = static_cast<unsigned>(ds2::SelectionStatus::DescriptorMismatch); continue; }
-        if (ventSource && settings.ventRebinding && ds2::ventContext(ventSource->context)) {
+        if (!forcedRawGuid && knownSource && (!settings.crossFamily || chosen.family == found->family) && descriptor != originalDescriptor) { selectionStatus = static_cast<unsigned>(ds2::SelectionStatus::DescriptorMismatch); continue; }
+        if (!forcedRawGuid && !knownSource && ventSource && chosen.family == ventSource->family && descriptor != originalDescriptor) { selectionStatus = static_cast<unsigned>(ds2::SelectionStatus::DescriptorMismatch); continue; }
+        if (!forcedRawGuid && ventSource && settings.ventRebinding && ds2::ventContext(ventSource->context)) {
             ds2::native::VentHeaders headers{};
             auto reader = [](uint32_t address, void* output, size_t size) { return Read(address, output, size); };
             // the catalog's copy of the same record counts too (16.10.: a campaign arena's spawner,
