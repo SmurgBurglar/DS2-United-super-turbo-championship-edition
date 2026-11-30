@@ -260,13 +260,6 @@ void IconTick(DWORD now) {
 int curseCheat = 0;          // the director's forced curse (0: the schedule), the debug menu's "Curse" row
 bool chaosCheat = false, cloakCheat = false;   // Chaos, See No Evil held on in the director
 void UseCheat(int row, uint32_t player) {
-    if (row == coop_debug::kVoiceTest) {   // a test of the sound, no cheat: the progress stays clean
-        if (!voices::installed) { SetStatus(coop_shop::kStatusBad, "Voices are off or have no pack (see the log)"); return; }
-        const unsigned n = voices::TestAll();
-        SetStatus(n ? coop_shop::kStatusGood : coop_shop::kStatusBad, n ? "%u character(s) speak, one after the other" : "Nobody here to speak", n);
-        Line("voice test: %u character(s)", n);
-        return;
-    }
     InterlockedIncrement(&cheatsUsed);
     progress::Taint("a debug cheat");
     if (const int buff = coop_debug::CheatBuff(row)) {
@@ -318,11 +311,6 @@ void UseCheat(int row, uint32_t player) {
         Line("show all enemies %s", on ? "on" : "off");
         return;
     }
-    case coop_debug::kTutorialBoxTest:
-        buffs::ShowBox("DS2 UNITED", "This is the game's own tutorial box with the mod's text.", "It goes in 8 seconds.", 8000);
-        SetStatus(coop_shop::kStatusGood, "Tutorial box asked for (see the log: tutorial box ...)");
-        Line("tutorial box test");
-        return;
     case coop_debug::kForceCurse: {
         // each press the next curse, then the schedule again (27.11.)
         if (NetRole() == 2) { SetStatus(coop_shop::kStatusBad, "Only the host picks the curse (the host's director runs the waves)"); return; }
@@ -333,14 +321,6 @@ void UseCheat(int row, uint32_t player) {
         Line("curse forced %s", curseCheat ? survival_curses::Name(curseCheat) : "off");
         return;
     }
-    case coop_debug::kIconTest:
-        // 27.11. (13): one press starts the pages, a new one every 6 s on its own (the user takes
-        // screenshots); a press while it runs stops it
-        if (iconPage >= 0) { iconPage = -1; SetStatus(coop_shop::kStatusGood, "Icon test stopped"); return; }
-        iconPage = 0;
-        iconAt = 0;
-        SetStatus(coop_shop::kStatusGood, "Icon test: %d pages, 6 s each (press again to stop)", IconPages());
-        return;
     case coop_debug::kModelScale:
         modelscale::Use(player);
         return;
@@ -355,16 +335,6 @@ void UseCheat(int row, uint32_t player) {
         buffs::rider::Toggle(family, line, sizeof(line));
         SetStatus(coop_shop::kStatusGood, "%s", line);
         Line("crawler rider: %s (family %d %s)", line, family, familyNames[family]);
-        return;
-    }
-    case coop_debug::kLimbGlowTest:
-        // 28.11.: the game's stasis effect on one limb of every enemy (runtime_coop_buffs.inc limbglow)
-    {   // 28.11. (2): each press the next effect (point effects), then off
-        char line[96];
-        buffs::limbglow::Next(line, sizeof(line));
-        SetStatus(coop_shop::kStatusGood, "%s", line);
-        buffs::ShowBox("LIMB GLOW", line, "Each press: the next effect", 4000);
-        Line("limb glow test: %s", line);
         return;
     }
     case coop_debug::kSuperKinesisZone: {
@@ -1400,7 +1370,7 @@ void MarkerUse(uint32_t player) {
     SetStatus(coop_shop::kStatusInfo, "Loading %s for the Marker...", markerStream.c_str());
 }
 // Rows: SCAN, MENU MARKER, SPAWN ALL ALWAYS, SPAWN ALL, EFFECT TEST, EFFECT COLOUR, then one per type.
-constexpr int kFixedRows = 12;   // 0.1.3.251: + limb bombs (moved from CHEATS: the user, tests go here)   // 0.1.3.240: + the cyst mine on an enemy   // 0.195: + the curse icon test; 0.203: + the store's; 0.204: + the texture dump   // 0.186: + the effect test; 0.187: + its colour; 0.190: + the partner air timer test
+constexpr int kFixedRows = 16;   // 0.1.3.252: + voice, tutorial box, icon and limb glow tests (moved from CHEATS: the user)   // 0.1.3.251: + limb bombs (moved from CHEATS: the user, tests go here)   // 0.1.3.240: + the cyst mine on an enemy   // 0.195: + the curse icon test; 0.203: + the store's; 0.204: + the texture dump   // 0.186: + the effect test; 0.187: + its colour; 0.190: + the partner air timer test
 int Rows() { return kFixedRows + typeCount; }
 void QueueAll(bool alwaysOnly) {
     queueHead = queueTail = 0;
@@ -1446,6 +1416,33 @@ void RowText(int row, uint32_t player, coop_shop::Row& r, char* detail, size_t d
         else std::snprintf(r.right, sizeof(r.right), "%s", "START");
         if (!player) r.style = coop_shop::kRowUnavailable;
         std::snprintf(detail, detailSize, "%s", "Each press: the next effect on every enemy limb, Isaac and every Marker; the last press: off");
+        return;
+    }
+    if (row == 12) {
+        std::snprintf(r.label, sizeof(r.label), "%s", "Voice test");
+        std::snprintf(r.right, sizeof(r.right), "%s", voices::installed ? "PLAY" : "OFF");
+        if (!voices::installed) r.style = coop_shop::kRowUnavailable;
+        std::snprintf(detail, detailSize, "%s", "Everybody says a test line from his voice pack, in 3D, one after the other");
+        return;
+    }
+    if (row == 13) {
+        std::snprintf(r.label, sizeof(r.label), "%s", "Tutorial box test");
+        std::snprintf(r.right, sizeof(r.right), "%s", "SHOW");
+        std::snprintf(detail, detailSize, "%s", "Shows the game's own tutorial box with the mod's text ([Buffs] TutorialBox)");
+        return;
+    }
+    if (row == 14) {
+        std::snprintf(r.label, sizeof(r.label), "%s", "Icon test");
+        std::snprintf(r.right, sizeof(r.right), "%s", iconPage >= 0 ? "RUNNING" : "START");
+        std::snprintf(detail, detailSize, "%s", "Shows the game's text icons four at a time in its tutorial box, a new page every 6 s (press again to stop)");
+        return;
+    }
+    if (row == 15) {
+        std::snprintf(r.label, sizeof(r.label), "%s", "Limb glow test");
+        if (buffs::limbglow::pick) std::snprintf(r.right, sizeof(r.right), "EFFECT %d", buffs::limbglow::pick);
+        else std::snprintf(r.right, sizeof(r.right), "%s", "OFF");
+        if (!player) r.style = coop_shop::kRowUnavailable;
+        std::snprintf(detail, detailSize, "%s", "Each press: the next effect on one limb of every enemy, in yellow, then off (their IDs in the log)");
         return;
     }
     if (row == 11) {
@@ -1502,6 +1499,35 @@ void RowText(int row, uint32_t player, coop_shop::Row& r, char* detail, size_t d
     std::snprintf(detail, detailSize, "GUID %08X-%08X-%08X-%08X", t.guid[0][0], t.guid[0][1], t.guid[0][2], t.guid[0][3]);
 }
 void Use(int row, uint32_t player) {
+    // 0.1.3.252: the tests moved from CHEATS (any machine, the title screen too; no cheat taint)
+    if (row == 12) {
+        if (!voices::installed) { SetStatus(coop_shop::kStatusBad, "Voices are off or have no pack (see the log)"); return; }
+        const unsigned n = voices::TestAll();
+        SetStatus(n ? coop_shop::kStatusGood : coop_shop::kStatusBad, n ? "%u character(s) speak, one after the other" : "Nobody here to speak", n);
+        Line("voice test: %u character(s)", n);
+        return;
+    }
+    if (row == 13) {
+        buffs::ShowBox("DS2 UNITED", "This is the game's own tutorial box with the mod's text.", "It goes in 8 seconds.", 8000);
+        SetStatus(coop_shop::kStatusGood, "Tutorial box asked for (see the log: tutorial box ...)");
+        Line("tutorial box test");
+        return;
+    }
+    if (row == 14) {   // 27.11. (13): one press starts the pages, a new one every 6 s; a press while it runs stops it
+        if (iconPage >= 0) { iconPage = -1; SetStatus(coop_shop::kStatusGood, "Icon test stopped"); return; }
+        iconPage = 0;
+        iconAt = 0;
+        SetStatus(coop_shop::kStatusGood, "Icon test: %d pages, 6 s each (press again to stop)", IconPages());
+        return;
+    }
+    if (row == 15) {   // 28.11. (2): each press the next effect on one limb of every enemy, then off
+        char line[96];
+        buffs::limbglow::Next(line, sizeof(line));
+        SetStatus(coop_shop::kStatusGood, "%s", line);
+        buffs::ShowBox("LIMB GLOW", line, "Each press: the next effect", 4000);
+        Line("limb glow test: %s", line);
+        return;
+    }
     if (NetRole() == 2) { SetStatus(coop_shop::kStatusBad, "Only the host spawns"); return; }
     if (TitleScreen() && row == 0) { Scan(); DumpTitleObjects(); return; }   // the Marker hunt: every title-screen object listed
     if (TitleScreen()) { SetStatus(coop_shop::kStatusBad, "Not on the title screen: load a map first"); return; }
@@ -1633,8 +1659,6 @@ void RowText(int tab, int row, uint32_t player, DWORD now, coop_shop::Row& r, ch
         else if (row == coop_debug::kForceCurse) std::snprintf(r.right, sizeof(r.right), "%s", NetRole() == 2 ? "HOST ONLY" : curseCheat ? survival_curses::Name(curseCheat) : "SCHEDULE");
         else if (row == coop_debug::kModelScale) std::snprintf(r.right, sizeof(r.right), "NEXT %d%%", modelscale::kSizes[modelscale::next % 5]);
         else if (row == coop_debug::kCrawlerRider) std::snprintf(r.right, sizeof(r.right), "%s", NetRole() == 2 ? "HOST ONLY" : buffs::rider::on ? "ON" : "OFF");
-        else if (row == coop_debug::kLimbGlowTest) { if (buffs::limbglow::pick) std::snprintf(r.right, sizeof(r.right), "EFFECT %d", buffs::limbglow::pick); else std::snprintf(r.right, sizeof(r.right), "%s", "OFF"); }
-        else if (row == coop_debug::kIconTest) std::snprintf(r.right, sizeof(r.right), "%s", iconPage >= 0 ? "RUNNING" : "START");
         else if (row == coop_debug::kSuperKinesisZone) {
             if (buffs::superk::zoneCheat < 0) std::snprintf(r.right, sizeof(r.right), "%s", "AUTO");
             else std::snprintf(r.right, sizeof(r.right), "ZONE %d", buffs::superk::zoneCheat);
@@ -1642,10 +1666,9 @@ void RowText(int tab, int row, uint32_t player, DWORD now, coop_shop::Row& r, ch
         else if (const int cb = coop_debug::CheatBuff(row); cb && survival_buffs::Timed(cb)) std::snprintf(r.right, sizeof(r.right), "%s", cb == survival_buffs::kChaos ? (chaosCheat ? "ON" : "OFF") : cb == survival_buffs::kCloak ? (cloakCheat ? "ON" : "OFF") : buffs::CheatHeld(cb) ? "ON" : "OFF");
         else if (row == coop_debug::kAddCredits) std::snprintf(r.right, sizeof(r.right), "+%d", creditStep);
         else if (row == coop_debug::kAddNodes) std::snprintf(r.right, sizeof(r.right), "+%d", nodeStep);
-        else if (row == coop_debug::kVoiceTest) std::snprintf(r.right, sizeof(r.right), "%s", voices::installed ? "PLAY" : "OFF");
         else if (coop_debug::CheatBuff(row)) std::snprintf(r.right, sizeof(r.right), "%s", NetRole() == 2 ? "HOST ONLY" : "GIVE");
         else std::snprintf(r.right, sizeof(r.right), "USE");
-        if ((!player && !coop_debug::CheatNeedsNoIsaac(row)) || (row == coop_debug::kVoiceTest && !voices::installed)) r.style = coop_shop::kRowUnavailable;
+        if (!player && !coop_debug::CheatNeedsNoIsaac(row)) r.style = coop_shop::kRowUnavailable;
         std::snprintf(detail, detailSize, "%s", row == coop_debug::kGodMode ? "No damage reaches Isaac's health (scripted deaths still kill)"
                                               : row == coop_debug::kInfiniteStasis ? "The stasis module is refilled twice a second"
                                               : row == coop_debug::kEndlessStasis ? "Stasis on an enemy lasts an hour (any stasis: yours, a bot's, Super Stasis); players keep theirs"
@@ -1655,10 +1678,7 @@ void RowText(int tab, int row, uint32_t player, DWORD now, coop_shop::Row& r, ch
                                               : row == coop_debug::kTwitchyEnemies ? "The run's enemies lunge in sudden bursts of speed (the curse TWITCHY), every wave"
                                               : row == coop_debug::kForceCurse ? "Each press: the next curse for every wave (its enemies from the next wave), then the schedule's again"
                                               : row == coop_debug::kCrawlerRider ? "On: every enemy gets a crawler frozen on its limb (spawned by the host); shoot the crawlers"
-                                              : row == coop_debug::kLimbGlowTest ? "Each press: the next effect on one limb of every enemy, in yellow, then off (their IDs in the log)"
-                                              : row == coop_debug::kIconTest ? "Shows the game's text icons four at a time in its tutorial box, a new page every 6 s (press again to stop)"
                                               : row == coop_debug::kSuperKinesisZone ? "Each press: the next zone (0 head, 1-4 limbs, 5 tail, 6 sac, 7-9 other, 10 torso) Super Kinesis rips, then AUTO"
-                                              : row == coop_debug::kVoiceTest ? "Everybody says a test line from his voice pack, in 3D, one after the other"
                                               : row == coop_debug::kPowerMaxAmmo ? "Ammo for every gun each player carries, at his feet"
                                               : row == coop_debug::kPowerNuke ? "Every enemy frozen in stasis for 20 s, no spawns, the store opens"
                                               : row == coop_debug::kPowerDoublePoints ? "Kills pay twice for [Buffs] DurationSeconds"
@@ -1666,7 +1686,6 @@ void RowText(int tab, int row, uint32_t player, DWORD now, coop_shop::Row& r, ch
                                               : row == coop_debug::kPowerHandCannon ? "The Hand Cannon for you, for [Buffs] HandCannonSeconds (needs [Shop] Enabled=1)"
                                               : row == coop_debug::kPowerBerserk ? "Your melee hits harder ([Buffs] BerserkMeleeDamage) for DurationSeconds"
                                               : row == coop_debug::kPowerSuperKinesis ? "What you throw by kinesis hits harder ([Buffs] SuperKinesisDamage) for DurationSeconds"
-                                              : row == coop_debug::kTutorialBoxTest ? "Shows the game's own tutorial box with the mod's text ([Buffs] TutorialBox)"
                                               : "Applied at once");
         return;
     case coop_debug::kHost:
