@@ -6240,6 +6240,8 @@ SpawnResultFn controlFn = nullptr;   // 0.1.3.287: DS2Survival_SpawnControl
 const uint32_t kSwapIds[16] = {0x32CB0923u, 0x34B8135Du, 0x4C4F4D53u, 0x30314E45u,   0x32CB092Bu, 0xCDEF8A88u, 0x4C4F4D53u, 0x30314E45u,
                                0x38C82665u, 0xBAAA6256u, 0x534F5254u, 0x36314E49u,   0x36C88089u, 0x366BC2A0u, 0x44455257u, 0x34303245u};
 bool swapping = false;
+DWORD pinAt = 0;      // 0.1.3.291
+unsigned pins = 0;
 uint32_t handle = 0, actor = 0;
 bool locked = false, wanted = false, asked = false;
 DWORD askedAt = 0, spawnedAt = 0;
@@ -6425,6 +6427,7 @@ bool Took(uint32_t made, const char* way) {
         return false;
     }
     actor = made;
+    pins = 0;
     how = way;
     spawnedAt = GetTickCount();
     looks = 0;
@@ -6470,6 +6473,20 @@ void Tick(DWORD now) {
         }
         if (!kept) AskNext();
         return;
+    }
+    // 0.1.3.291 (0.1.3.290: moved in front of Isaac, it stood 49 m off again at once, at its own fixed point):
+    // for 3 s after the spawn it is put back on the spot four times a second whenever it is over 2 m off
+    if (actor && now - spawnedAt < 3000 && now - pinAt >= 250) {
+        pinAt = now;
+        float p[3]{};
+        if (cystmine::PosOf(actor, p)) {
+            const float dx = p[0] - spot[0], dz = p[2] - spot[2];
+            if (dx * dx + dz * dz > 4.0f) {
+                ++pins;
+                bot::MoveEntity(actor, coop_bot::Vec3{spot[0], spot[1], spot[2]});
+                if (pins <= 6) gate::Event("hunter test: it stood at (%.1f %.1f %.1f), %.1f m off the spot: put back (%u)", p[0], p[1], p[2], std::sqrt(dx * dx + dz * dz), pins);
+            }
+        }
     }
     if (actor && looks < 2 && now - spawnedAt >= (looks ? 8000u : 3000u)) {
         ++looks;
