@@ -35,7 +35,9 @@ inline const char* HostRowName(int r) {
 // The director's half goes through DS2Survival_Admin; the rest is applied on every machine.
 inline bool HostRowIsDirector(int r) { return r >= kStartRun && r <= kRestartRun; }
 inline bool HostRowIsEveryone(int r) { return r >= kHealAll && r <= kGodAll; }
-inline bool HostRowNeedsConfirm(int r) { return r == kJumpWave || r == kRestartRun || r == kKillAll || r == kRestartCheckpoint; }
+// 0.1.3.266 (the user: "remove the need to select an option twice in the debug except for loading
+// checkpoints"): only Restart checkpoint (a checkpoint load) asks for a second press
+inline bool HostRowNeedsConfirm(int r) { return r == kRestartCheckpoint; }
 // The rows Q/E change instead of paging.
 inline bool HostRowHasValue(int r) { return r == kJumpWave || r == kSpawnEnemy || r == kSpawnCount || r == kMaxAlive; }
 struct HostValues {
