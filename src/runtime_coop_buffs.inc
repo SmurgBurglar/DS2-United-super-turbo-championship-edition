@@ -6234,6 +6234,10 @@ bool locked = false, wanted = false, asked = false;
 DWORD askedAt = 0, spawnedAt = 0;
 int looks = 0;
 uint32_t templ[4]{};
+uint32_t order[8][4]{};   // 0.1.3.282: the IDs that resolve, in the order they are tried
+unsigned orderCount = 0, tryAt = 0;
+void AskNext();
+bool Took(uint32_t made, const char* way);
 uint32_t before[8192];
 unsigned beforeCount = 0;
 float spot[3]{}, spawnedPos[3]{};
@@ -6335,21 +6339,26 @@ void Arrived() {
         if ((g[0] | g[1] | g[2] | g[3]) && guidCount < 64) std::memcpy(newGuids[guidCount++], g, 16);
     });
     gate::Event("hunter test: the stream brought %u new object(s)", n);
-    bool found = false;
-    for (const auto& c : kCandidates) {
+    // 0.1.3.282: every ID resolves, and the first (TIMSON19) spawned a ScriptableProp (0.1.3.281's log):
+    // the IDs are tried in turn, TROSIN16 first (where the slasher's spawn file has its own body), and
+    // whatever is no enemy is deleted again before the next is tried
+    orderCount = 0;
+    tryAt = 0;
+    for (const int i : {1, 0, 2, 3}) {
         uint32_t rec = 0;
-        const bool ok = Resolves(c, rec);
-        gate::Event("hunter test: spawn file ID %08X-%08X-%08X-%08X: %s (record %08X)", c[0], c[1], c[2], c[3], ok ? "RESOLVES" : "unknown to the lookup", rec);
-        if (ok && !found) { std::memcpy(templ, c, 16); found = true; }
+        const bool ok = Resolves(kCandidates[i], rec);
+        gate::Event("hunter test: spawn file ID %08X-%08X-%08X-%08X: %s (record %08X)", kCandidates[i][0], kCandidates[i][1], kCandidates[i][2], kCandidates[i][3],
+                    ok ? "RESOLVES" : "unknown to the lookup", rec);
+        if (ok && orderCount < 8) std::memcpy(order[orderCount++], kCandidates[i], 16);
     }
     for (unsigned i = 0; i < guidCount; ++i) {
         uint32_t rec = 0;
         if (Resolves(newGuids[i], rec)) {
             gate::Event("hunter test: new object's ID %08X-%08X-%08X-%08X RESOLVES (record %08X)", newGuids[i][0], newGuids[i][1], newGuids[i][2], newGuids[i][3], rec);
-            if (!found) { std::memcpy(templ, newGuids[i], 16); found = true; }
+            if (orderCount < 8) std::memcpy(order[orderCount++], newGuids[i], 16);
         }
     }
-    if (!found) { gate::Event("hunter test: no ID of the stream resolves: nothing to spawn (send the log)"); return; }
+    if (!orderCount) { gate::Event("hunter test: no ID of the stream resolves: nothing to spawn (send the log)"); return; }
     const uint32_t me = LocalCampaignPlayer();
     float mp[3]{}, fwd[3]{};
     if (!me || !cystmine::PosOf(me, mp)) return;
@@ -6357,19 +6366,47 @@ void Arrived() {
     if (bot::AimAngles(me, bot::kGunAim, heading, pitch)) { const auto d = bot::Direction(heading, 0.0f); fwd[0] = d.x; fwd[1] = d.y; fwd[2] = d.z; }
     spot[0] = mp[0] + fwd[0] * 5.0f; spot[1] = mp[1] + 0.1f; spot[2] = mp[2] + fwd[2] * 5.0f;
     LookUp();
-    if (spawnFn && spawnFn(templ, spot) == 1) {
-        asked = true;
-        askedAt = GetTickCount();
-        gate::Event("hunter test: %08X-%08X-%08X-%08X asked of the director, through a level spawner, 5 m in front of Isaac", templ[0], templ[1], templ[2], templ[3]);
-        return;
+    AskNext();
+}
+bool IsEnemy(uint32_t o) {
+    uint32_t vt = 0;
+    return o && Read(o, &vt, 4) && bot_sense::KindOf(vt) != coop_bot::EnemyKind::Unknown;
+}
+// the next ID: through a level spawner, raw when the director refuses
+void AskNext() {
+    while (tryAt < orderCount) {
+        std::memcpy(templ, order[tryAt++], 16);
+        if (spawnFn && spawnFn(templ, spot) == 1) {
+            asked = true;
+            askedAt = GetTickCount();
+            gate::Event("hunter test: try %u of %u: %08X-%08X-%08X-%08X asked of the director, through a level spawner, 5 m in front of Isaac", tryAt, orderCount, templ[0], templ[1],
+                        templ[2], templ[3]);
+            return;
+        }
+        gate::Event("hunter test: the director's DS2Survival_SpawnTemplate is %s: %08X-%08X-%08X-%08X spawned raw instead", spawnFn ? "refusing" : "missing", templ[0], templ[1], templ[2], templ[3]);
+        if (Took(debugmenu::spawntest::SpawnEntityRaw(templ), "raw (as the debug menu)")) return;
     }
-    gate::Event("hunter test: the director's DS2Survival_SpawnTemplate is %s: spawned raw instead", spawnFn ? "refusing" : "missing");
-    actor = debugmenu::spawntest::SpawnEntityRaw(templ);
-    if (actor) bot::MoveEntity(actor, coop_bot::Vec3{spot[0], spot[1], spot[2]});
-    how = "raw (as the debug menu)";
+    gate::Event("hunter test: none of the %u IDs made an enemy (send the log)", orderCount);
+}
+// a spawn's result: kept when it is an enemy, else deleted (false)
+bool Took(uint32_t made, const char* way) {
+    if (!made) { gate::Event("hunter test: %08X-%08X-%08X-%08X: nothing made (%s)", templ[0], templ[1], templ[2], templ[3], way); return false; }
+    if (way[0] == 'r') bot::MoveEntity(made, coop_bot::Vec3{spot[0], spot[1], spot[2]});
+    char what[96];
+    std::snprintf(what, sizeof(what), "%08X-%08X-%08X-%08X made (%s):", templ[0], templ[1], templ[2], templ[3], way);
+    Describe(made, what);
+    if (!IsEnemy(made)) {
+        const bool gone = debugmenu::spawntest::DeleteRaw(made);
+        gate::Event("hunter test: that is no enemy: %s, the next ID", gone ? "deleted" : "NOT deleted");
+        return false;
+    }
+    actor = made;
+    how = way;
     spawnedAt = GetTickCount();
-    if (actor) Describe(actor, "spawned raw:");
-    else gate::Event("hunter test: the raw spawn made nothing");
+    looks = 0;
+    cystmine::PosOf(actor, spawnedPos);
+    gate::Event("hunter test: the Hunter is %08X-%08X-%08X-%08X", templ[0], templ[1], templ[2], templ[3]);
+    return true;
 }
 void Tick(DWORD now) {
     if ((handle || actor) && !LocalCampaignPlayer()) { Release("the level stopped"); return; }
@@ -6388,20 +6425,13 @@ void Tick(DWORD now) {
         const int r = resultFn();
         if (r == 0 && now - askedAt < 10000) return;
         asked = false;
-        if (r > 0) {
-            actor = static_cast<uint32_t>(r);
-            how = "through a level spawner";
-            spawnedAt = now;
-            Describe(actor, "spawned through a level spawner:");
-        } else {
-            gate::Event("hunter test: the director could not spawn it through a spawner (result %d): spawned raw instead", r);
-            actor = debugmenu::spawntest::SpawnEntityRaw(templ);
-            if (actor) bot::MoveEntity(actor, coop_bot::Vec3{spot[0], spot[1], spot[2]});
-            how = "raw (as the debug menu)";
-            spawnedAt = now;
-            if (actor) Describe(actor, "spawned raw:");
+        bool kept = false;
+        if (r > 0) kept = Took(static_cast<uint32_t>(r), "through a level spawner");
+        else {
+            gate::Event("hunter test: the director could not spawn %08X-%08X-%08X-%08X through a spawner (result %d): raw instead", templ[0], templ[1], templ[2], templ[3], r);
+            kept = Took(debugmenu::spawntest::SpawnEntityRaw(templ), "raw (as the debug menu)");
         }
-        if (actor) cystmine::PosOf(actor, spawnedPos);
+        if (!kept) AskNext();
         return;
     }
     if (actor && looks < 2 && now - spawnedAt >= (looks ? 8000u : 3000u)) {
