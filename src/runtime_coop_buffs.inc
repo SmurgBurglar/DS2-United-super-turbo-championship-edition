@@ -6364,6 +6364,8 @@ bool Toggle(int crawlerFamily, char* out, size_t size) {
         knownCount = 0;
         EachEnemy([&](uint32_t e, coop_bot::EnemyKind k) { if (k == coop_bot::EnemyKind::TubeBeetle && knownCount < 128) known[knownCount++] = e; });
         askedAt = 0;
+        servedCount = 0;   // 0.1.3.254
+        onTheirWay = 0;
         std::snprintf(out, size, "%s", "Crawler riders ON: every enemy gets a crawler");
     } else {
         for (Ride& r : rides) if (r.crawler) Free(r, "the test is off");
@@ -6384,6 +6386,24 @@ bool LimbPoint(uint32_t host, int& joint, coop_bot::Vec3& at) {
 bool Riding(uint32_t e) {
     for (const Ride& r : rides) if (r.crawler && (r.crawler == e || r.host == e)) return true;
     return false;
+}
+// 0.1.3.254 (the user: "it kept spawning alot of crawlers ... if an enemy looses there crawler then
+// they get spawned another"; 0.1.3.253's log: 94 rides, the director asked for 5 more every 2 s while
+// the ones asked for were still on their way): an enemy gets a crawler once (served, never again
+// after losing it), and the director is asked again only when the crawlers asked for came (or 15 s
+// passed): it is asked for the enemies waiting minus those on their way.
+uint32_t served[512]{};
+unsigned servedCount = 0;
+int onTheirWay = 0;
+volatile LONG servedFull = 0;
+bool Served(uint32_t e) {
+    for (unsigned i = 0; i < servedCount; ++i) if (served[i] == e) return true;
+    return false;
+}
+void Serve(uint32_t e) {
+    if (Served(e)) return;
+    if (servedCount < std::size(served)) served[servedCount++] = e;
+    else InterlockedIncrement(&servedFull);
 }
 // 28.11.: a rider shot: let go (its clock back), and killed on the next tick (not inside the health
 // hook): it bursts as crawlers do. Super Kinesis lets go of one before it takes it (Release).
@@ -6471,7 +6491,7 @@ void Tick(DWORD now) {
     uint32_t hosts[64]{};
     unsigned hostCount = 0;
     EachEnemy([&](uint32_t e, coop_bot::EnemyKind k) {
-        if (k != coop_bot::EnemyKind::TubeBeetle && !Riding(e) && hostCount < 64) hosts[hostCount++] = e;
+        if (k != coop_bot::EnemyKind::TubeBeetle && !Riding(e) && !Served(e) && hostCount < 64) hosts[hostCount++] = e;   // 0.1.3.254: one each, ever
     });
     EachEnemy([&](uint32_t e, coop_bot::EnemyKind k) {
         if (k != coop_bot::EnemyKind::TubeBeetle || Riding(e) || Known(e) || !hostCount) return;
@@ -6489,6 +6509,8 @@ void Tick(DWORD now) {
         for (Ride& r : rides)
             if (!r.crawler) {
                 r = Ride{e, hosts[best], -1, 0.0f, 0, 0, 0, 0, 0, 0, 0, false};
+                Serve(hosts[best]);   // 0.1.3.254
+                if (onTheirWay > 0) --onTheirWay;
                 KeepApart(r);   // 0.1.3.253: before the first placing
                 ++riders;
                 if (InterlockedIncrement(&asked) <= 200) gate::Event("crawler rider: crawler %08X rides %08X (%.1f m away)", e, hosts[best], bestD);
@@ -6498,11 +6520,16 @@ void Tick(DWORD now) {
     });
     unsigned want = 0;
     for (unsigned i = 0; i < hostCount; ++i) want += hosts[i] ? 1u : 0u;
-    if (want && family >= 0 && (!askedAt || now - askedAt >= 2000)) {
+    if (askedAt && now - askedAt >= 15000) onTheirWay = 0;   // 0.1.3.254: the ones that never came are not waited for
+    const int ask = static_cast<int>(want) - onTheirWay;
+    if (ask > 0 && family >= 0 && (!askedAt || now - askedAt >= 2000)) {
+        const int n = ask > 10 ? 10 : ask;
         askedAt = now;
-        debugmenu::AskDirector(4, coop_debug::SpawnValue(family, static_cast<int>(want > 10 ? 10 : want)), "Crawler riders");
+        onTheirWay += n;
+        debugmenu::AskDirector(4, coop_debug::SpawnValue(family, n), "Crawler riders");
         static volatile LONG askLines = 0;
-        if (InterlockedIncrement(&askLines) <= 10) gate::Event("crawler rider: asked the director for %u crawler(s) (%u enemies without one, %d riding)", want > 10 ? 10 : want, want, riders);
+        if (InterlockedIncrement(&askLines) <= 30)
+            gate::Event("crawler rider: asked the director for %d crawler(s) (%u enemies without one, %d on their way, %d riding, %u served)", n, want, onTheirWay, riders, servedCount);
     }
 }
 }  // namespace rider
