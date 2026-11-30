@@ -2599,6 +2599,7 @@ uint16_t Buttons() {
 // two frames without the button, three with it, and if no grab of his followed (tk::grabs) within
 // 0.3 s, up to two tries more.
 DWORD regrabAt = 0;
+DWORD grabDelayMs = 300;   // 0.1.3.278: [Buffs] SuperKinesisGrabDelayMs, the kill to the grab after it
 int regrabStep = 0, regrabTries = 0;
 LONG regrabGrabsBefore = 0;
 uint32_t regrabBody = 0, lastGrabbed = 0;   // the body killed; what the last grab of his took (SeeGrab)
@@ -2615,7 +2616,7 @@ void StartRegrab(DWORD now, uint32_t body, bool part) {
     regrabHasPoint = false;
     regrabBody = body;
     bot_sense::Pos(body, regrabWhere);
-    regrabAt = now + 300;   // 27.11. (6): 0.3 s (the grab aims at the body now: no need to wait for it to settle)
+    regrabAt = now + grabDelayMs;   // 27.11. (6): 0.3 s; 0.1.3.278 (the user): [Buffs] SuperKinesisGrabDelayMs
     regrabStep = 1;
     regrabTries = 0;
     regrabGrabsBefore = InterlockedCompareExchange(&tk::grabs, 0, 0);
@@ -3767,6 +3768,11 @@ void Install(const std::string& file) {
     killSmall = GetPrivateProfileIntA("Buffs", "SuperKinesisKillSmall", 1, file.c_str()) != 0;
     const int r = static_cast<int>(GetPrivateProfileIntA("Buffs", "SuperKinesisRange", 100, file.c_str()));   // 0.1.3.261: 100 (the user), at most 150
     range = static_cast<float>(r < 3 ? 3 : r > 150 ? 150 : r);
+    {   // 0.1.3.278 (the user: "add ini option to set delay from killing enemy to grabbing with SK")
+        const int d = static_cast<int>(GetPrivateProfileIntA("Buffs", "SuperKinesisGrabDelayMs", 300, file.c_str()));
+        grabDelayMs = static_cast<DWORD>(d < 0 ? 0 : d > 5000 ? 5000 : d);
+        gate::Event("super kinesis: the grab follows a kill or pull after %lu ms ([Buffs] SuperKinesisGrabDelayMs)", static_cast<unsigned long>(grabDelayMs));
+    }
     pullByHit = GetPrivateProfileIntA("Buffs", "SuperKinesisPullByHit", 1, file.c_str()) != 0;
     pullFullHit = GetPrivateProfileIntA("Buffs", "SuperKinesisPullFullHit", 1, file.c_str()) != 0;
     minLaunchPower = static_cast<float>(GetPrivateProfileIntA("Buffs", "SuperKinesisLaunchPower", 150, file.c_str()));

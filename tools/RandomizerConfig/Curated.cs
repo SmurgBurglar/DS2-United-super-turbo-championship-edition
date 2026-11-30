@@ -922,6 +922,7 @@ namespace DS2CoopConfig
             add(C(Curses, "Buffs", "BerserkKillHealPercent", 25, 0, 100, "Berserk: heal per melee kill (%)", "Each melee kill under Berserk gives back this much health. 25 = a small med pack, 0 = none."));
             add(C(Curses, "Buffs", "BerserkMeleeDamage", 8, 1, 20, "Berserk: melee damage (x)", "How many times the melee damage under Berserk."));
             add(C(Curses, "Buffs", "BerserkKillSeconds", 2, 0, 30, "Berserk: seconds per melee kill", "Each melee kill under Berserk adds this many seconds. 0 = none."));
+            add(C(Curses, "Buffs", "SuperKinesisGrabDelayMs", 300, 0, 5000, "Super Kinesis: grab delay (ms)", "How long after Super Kinesis kills an enemy or tears off a part the grab takes the body or the part. 300 = 0.3 s."));
             add(C(Curses, "Buffs", "SuperKinesisDamage", 8, 1, 20, "Super Kinesis: damage (x)", "How many times the damage of a kinesis throw under Super Kinesis."));
             add(C(Curses, "Buffs", "PreferBlades", 1, 0, 1, "Kinesis: blades first", "1 = kinesis grabs blades and spikes before boxes and canisters in the same aim. 0 = the game's own choice."));
             add(C(Curses, "Buffs", "PreferBladeDamage", 40, 1, 500, "Kinesis: blade threshold", "An object counts as a blade when its kinesis launch damage is at least this much."));
