@@ -4566,7 +4566,7 @@ void Tick(DWORD now) {
 // 0.1.3.248 (the user: "lets make as a test so that a limb of every enemy has a visual effect
 // attached to it and explodes when damaged"; the way chosen over the real cyst pod: an effect plus
 // a blast the mod makes itself). The debug menu's CHEATS row "Limb bombs": every living enemy gets
-// the limb glow's effect (limbglow::cands[0], the first PlayerSettings effect, yellow) on its first
+// 0.1.3.249: effect 18 of the effect test (kGlow, PlayerSettings +5D4; the user: "try apply effect 18") on its first
 // limb (zones 1-5), renewed each second as the limb glow test does. The limb's own health
 // (DismemberableHealthComponent +0x1F8, by zone) is watched: when it drops (the limb is hit or cut
 // off) the bomb goes off where the enemy stands:
@@ -4578,6 +4578,7 @@ void Tick(DWORD now) {
 // Logged: "limb bomb: ..." lines.
 namespace limbbomb {
 bool on = false;
+constexpr uint32_t kGlow[4] = {0x27CAAD95u, 0x27CAAD95u, 0x27CAAD95u, 0x84DC8A31u};   // 0.1.3.249: the effect test's effect 18 (cands[0] showed nothing)
 constexpr float kRadius = 4.0f;
 constexpr int kMax = 64;
 struct Bomb { uint32_t entity = 0, zone = 0; int bone = -1; float zoneHp = 0.0f; limbglow::Glow glow{}; DWORD at = 0; };
@@ -4685,8 +4686,7 @@ const char* Toggle(char* out, size_t size) {
     blastLooked = haveBlast = false;
     if (on) limbglow::Gather();
     std::snprintf(out, size, "Limb bombs %s", on ? "ON: shoot the glowing limb" : "OFF");
-    gate::Event("limb bomb: %s (effect %08X-%08X, radius %.0f m)", on ? "on" : "off", limbglow::candCount ? limbglow::cands[0].guid[0] : 0u,
-                limbglow::candCount ? limbglow::cands[0].guid[3] : 0u, kRadius);
+    gate::Event("limb bomb: %s (effect %08X-%08X, radius %.0f m)", on ? "on" : "off", kGlow[0], kGlow[3], kRadius);
     return out;
 }
 void Tick(DWORD now) {
@@ -4696,8 +4696,7 @@ void Tick(DWORD now) {
     at = now;
     if (!LocalCampaignPlayer()) { Clear(); blastLooked = haveBlast = false; return; }
     if (!blastLooked) FindBlast();
-    if (!limbglow::candCount) return;
-    const uint32_t* guid = limbglow::cands[0].guid;
+    const uint32_t* guid = kGlow;
     // the bombs standing: blown when the limb's health dropped, renewed each second, gone with the enemy
     for (Bomb& b : bombs) {
         if (!b.entity) continue;
