@@ -296,6 +296,7 @@ struct DeferredRepeat {
     bool horde;
     uint32_t deathHash;
     bool retire = false;   // last repeat of a pre-parked spawner: let SpawnDone retire it
+    unsigned copy = 0;     // which repeat this is (1, 2, ...), for MoreEnemiesMixKinds (0.1.3.276)
 };
 constexpr size_t kDeferredCapacity = 32;
 DeferredRepeat deferred[kDeferredCapacity]{};
@@ -1149,7 +1150,167 @@ uintptr_t SpawnerForAreaRule(bool (*prefer)(uintptr_t) = nullptr) {
     return best;
 }
 
+// ReenableSpawns (0.1.3.276 (restored from the user's earlier fixed9 build); the user: "leave the vents option off": direct
+// arrivals only, ReenableVents is not brought back): spawn points that come back. Every authored
+// direct arrival that made a plain enemy is remembered as a spot (where it arrived, which way it
+// faced, which kind it was). When the player has gone away from the spot and later walks back into
+// a ring around it, the spot may spawn one more enemy there: a forced spawn through any live
+// spawner, the way the area rules of the extra spawns work, so nothing depends on the authored
+// spawner still existing. The decisions are in reenable.h. Vent arrivals, bosses and the protected
+// families, scene actors and corpse templates are never remembered. The re-enabled enemy's death
+// is reported like any other: swallowing it, as the copies' deaths are, could leave a kill count
+// short when the player walks on without killing it.
+ds2::ReenableSettings reenable;
+struct ReenableEntry { ds2::ReenableSpot spot; std::string family; size_t source = SIZE_MAX; };
+std::mutex reenableLock;
+std::vector<ReenableEntry> reenableSpots;
+constexpr size_t kReenableCapacity = 192;
+DWORD reenableLastFire = 0, reenableLastPoll = 0;
+volatile LONG reenableRecorded = 0, reenableArmedCount = 0, reenableMissed = 0, reenableFiredCount = 0,
+              reenableMadeCount = 0, reenableNoDonor = 0, reenableNoSpawner = 0;
+
+void ResetReenable() {
+    std::lock_guard<std::mutex> guard(reenableLock);
+    reenableSpots.clear();
+    reenableLastFire = 0;
+}
+
+// Game thread, from OnAuthoredSpawnComplete: the arrival that just made its enemy.
+void RecordReenableSpot(uintptr_t spawner, const std::string& replacementFamily) {
+    uint32_t vtable = 0, attributes = 0;
+    Guid target{}, identity{};
+    float position[3]{}, forward[3]{};
+    if (!spawner || !Read(spawner, &vtable, 4) || vtable != base + kFuncSpawnVtableRva ||
+        !Read(spawner + kFuncSpawnAttributes, &attributes, 4) || !attributes ||
+        !Read(attributes + kSpawnAttrTargetGuid, target.data(), 16) ||
+        !ReadSpawnerIdentity(static_cast<uint32_t>(spawner), attributes, identity) ||
+        !Read(spawner + placement::kEntityPosition, position, 12) ||
+        !Read(spawner + placement::kEntityForwardRow, forward, 12)) return;
+    for (const float v : position) if (!std::isfinite(v)) return;
+    for (const float v : forward) if (!std::isfinite(v)) return;
+    if (position[0] == 0.0f && position[1] == 0.0f && position[2] == 0.0f) return;
+    const auto found = std::lower_bound(pool.begin(), pool.end(), target,
+        [](const auto& record, const Guid& guid) { return record.guid < guid; });
+    if (found == pool.end() || found->guid != target) return;
+    // a direct arrival is brought back by a forced spawn, which needs the selection hook; vents never
+    if (ds2::ventContext(found->context) || !ds2::directContext(found->context) || !selectionHook) return;
+    if (found->passive || IsSceneActor(target) || IsCorpseTemplate(target)) return;
+    const std::string family = replacementFamily.empty() ? found->family : replacementFamily;
+    if (ds2::moreEnemiesProtectedFamily(family) || ds2::moreEnemiesProtectedFamily(found->family)) return;
+    ReenableEntry entry;
+    entry.spot.source = identity;
+    std::copy(position, position + 3, entry.spot.position);
+    entry.spot.yaw = placement::YawDegrees(forward);
+    entry.spot.firedAt = GetTickCount();
+    entry.family = family;
+    entry.source = static_cast<size_t>(found - pool.begin());
+    std::lock_guard<std::mutex> guard(reenableLock);
+    for (auto& have : reenableSpots) {
+        if (have.spot.source != identity) continue;
+        // the same spawner fired again: where and when are renewed, the rounds already made stay
+        std::copy(position, position + 3, have.spot.position);
+        have.spot.yaw = entry.spot.yaw;
+        have.spot.firedAt = entry.spot.firedAt;
+        have.spot.armed = false;
+        have.family = entry.family;
+        have.source = entry.source;
+        return;
+    }
+    if (reenableSpots.size() >= kReenableCapacity) reenableSpots.erase(reenableSpots.begin());
+    reenableSpots.push_back(std::move(entry));
+    InterlockedIncrement(&reenableRecorded);
+}
+
+// The donor for a re-enabled spawn: what the randomizer's plan for the original arrival would
+// put there (another draw per round when MoreEnemiesMixKinds is on), else the plain donor of
+// the family the arrival made. Only donors that load anywhere qualify.
+size_t ReenableDonor(const ReenableEntry& entry) {
+    if (entry.source < pool.size() && entry.source < plans.size()) {
+        const ds2::SelectionPlan* plan = &plans[entry.source];
+        ds2::SelectionPlan varied;
+        if (moreEnemiesMixKinds && !plan->donors.empty()) {
+            varied = ds2::buildCopyPlan(settings, pool[entry.source], pool, maxDonorLookups, std::min(entry.spot.rounds + 1, 7u));
+            plan = &varied;
+        }
+        for (const size_t index : plan->donors) {
+            if (index >= pool.size()) continue;
+            const auto& donor = pool[index];
+            if (donor.privateTemplate && !donor.passive && ds2::directContext(donor.context) &&
+                !ds2::moreEnemiesProtectedFamily(donor.family)) return index;
+        }
+    }
+    return DonorForKind(entry.family);
+}
+
+// Game thread, from the tick, twice a second at most.
+void ReenableTick() {
+    if (!reenable.enabled || CoopClient() || survivalSpawnActive || moreEnemiesInside || extraSpawnActive) return;
+    const DWORD now = GetTickCount();
+    if (now - reenableLastPoll < 500) return;
+    reenableLastPoll = now;
+    float position[3]{}, forward[3]{};
+    if (!placement::PlayerTransform(position, forward)) return;
+    ReenableEntry due;
+    bool haveDue = false;
+    {
+        std::lock_guard<std::mutex> guard(reenableLock);
+        if (reenableSpots.empty()) return;
+        DWORD lastAny = reenableLastFire;
+        for (auto& entry : reenableSpots) {
+            switch (ds2::reenableStep(reenable, entry.spot, position, now, lastAny)) {
+            case ds2::ReenableVerdict::Armed: InterlockedIncrement(&reenableArmedCount); break;
+            case ds2::ReenableVerdict::Missed: InterlockedIncrement(&reenableMissed); break;
+            case ds2::ReenableVerdict::Fire:
+                if (!haveDue) { due = entry; haveDue = true; lastAny = now | 1; }
+                break;
+            default: break;
+            }
+        }
+    }
+    if (!haveDue) return;
+    InterlockedIncrement(&reenableFiredCount);
+    char text[320]{};
+    auto settle = [&](bool madeOne, bool retry) {
+        std::lock_guard<std::mutex> guard(reenableLock);
+        for (auto& entry : reenableSpots) {
+            if (entry.spot.source != due.spot.source) continue;
+            if (madeOne) { ++entry.spot.rounds; entry.spot.firedAt = now; }
+            else if (retry) entry.spot.armed = true;   // nothing to spawn through right now: the next tick tries again
+            else entry.spot.rounds = reenable.maxPerSpot;
+        }
+        if (madeOne) reenableLastFire = now | 1;
+    };
+    const size_t donor = ReenableDonor(due);
+    if (donor == SIZE_MAX) {
+        InterlockedIncrement(&reenableNoDonor);
+        settle(false, false);
+        return;
+    }
+    const uintptr_t spawner = SpawnerForAreaRule();
+    if (!spawner) {
+        InterlockedIncrement(&reenableNoSpawner);
+        settle(false, true);
+        return;
+    }
+    ds2::ExtraSpawnRule rule;
+    rule.kind = due.family;
+    rule.count = 1;
+    rule.hasPosition = true;
+    std::copy(due.spot.position, due.spot.position + 3, rule.position);
+    rule.hasYaw = true;
+    rule.yaw = due.spot.yaw;
+    rule.arrival = ds2::ExtraArrival::Direct;
+    const bool made = DriveForcedSpawn(spawner, rule, donor);
+    if (made) InterlockedIncrement(&reenableMadeCount);
+    settle(made, false);
+    std::snprintf(text, sizeof(text), "reenable family=%s donor=%s at (%.1f %.1f %.1f) round=%u made=%d",
+                  due.family.c_str(), pool[donor].family.c_str(), due.spot.position[0], due.spot.position[1],
+                  due.spot.position[2], due.spot.rounds + 1, made ? 1 : 0);
+    placement::Queue(text);
+}
+
 void ResetExtraAreas() {
+    ResetReenable();
     std::lock_guard<std::mutex> guard(extraLock);
     std::fill(extraAreaFired.begin(), extraAreaFired.end(), false);
     std::fill(extraAreaRetryAt.begin(), extraAreaRetryAt.end(), 0);
@@ -1245,6 +1406,8 @@ void DrainDeferredRepeats() {
     RecheckStreamGraph();
     placement::Poll();
     ExtraAreaTick();
+    ReenableTick();            // 0.1.3.276: spawn points that come back
+    infector_behavior::Tick();   // 0.1.3.276: [Gameplay] InfectorIgnoresPlayer
     ventq::Scan(GetTickCount());
     if ((!moreEnemies.enabled && !HordesActive()) || moreEnemiesInside) return;
     if (InterlockedCompareExchange(&moreEnemiesDeferred, 0, 0) ==
@@ -1331,6 +1494,7 @@ void DrainDeferredRepeats() {
     bool made = false;
     moreEnemiesInside = true;
     hordeCopy = entry.horde;
+    moreEnemiesCopy = entry.horde ? 0 : entry.copy;
     if (WriteBytes(entry.spawner + kFuncSpawnCount, &parked, sizeof(parked))) {
         reinterpret_cast<HandleEventsFn>(handleEvents)(
             reinterpret_cast<void*>(entry.spawner), message);
@@ -1338,6 +1502,7 @@ void DrainDeferredRepeats() {
         made = Read(entry.spawner + kFuncSpawnCount, &after, 4) && after != parked;
     }
     hordeCopy = false;
+    moreEnemiesCopy = 0;
     moreEnemiesInside = false;
     if (entry.retire) {
         if (made) InterlockedIncrement(&ventRetiredNatural);
@@ -1373,6 +1538,7 @@ void OnAuthoredSpawnComplete(SafetyHookContext& ctx) {
     if (replacementNote.spawner == ctx.edi) replacementFamily = replacementNote.family;
     replacementNote = ReplacementNote{};
     const bool horde = hordeSize > 1;
+    if (reenable.enabled && !horde) RecordReenableSpot(ctx.edi, replacementFamily);   // 0.1.3.276
     const bool extras = HasExtraSpawns(ctx.edi);
     if (!moreEnemies.enabled && !horde && !extras) {
         // Parked anyway (the mark or the rules changed in between): the
@@ -1509,6 +1675,7 @@ void OnAuthoredSpawnComplete(SafetyHookContext& ctx) {
                                  authoredCount,
                                  GetTickCount() + moreEnemiesVentDelayMs * (copy + 1), horde, deathHash};
             entry.retire = retireOwed && copy + 1 == decision.extras;
+            entry.copy = copy + 1;
             if (!QueueRepeat(entry)) break;
             ++queued;
         }
@@ -1534,7 +1701,9 @@ void OnAuthoredSpawnComplete(SafetyHookContext& ctx) {
     for (unsigned copy = 0; copy < decision.extras; ++copy) {
         int parked = kMoreEnemiesCountSentinel;
         if (!WriteBytes(spawner + kFuncSpawnCount, &parked, sizeof(parked))) break;
+        moreEnemiesCopy = horde ? 0 : copy + 1;
         dispatch(reinterpret_cast<void*>(spawner), message);
+        moreEnemiesCopy = 0;
         int after = 0;
         if (!Read(spawner + kFuncSpawnCount, &after, 4)) break;
         // SpawnDone is the only writer of this field, so an unchanged sentinel
@@ -1583,6 +1752,16 @@ void LoadMoreEnemiesSettings(const std::string& ini) {
     moreEnemies.defaultTotal = static_cast<unsigned>(ConfigInt(ini, "MoreEnemies",
         "Default", 1, 1, static_cast<int>(ds2::kMoreEnemiesMaxPerTrigger)));
     extraSpawnsEnabled = ConfigInt(ini, "DS2Randomizer", "ExtraSpawns", 1, 0, 1) != 0;
+    reenable = ds2::ReenableSettings{};   // 0.1.3.276; vents stay off (not restored)
+    reenable.enabled = ConfigInt(ini, "DS2Randomizer", "ReenableSpawns", 0, 0, 1) != 0;
+    reenable.chance = static_cast<unsigned>(ConfigInt(ini, "DS2Randomizer", "ReenableChance", 25, 0, 100));
+    reenable.minDistance = static_cast<float>(ConfigInt(ini, "DS2Randomizer", "ReenableMinDistance", 10, 0, 100));
+    reenable.radius = static_cast<float>(ConfigInt(ini, "DS2Randomizer", "ReenableRadius", 25, 5, 150));
+    if (reenable.radius < reenable.minDistance + 5.0f) reenable.radius = reenable.minDistance + 5.0f;
+    reenable.cooldownMs = 1000u * static_cast<unsigned>(ConfigInt(ini, "DS2Randomizer", "ReenableCooldown", 45, 0, 3600));
+    reenable.gapMs = 1000u * static_cast<unsigned>(ConfigInt(ini, "DS2Randomizer", "ReenableGap", 15, 0, 600));
+    reenable.maxPerSpot = static_cast<unsigned>(ConfigInt(ini, "DS2Randomizer", "ReenableMaxPerSpawn", 2, 1, 20));
+    reenable.seed = settings.seed;
     swarmHorde = static_cast<unsigned>(ConfigInt(ini, "DS2Randomizer", "SwarmHorde", 6, 1, 12));
     packHorde = static_cast<unsigned>(ConfigInt(ini, "DS2Randomizer", "PackHorde", 4, 1, 12));
     // Hordes run with or without MoreEnemies (19.09.2026): a swarmer or pack
@@ -1660,7 +1839,7 @@ bool InstallMoreEnemies(FILE* log) {
                  spawnDoneVerified ? "matches" : "MISMATCH");
     // survival reads the MP maps' vent windows off the same dispatch
     if (survivalWanted) { vent_gate::Watch(); objective_watch::Watch(); }
-    if (HordesActive() || moreEnemies.enabled || extraSpawnsEnabled || survivalWanted) {
+    if (HordesActive() || moreEnemies.enabled || extraSpawnsEnabled || survivalWanted || reenable.enabled) {
         // push ecx / mov edx,[esp+8] / mov ecx,[edx] / push esi / mov esi,ecx / push edi / mov edi,[0x0204CD8C]
         static const unsigned char kDispatch[] = {0x51,0x8B,0x54,0x24,0x08,0x8B,0x0A,0x56,0x8B,0xF1,0x57,0x8B,0x3D,0x8C,0xCD,0x04,0x02};
         // Other plugins wrap the same dispatch; the shared lock in hook_site.h
@@ -1707,6 +1886,8 @@ void DrainDeferredRepeatsSafe() {
 void WriteMoreEnemiesConfig(FILE* log) {
     ds2_watchdog_runtime::gameThreadWork = DrainDeferredRepeatsSafe;
     ventq::Install(log);
+    std::fprintf(log, "reenable enabled=%d vents=0 (not restored) chance=%u min_distance=%.0f radius=%.0f cooldown=%us gap=%us max_per_spawn=%u mix_kinds=%d\n", reenable.enabled ? 1 : 0,
+                 reenable.chance, reenable.minDistance, reenable.radius, reenable.cooldownMs / 1000, reenable.gapMs / 1000, reenable.maxPerSpot, moreEnemiesMixKinds ? 1 : 0);
     std::fprintf(log, "more_enemies skip_scripted=%d scene_actors=%u (a spawn a scene names as its actor is not multiplied)\n",
                  moreEnemiesSkipScene ? 1 : 0, static_cast<unsigned>(std::size(ds2::kSceneActors)));
     std::fprintf(log, "more_enemies enabled=%d vents=%d hide_completion=%d cross_family=%d "
@@ -1747,6 +1928,17 @@ void WriteMoreEnemiesDiagnostics(FILE* log, LONG& flushed) {
                      InterlockedCompareExchange(&knownSpawnersMoved, 0, 0), InterlockedCompareExchange(&knownSpawnersRetired, 0, 0),
                      InterlockedCompareExchange(&knownSpawnersCleared, 0, 0));
         lastAreas = areasNow;
+    }
+    static LONG lastReenable = -1;
+    const LONG reenableNow = InterlockedCompareExchange(&reenableFiredCount, 0, 0) + InterlockedCompareExchange(&reenableMissed, 0, 0) +
+                             InterlockedCompareExchange(&reenableRecorded, 0, 0);
+    if (reenable.enabled && reenableNow != lastReenable) {
+        std::fprintf(log, "reenable spots=%ld armed=%ld missed=%ld fired=%ld made=%ld no_donor=%ld no_spawner=%ld\n",
+                     InterlockedCompareExchange(&reenableRecorded, 0, 0), InterlockedCompareExchange(&reenableArmedCount, 0, 0),
+                     InterlockedCompareExchange(&reenableMissed, 0, 0), InterlockedCompareExchange(&reenableFiredCount, 0, 0),
+                     InterlockedCompareExchange(&reenableMadeCount, 0, 0), InterlockedCompareExchange(&reenableNoDonor, 0, 0),
+                     InterlockedCompareExchange(&reenableNoSpawner, 0, 0));
+        lastReenable = reenableNow;
     }
     LONG total = 0;
     for (unsigned i = 0; i < static_cast<unsigned>(ds2::MoreEnemiesStatus::Count); ++i)

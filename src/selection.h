@@ -95,6 +95,8 @@ struct SelectionPlan {
     std::string chosenFamily;
     unsigned variantWinners = 0, variantCandidates = 0;
     bool twitcherOnly = false;   // a Severed roll (twitcher or pregnant), not the ordinary chance, made this plan
+    bool enhancedRoll = false;   // EnhancedChance is on and this spawn's roll came up enhanced
+    std::string chosenKind;      // kindOf() of the model the draw landed on, for the copy plans below
 };
 struct PoolSettings {
     bool enabled = false, crossFamily = false;
@@ -118,7 +120,20 @@ struct PoolSettings {
     // sources replaced by a Severed copy of their own family when Chance leaves them alone
     // (0 = only the ordinary draw).
     unsigned twitcherChance = 0, pregnantChance = 0;
+    // 0.1.3.276 (restored from the user's earlier fixed9 build): replacement chance per source family ([SourceChance]). A family with an entry
+    // rolls against it instead of `chance`; one without keeps the global chance.
+    std::map<std::string, unsigned> sourceChance;
+    // Campaign share of replacements that come as the enhanced (super_*) look of their family
+    // ([DS2Randomizer] EnhancedChance, 0 to 100). Below 0 (the default) the enhanced models
+    // simply compete with the others, as before. At 0 none is ever offered; at 100 a family
+    // that has one leads with it. Severed copies (retargeted) have their own chances.
+    int enhancedChance = -1;
 };
+// The chance a spawn of this family is replaced: its own [SourceChance] line, else Chance.
+inline unsigned chanceFor(const PoolSettings& settings, const std::string& family) {
+    const auto it = settings.sourceChance.find(family);
+    return std::min(it != settings.sourceChance.end() ? it->second : settings.chance, 100u);
+}
 inline bool directContext(const std::string& context) {
     return context == "default_NONE_descriptor" || context == "SPAWNMODE_NONE";
 }
@@ -218,9 +233,23 @@ inline bool ventMessageRelaxed(const PoolSettings& settings, const EnemyRecord& 
         source.ventOpenKey == target.ventOpenKey &&
         source.ventFreeKey != target.ventFreeKey;
 }
+// What counts as one enemy type when the copies of a spawn are told apart: the family, and the
+// Severed copies of it (twitchers) as a type of their own.
+inline std::string kindOf(const EnemyRecord& record) {
+    return record.retargeted ? record.family + "~severed" : record.family;
+}
+// `variation` 0 is the ordinary plan. A higher one re-rolls the draws that pick the species and
+// the model (the replacement chance and the Severed roll stay the source's), which is how the
+// copies of one spawn get replacements of their own (MoreEnemiesMixKinds). `avoidKinds` and
+// `avoidModels` take candidates the earlier copies already stand for out of the draw. A copy
+// (variation > 0) may also come as the source's own model: a slasher's copies can be a puker,
+// a twitcher and a slasher (the user, 0.1.3.276).
 inline SelectionPlan buildPlan(const PoolSettings& settings, const EnemyRecord& source,
-                              const std::vector<EnemyRecord>& pool, unsigned maxDonors) {
+                              const std::vector<EnemyRecord>& pool, unsigned maxDonors,
+                              unsigned variation = 0, const std::vector<std::string>* avoidKinds = nullptr,
+                              const std::vector<Guid>* avoidModels = nullptr) {
     SelectionPlan plan;
+    const auto salted = [variation](uint32_t salt) { return salt ^ (variation * 0x9E3779B1u); };
     auto reject = [&](SelectionStatus status) { plan.status = status; return plan; };
     if (!settings.enabled) return reject(SelectionStatus::Disabled);
     if (!source.sourceEnabled) return reject(SelectionStatus::SourceDisabled);
@@ -231,7 +260,8 @@ inline SelectionPlan buildPlan(const PoolSettings& settings, const EnemyRecord& 
     if (!directContext(source.context) && !vent && !scripted) return reject(SelectionStatus::UnsupportedArrival);
     // 0.1.3.269 (the user: [Sources] "percentages rather than toggles"): the family's own percentage
     // scales Chance (100 = Chance as it is, 50 = half of it)
-    const unsigned effectiveChance = std::min(settings.chance, 100u) * std::min(source.sourceChance, 100u) / 100u;
+    // 0.1.3.276 (restored from the user's earlier fixed9 build): [SourceChance] (a family's own chance in place of Chance), then [Sources] scales it
+    const unsigned effectiveChance = chanceFor(settings, source.family) * std::min(source.sourceChance, 100u) / 100u;
     const bool chanceHit = stableHash(settings.seed, source.guid, source.model, 0x43484E43u) % 100 < effectiveChance;
     // A slasher or pregnant the ordinary draw leaves alone may still become its Severed
     // counterpart; then only retargeted copies of its own family are candidates.
@@ -240,6 +270,14 @@ inline SelectionPlan buildPlan(const PoolSettings& settings, const EnemyRecord& 
         stableHash(settings.seed, source.guid, source.model, 0x54574954u) % 100 < std::min(severedChance, 100u);
     if (!chanceHit && !twitcherOnly) return reject(SelectionStatus::ChanceSkipped);
     plan.twitcherOnly = twitcherOnly;
+    // EnhancedChance: one roll per spawn. A miss keeps every enhanced (super_*) model out of the
+    // candidates, so the replacement is exactly as likely to be enhanced as the setting says; a
+    // hit puts the enhanced models of each family in front of its plain ones.
+    const bool enhancedGate = settings.enhancedChance >= 0;
+    const bool enhancedHit = enhancedGate &&
+        stableHash(settings.seed, source.guid, source.model, salted(0x454E4843u)) % 100 < std::min<unsigned>(settings.enhancedChance, 100u);
+    plan.enhancedRoll = enhancedHit;
+    auto enhancedLook = [](const EnemyRecord& record) { return record.enhanced && !record.retargeted; };
     std::map<Guid, std::vector<size_t>> variants;
     for (size_t i = 0; i < pool.size(); ++i) {
         const auto& candidate = pool[i];
@@ -254,12 +292,15 @@ inline SelectionPlan buildPlan(const PoolSettings& settings, const EnemyRecord& 
         // enhanced slasher, the security and classic ones for a plain slasher.
         const bool tierMismatch = candidate.retargeted && candidate.family == source.family && candidate.enhanced != source.enhanced;
         const bool variantSkipped = candidate.chance == 0 || tierMismatch ||
-            (twitcherOnly && (!candidate.retargeted || candidate.family != source.family));
+            (twitcherOnly && (!candidate.retargeted || candidate.family != source.family)) ||
+            (enhancedGate && !enhancedHit && enhancedLook(candidate)) ||
+            (avoidKinds && std::find(avoidKinds->begin(), avoidKinds->end(), kindOf(candidate)) != avoidKinds->end()) ||
+            (avoidModels && std::find(avoidModels->begin(), avoidModels->end(), candidate.model) != avoidModels->end());
         // An enemy that never dies may not stand where a death is counted.
         const bool deathAwaited = source.deathMessage.hash != 0 || source.healthModifiedMessage.hash != 0;
         if (candidate.targetEnabled && candidate.weight && arrival && !candidate.ambiguous &&
             candidate.model != Guid{} &&
-            candidate.model != source.model && candidate.guid != source.guid &&
+            (candidate.model != source.model || variation > 0) && candidate.guid != source.guid &&
             (settings.crossFamily || candidate.family == source.family) &&
             !(candidate.unkillable && deathAwaited) && !variantSkipped)
             variants[candidate.model].push_back(i);
@@ -281,7 +322,7 @@ inline SelectionPlan buildPlan(const PoolSettings& settings, const EnemyRecord& 
     for (const auto& family : byFamily)
         totalWeight += std::min(pool[variants.at(family.second.front()).front()].weight, 1000u);
     if (!totalWeight) return plan;
-    uint64_t choice = stableHash(settings.seed, source.guid, source.model, 0x46414D31u) % totalWeight;
+    uint64_t choice = stableHash(settings.seed, source.guid, source.model, salted(0x46414D31u)) % totalWeight;
     const std::string* preferredFamily = nullptr;
     for (const auto& family : byFamily) {
         const unsigned weight = std::min(pool[variants.at(family.second.front()).front()].weight, 1000u);
@@ -295,8 +336,8 @@ inline SelectionPlan buildPlan(const PoolSettings& settings, const EnemyRecord& 
     // behind it stay as fallbacks in a seeded order, so a chapter that cannot
     // supply the preferred species still gets a replacement.
     auto seededLess = [&](const Guid& a, const Guid& b) {
-        const auto ha = stableHash(settings.seed, source.guid, a, 0x4D4F4432u);
-        const auto hb = stableHash(settings.seed, source.guid, b, 0x4D4F4432u);
+        const auto ha = stableHash(settings.seed, source.guid, a, salted(0x4D4F4432u));
+        const auto hb = stableHash(settings.seed, source.guid, b, salted(0x4D4F4432u));
         return ha != hb ? ha < hb : a < b;
     };
     std::vector<std::string> families;
@@ -304,8 +345,8 @@ inline SelectionPlan buildPlan(const PoolSettings& settings, const EnemyRecord& 
     for (const auto& family : byFamily)
         if (family.first != *preferredFamily) families.push_back(family.first);
     std::sort(families.begin(), families.end(), [&](const std::string& a, const std::string& b) {
-        const auto ha = stableHash(settings.seed, source.guid, byFamily.at(a).front(), 0x46414D32u);
-        const auto hb = stableHash(settings.seed, source.guid, byFamily.at(b).front(), 0x46414D32u);
+        const auto ha = stableHash(settings.seed, source.guid, byFamily.at(a).front(), salted(0x46414D32u));
+        const auto hb = stableHash(settings.seed, source.guid, byFamily.at(b).front(), salted(0x46414D32u));
         return ha != hb ? ha < hb : a < b;
     });
     families.insert(families.begin(), *preferredFamily);
@@ -333,11 +374,15 @@ inline SelectionPlan buildPlan(const PoolSettings& settings, const EnemyRecord& 
             std::vector<Guid> block, winners;
             for (const auto& model : models)
                 if (pool[variants.at(model).front()].family == family) block.push_back(model);
+            if (enhancedHit)
+                std::stable_partition(block.begin(), block.end(), [&](const Guid& model) {
+                    return enhancedLook(pool[variants.at(model).front()]);
+                });
             for (const auto& model : block) {
                 const auto& candidate = pool[variants.at(model).front()];
                 if (candidate.variantName.empty()) continue;
                 ++plan.variantCandidates;
-                if (stableHash(settings.seed, source.guid, candidate.guid, 0x56415249u) % 100 < candidate.chance)
+                if (stableHash(settings.seed, source.guid, candidate.guid, salted(0x56415249u)) % 100 < candidate.chance)
                     winners.push_back(model);
             }
             std::sort(winners.begin(), winners.end(), seededLess);
@@ -371,6 +416,7 @@ inline SelectionPlan buildPlan(const PoolSettings& settings, const EnemyRecord& 
         }
     }
     plan.model = models.front();
+    plan.chosenKind = kindOf(pool[variants.at(plan.model).front()]);
 
     // A donor is worth a lookup when it can be loaded at all: the private pool
     // is resident by construction, and an entity from the source's own archive
@@ -426,6 +472,29 @@ inline SelectionPlan buildPlan(const PoolSettings& settings, const EnemyRecord& 
     }
     // Donor availability is evaluated at the native spawn call, not cached here.
     plan.status = SelectionStatus::DonorUnavailable;
+    return plan;
+}
+// The plan for the `copy`-th repeat (1, 2, ...) of one spawn when every copy is to be another
+// enemy type (MoreEnemiesMixKinds): copy 0 is the ordinary plan, and each later one is drawn again
+// with a variation of its own, first without the types the earlier copies stand for, then without
+// their models, and only then with no restriction (a pool too small to go round repeats a type
+// rather than a gap).
+inline SelectionPlan buildCopyPlan(const PoolSettings& settings, const EnemyRecord& source,
+                                   const std::vector<EnemyRecord>& pool, unsigned maxDonors, unsigned copy) {
+    SelectionPlan plan = buildPlan(settings, source, pool, maxDonors);
+    if (!copy || plan.donors.empty()) return plan;
+    std::vector<std::string> kinds{plan.chosenKind};
+    std::vector<Guid> models{plan.model};
+    const SelectionPlan first = plan;
+    for (unsigned k = 1; k <= copy; ++k) {
+        SelectionPlan next = buildPlan(settings, source, pool, maxDonors, k, &kinds, nullptr);
+        if (next.donors.empty()) next = buildPlan(settings, source, pool, maxDonors, k, nullptr, &models);
+        if (next.donors.empty()) next = buildPlan(settings, source, pool, maxDonors, k);
+        if (next.donors.empty()) next = first;
+        kinds.push_back(next.chosenKind);
+        models.push_back(next.model);
+        plan = std::move(next);
+    }
     return plan;
 }
 }

@@ -22,6 +22,8 @@
 #include "spawner_rules.h"
 #include "extra_spawns.h"
 #include "more_enemies.h"
+#include "reenable.h"          // 0.1.3.276 (restored from the user's earlier fixed9 build): ReenableSpawns
+#include "infector_corpses.h"  // 0.1.3.276 (restored from the user's earlier fixed9 build): [Gameplay] InfectorIgnoresPlayer
 #include "generated_enemy_catalog.h"
 #include "generated_corpse_templates.h"
 #include "generated_scene_actors.h"
@@ -197,6 +199,7 @@ bool CoopClient() {
 #include "runtime_selection.inc"
 #include "runtime_vent_gate.inc"
 #include "runtime_objective_watch.inc"
+#include "runtime_infector_behavior.inc"   // 0.1.3.276 (restored from the user's earlier fixed9 build)
 #include "runtime_more_enemies.inc"
 #include "runtime_stats.inc"
 #include "runtime_stream_probe.inc"
@@ -704,6 +707,7 @@ DWORD WINAPI Worker(void* module) {
             exit_guard::Poll(log);
             if (frame_cap::installed) { frame_cap::WriteDiagnostics(log); perfdiag::WriteDiagnostics(log); }
             if (exit_guard::installed) exit_guard::WriteDiagnostics(log);
+            infector_behavior::WriteDiagnostics(log);
             std::fflush(log);
         }
     }
@@ -788,6 +792,7 @@ DWORD WINAPI Worker(void* module) {
     exit_guard::Install(log, ini, directory, frame_cap::installed);
     placement::Install(log, ini);
     stats::Install(log, ini);   // [PlayerStats]: your guns and suit (runtime_stats.inc)
+    infector_behavior::Install(log, ini);   // 0.1.3.276 (restored from the user's earlier fixed9 build): [Gameplay] InfectorIgnoresPlayer
     if (settings.enabled) {
         if (settings.ventRebinding && !InstallBindingHooks(log)) {
             settings.ventRebinding = false;
@@ -796,6 +801,7 @@ DWORD WINAPI Worker(void* module) {
             settings.ventMessageContract = false;
             plans.clear();
             allowedSpawnerPlans.clear();
+            ResetCopyPlans();
             for (const auto& source : pool) {
                 plans.push_back(ds2::buildPlan(settings, source, pool, maxDonorLookups));
                 allowedSpawnerPlans.push_back(ds2::buildAllowedSpawnerPlan(settings, source, pool, maxDonorLookups));
@@ -1175,6 +1181,7 @@ extern "C" __declspec(dllexport) int __cdecl DS2Randomizer_SetSessionSeed(unsign
         }
         plans.swap(fresh);
         allowedSpawnerPlans.swap(freshAllowed);
+        ResetCopyPlans();
         result |= 1;
     }
     if (changed && ds2_schematic_runtime::Reseed(wanted, nullptr)) result |= 2;

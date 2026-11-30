@@ -3,6 +3,14 @@ ds2::PoolSettings settings;
 std::vector<ds2::EnemyRecord> pool;
 std::vector<ds2::SelectionPlan> plans;
 std::vector<ds2::SelectionPlan> allowedSpawnerPlans;
+// MoreEnemiesMixKinds (0.1.3.276 (restored from the user's earlier fixed9 build)): each repeat of a replaced spawn draws its own replacement. The
+// ordinal of the repeat being dispatched (1, 2, ...; 0 = the authored arrival, a horde copy or anything
+// else) is set around the MoreEnemies repeats; the plans per (source record, repeat) are built on first
+// use. Game thread only, like `plans`.
+bool moreEnemiesMixKinds = false;
+thread_local unsigned moreEnemiesCopy = 0;
+std::map<std::pair<size_t, unsigned>, ds2::SelectionPlan> copyPlanCache;
+void ResetCopyPlans() { copyPlanCache.clear(); }
 safetyhook::MidHook selectionHook;
 unsigned maxDonorLookups = 8;
 bool globalTemplates = false;
@@ -206,6 +214,20 @@ void LoadEnemyPool(const std::string& ini) {
         }
     settings.twitcherChance = twitchersEnabled && !survivalOnly ? static_cast<unsigned>(ConfigInt(ini, "DS2Randomizer", "TwitcherChance", 15, 0, 100)) : 0;
     settings.pregnantChance = twitchersEnabled && !survivalOnly ? static_cast<unsigned>(ConfigInt(ini, "DS2Randomizer", "SeveredPregnantChance", 15, 0, 100)) : 0;
+    // 0.1.3.276 (restored from the user's earlier fixed9 build): [SourceChance]: replacement chance per source family, -1 (or no line) = the global
+    // Chance. [DS2Randomizer] EnhancedChance: share of replacements that are the enhanced look of their
+    // family, -1 = enhanced models compete like any other. Neither applies to survival-only.
+    settings.sourceChance.clear();
+    settings.enhancedChance = -1;
+    if (!survivalOnly) {
+        for (const auto& row : ds2::kEnemyCatalog) {
+            if (settings.sourceChance.count(row.family)) continue;
+            const int own = ConfigInt(ini, "SourceChance", row.family, -1, -1, 100);
+            if (own >= 0) settings.sourceChance[row.family] = static_cast<unsigned>(own);
+        }
+        settings.enhancedChance = ConfigInt(ini, "DS2Randomizer", "EnhancedChance", -1, -1, 100);
+    }
+    moreEnemiesMixKinds = !survivalOnly && ConfigInt(ini, "DS2Randomizer", "MoreEnemiesMixKinds", 0, 0, 1) != 0;
     maxDonorLookups = ConfigInt(ini, "DS2Randomizer", "MaxDonorLookups", 8, 1, 16);
     for (const auto& row : ds2::kEnemyCatalog) {
         ds2::EnemyRecord record{row.guid, row.model, row.family, row.context};
@@ -474,6 +496,16 @@ void OnLookup(SafetyHookContext& ctx) {
     const ds2::SelectionPlan* plan = knownSource
         ? &(spawnerRule.mode == ds2::SpawnerMode::Allow ? allowedSpawnerPlans : plans)[static_cast<size_t>(found - pool.begin())]
         : nullptr;
+    // A repeat of a replaced spawn draws a replacement of its own (and another type than the
+    // earlier ones where the pool allows). The authored arrival keeps the ordinary plan, and a
+    // spawn the ordinary plan leaves alone stays as authored for its repeats too.
+    if (plan && !forced && moreEnemiesMixKinds && moreEnemiesCopy && spawnerRule.mode != ds2::SpawnerMode::Allow && !plan->donors.empty()) {
+        const std::pair<size_t, unsigned> key{static_cast<size_t>(found - pool.begin()), moreEnemiesCopy};
+        auto cached = copyPlanCache.find(key);
+        if (cached == copyPlanCache.end())
+            cached = copyPlanCache.emplace(key, ds2::buildCopyPlan(settings, *found, pool, maxDonorLookups, moreEnemiesCopy)).first;
+        plan = &cached->second;
+    }
     selectionStatus = static_cast<unsigned>(plan ? plan->status : ds2::SelectionStatus::UnknownSource);
     if (!forced && plan->donors.empty()) return;
     // A spawner with its own family list (DS2SpawnerRules.tsv) still lets the

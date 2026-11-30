@@ -47,6 +47,12 @@ namespace overlay { bool CameraNow(coop_marks::Camera& c, int W, int H); }   // 
 namespace bot {
 using coop_bot::Vec3;
 bool enabled = false;
+// 0.1.3.276 (restored from the user's earlier fixed9 build): [Player] EmptyMagazineOnReload, a reload penalty for the human-controlled
+// Isaac. The input is read from his assigned controller pad, not from a hard-coded keyboard key.
+bool emptyMagazineOnReload = false;
+uint32_t reloadInputPlayer = 0;
+bool reloadInputWasDown = false;
+volatile LONG reloadMagazinesEmptied = 0, reloadMagazineWriteFaults = 0;
 int toggleKey = 0, callKey = 0;
 bool keyDown = false, callDown = false, userOff = false, markDown = false;
 DWORD leaderShotAt = 0;
@@ -8262,6 +8268,50 @@ void PacTick(DWORD now) {
     }
 }
 
+// Game thread: discard the rounds left in Isaac's active magazine on the rising edge of the
+// game's logical reload button (0.1.3.276, restored). This runs even when the companion bot is
+// disabled; it does not touch bot magazines or reserve ammo.
+void EmptyHumanMagazineOnReload() {
+    if (!emptyMagazineOnReload) return;
+    const uint32_t player = Leader();
+    if (!player || !inLevel || !levelSettled || LevelChangePending() || !Alive(player)) {
+        reloadInputPlayer = 0;
+        reloadInputWasDown = false;
+        return;
+    }
+    uint32_t controller = 0, manager = 0;
+    if (!Read(player + kPlayerController, &controller, 4) || controller >= 16 ||
+        !Read(base + kDeviceManagerRva, &manager, 4) || !manager) {
+        reloadInputPlayer = player;
+        reloadInputWasDown = false;
+        return;
+    }
+    uint16_t buttons = 0;
+    const uint32_t pad = manager + kPadBase + controller * kPadSize;
+    if (!Read(pad + 0x10, &buttons, sizeof(buttons))) return;
+    const bool down = (buttons & kReload) != 0;
+    if (reloadInputPlayer != player) {
+        reloadInputPlayer = player;
+        reloadInputWasDown = down;
+        return;
+    }
+    const bool pressed = down && !reloadInputWasDown;
+    reloadInputWasDown = down;
+    if (!pressed) return;
+    uint32_t activeRef = 0;
+    if (!Read(player + kActiveItem, &activeRef, 4) || activeRef <= 0x10010) return;
+    const uint32_t gun = activeRef - 0x10;
+    if (GunKind(gun) == coop_bot::Gun::None) return;
+    int32_t clip = 0;
+    if (!Read(gun + kGunClip, &clip, sizeof(clip)) || clip <= 0 || clip > 1000) return;
+    const int32_t empty = 0;
+    if (WriteBytes(gun + kGunClip, &empty, sizeof(empty))) {
+        if (InterlockedIncrement(&reloadMagazinesEmptied) <= 20) gate::Event("player reload penalty: %d round(s) left in the magazine thrown away", clip);
+    } else if (InterlockedIncrement(&reloadMagazineWriteFaults) <= 5) {
+        gate::Event("player reload penalty: could not empty active magazine at %08X", gun);
+    }
+}
+
 // Game thread, every frame (from coop::Poll).
 void NewGameCheck();   // below, before Install
 void TickInner();
@@ -8271,6 +8321,7 @@ LONGLONG perfQueryTicksAt = 0;
 DWORD perfLogAt = 0;
 void Tick() {
     NoteMortal();   // also on a machine without bots: its bot ghosts follow the answer
+    EmptyHumanMagazineOnReload();   // 0.1.3.276: also on a machine without bots
     if (passThrough && network && !IsHost() && inLevel && levelSettled && !LevelChangePending()) {
         const DWORD now = GetTickCount();
         if (now - apartAt >= 500) {
@@ -9056,6 +9107,9 @@ void InstallPerSave(FILE* log, const std::string& ini) {
 
 void Install(FILE* log, const std::string& ini) {
     enabled = botWanted;
+    emptyMagazineOnReload = GetPrivateProfileIntA("Player", "EmptyMagazineOnReload", 0, ini.c_str()) != 0;
+    std::fprintf(log, "player empty_magazine_on_reload=%d (the human Isaac loses the rounds left in his active magazine when reload is pressed)\n",
+                 emptyMagazineOnReload ? 1 : 0);
     InstallPassThrough(log, GetPrivateProfileIntA("Bot", "PlayerCollision", 1, ini.c_str()) == 0);
     toggleKey = GetPrivateProfileIntA("Bot", "Key", 0, ini.c_str());
     if (toggleKey < 0 || toggleKey > 255) toggleKey = 0;

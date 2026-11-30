@@ -17,7 +17,7 @@ namespace DS2CoopConfig
         public const string Curses = "Curses & Power-ups";
         public const string Multiplayer = "Multiplayer";
         public const string Extras = "Look & Extras";
-        public const string Speed = "Enemy Speed";
+        public const string Speed = "Enemy Stats";   // 0.1.3.276 (the user): was "Enemy Speed"
 
         static readonly Func<long, long> AsIs = v => v;
 

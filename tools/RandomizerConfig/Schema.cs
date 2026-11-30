@@ -42,7 +42,7 @@ namespace DS2CoopConfig
             { Curated.Survival, "Survival waves on the multiplayer maps and in the campaign arenas, and the clock modes Mercenaries, Objective and Hold the Zone. The waves themselves ([Wave1] to [Wave10]) are on the Expert page." },
             { Curated.Curses, "Cursed waves, power-up drops and poison enemies in the game modes (DS2Survival.ini [Curses], [Buffs], [Poison]). The host's settings decide; partners should keep the same ones. The rest of these sections is on the Expert page." },
             { Curated.Multiplayer, "Necromorph players in story co-op, the pre-game lobby, the multiplayer character setup and the multiplayer map visit. Experimental." },
-            { Curated.Speed, "How fast each kind of enemy is, for the story and every game mode on its own." },
+            { Curated.Speed, "How fast each kind of enemy is, for the story and every game mode on its own, and how Infectors behave." },
             { Curated.Extras, "How it looks and what you carry: colours, menus, the turret and gadgets, voice packs, Dementia, the difficulty question and the debug menu." },
             { Expert, "Every other key in DS2United.ini, grouped by section, with the note from its template. Most of these are tuning values, experiments and diagnostics: change one only when you know what the line does. A key marked \"not in file\" uses the plugin's built-in value until you add it." },
             { Stats, "Change what your guns and your suit can do: magazine size, damage, reload and fire rate, and the most health, stasis energy and air you can have. Percent of what the game gives: 100 changes nothing. Your own guns and suit only." },
@@ -145,8 +145,9 @@ namespace DS2CoopConfig
                 .Warn(m => m.IsChanged(m.ById[M("Seed")]) ? "Seed changed. Only do this when you start a new playthrough." : null));
             list.Last().Unsigned = true;
             add(I(General, Main, "Chance", 100, 0, 100, "Replacement chance (%)",
-                "Percent of eligible spawns that get replaced. 100 = all, 50 = half, 0 = none.")
-                .Warn(m => m.Int(M("Chance")) == 0 ? "0 means no enemy gets replaced. More enemies still works on its own." : null));
+                "Percent of eligible spawns that get replaced. 100 = all, 50 = half, 0 = none. A kind with its own value in the per-kind chance table (Enemies page) uses that instead.")
+                .Warn(m => m.Int(M("Chance")) == 0 && !WeightFamilies.Any(f => m.Int("SourceChance." + f) >= 0)
+                    ? "0 means no enemy gets replaced. More enemies still works on its own." : null));
             add(B(General, Main, "CrossFamily", 0, "Mix enemy kinds",
                 "On: a Slasher can become a Puker, a Leaper a Pack, and so on. Off: enemies only swap with other looks of their own kind.").Raw()
                 .Note("On in the release on purpose: this is what makes the randomizer feel random.")
@@ -169,6 +170,10 @@ namespace DS2CoopConfig
             add(I(Enemies, Main, "SeveredPregnantChance", 15, 0, 100, "Severed pregnant chance (%)",
                 "Share of campaign pregnants that become the Severed pregnant when they are not replaced otherwise.")
                 .Warn(m => m.Int(M("SeveredPregnantChance")) > 0 && !m.On(M("Twitchers")) ? "Does nothing while Severed enemies is off." : null));
+            // 0.1.3.276 (restored from the user's earlier build)
+            add(I(Enemies, Main, "EnhancedChance", -1, -1, 100, "Enhanced chance (%)",
+                "Percent of replaced enemies that come as the enhanced look of their kind (super slasher, super leaper, ...). 0 = never, 100 = wherever the kind has one. -1 = not used: enhanced looks compete like any other model.")
+                .Note("-1 keeps the old behaviour. Severed twitchers have their own chances above."));
             add(B(Enemies, Main, "DirectDonors", 0, "Direct donors",
                 "Takes the pool's pack boy template that never attacks out of play. Its hand-made stand-in is withdrawn in this build, so this only removes the broken template. Needs the cross-level enemy pool.")
                 .Warn(m => m.On(M("DirectDonors")) && !m.On(M("GlobalTemplates")) ? "Does nothing while the cross-level enemy pool (GlobalTemplates) is off." : null));
@@ -214,6 +219,10 @@ namespace DS2CoopConfig
                         ? "kept lower than most on purpose; more makes Crawlers much more common." : null);
             }
 
+            // 0.1.3.276 (restored): a kind's own replacement chance in place of the main one
+            Table(list, Enemies, "SourceChance", "Replacement chance per kind",
+                "Percent of one kind's eligible spawns that get replaced. A value here replaces the main Replacement chance for that kind only: Slasher 100 with Replacement chance 0 replaces every slasher and nothing else. -1 = use the main Replacement chance. The Sources table below then scales it.",
+                null, WeightFamilies, Kind.Int, -1, -1, 100, false, "Replacement chance for this kind: 0 to 100, -1 = the main Replacement chance.");
             // 0.1.3.269 (the user): percentages, not checkboxes
             Table(list, Enemies, "Sources", "Sources: replacement chance per kind (%)",
                 "How likely spawn points of each kind are to be replaced, in percent of the Replacement chance: 100 = the Replacement chance as it is, 50 = half as often, 0 = never. This does not bypass missing resources or unsupported arrivals.",
@@ -293,6 +302,27 @@ namespace DS2CoopConfig
                 .Warn(WhenOff(M("MoreEnemiesSkipScripted"), "Off: copies of story scene enemies roam the level, and scenes can wait for them.")));
             add(B(More, Main, "MoreEnemiesCrossFamily", 1, "Multiply replaced enemies",
                 "When an enemy was replaced by another kind: on uses the smaller of the two kinds' counts, off does not multiply such a replacement at all. Swarmer spawn points are never multiplied."));
+            // 0.1.3.276 (restored from the user's earlier build; ReenableVents not brought back)
+            add(B(More, Main, "MoreEnemiesMixKinds", 0, "Mix enemy kinds in copies",
+                "Every extra copy of a replaced enemy is drawn again as another kind: a Slasher set to 3 can come as a Puker, a Twitcher and a Slasher. Copies avoid kinds the earlier copies already are while others are available. Horde copies stay one kind.")
+                .Warn(m => !m.On(M("MoreEnemiesMixKinds")) ? null
+                    : !m.On(M("MoreEnemies")) ? "Does nothing while More enemies is off."
+                    : !m.On(M("CrossFamily")) ? "With Mix enemy kinds (CrossFamily) off the copies only vary inside the original's own kind." : null));
+            add(B(More, Main, "ReenableSpawns", 0, "Spawn points come back",
+                "Where an enemy arrived, another one can appear later, so backtracking through a cleared stretch is not always safe. The spot rolls once each time you walk back into its ring after having gone farther away. Vent arrivals, bosses, hordes and scripted scenes are left alone. Campaign only.")
+                .Note("An enemy that dies reports its death like any other, so a gate that counts kills can count one more than authored."));
+            add(I(More, Main, "ReenableChance", 25, 0, 100, "Come-back chance (%)",
+                "Percent chance per return into a spot's ring that an enemy appears there."));
+            add(I(More, Main, "ReenableMinDistance", 10, 0, 100, "Come-back: nearest (m)",
+                "Nothing appears nearer to you than this many metres."));
+            add(I(More, Main, "ReenableRadius", 25, 5, 150, "Come-back: ring edge (m)",
+                "A spot is armed by being farther away than this, and can fire when you walk back inside it. Kept at least 5 m above the nearest distance."));
+            add(I(More, Main, "ReenableCooldown", 45, 0, 3600, "Come-back: cooldown (s)",
+                "Seconds after an arrival before its spot can be armed."));
+            add(I(More, Main, "ReenableGap", 15, 0, 600, "Come-back: gap between spawns (s)",
+                "Seconds between any two re-enabled spawns."));
+            add(I(More, Main, "ReenableMaxPerSpawn", 2, 1, 20, "Come-back: most per spot",
+                "How many times one spot can come back in a level."));
             add(I(More, Main, "SwarmHorde", 1, 1, 12, "Swarmer horde size",
                 "A Swarmer that replaces another kind of enemy arrives as a horde of this many. 1 = no horde. Works with or without More enemies."));
             add(I(More, Main, "PackHorde", 1, 1, 12, "Pack horde size",
@@ -310,6 +340,9 @@ namespace DS2CoopConfig
                 .Note("Affects every credit pickup in the game."));
 
             // ---- Player Stats
+            // 0.1.3.276 (the user: "place ([Player] EmptyMagazineOnReload) in player stats"), restored
+            add(B(Stats, "Player", "EmptyMagazineOnReload", 0, "Empty magazine on reload",
+                "When you reload, every round left in the equipped weapon's magazine is thrown away. Reserve ammo is kept. Off: normal reloads."));
             // 0.1.3.268 (the user: "move dlc like engineering to player stats"): [Suits] DlcLikeEngineering had no row
             add(B(Stats, "Suits", "DlcLikeEngineering", 1, "DLC suits like the Engineering Suit",
                 "The DLC and bonus suits (Arctic Security, Riot Security, Soldier, Patrol, Zealot, Shockpoint, Bloody Vintage, Forged Engineering, EarthGov Security, Heavy Duty Vintage, Hazard, Agility Advanced, Triage, Hacker) get the campaign Engineering Suit's armour and inventory size, in every mode. The campaign suits keep theirs. Works without \"Change weapon and suit stats\"."));
@@ -531,6 +564,9 @@ namespace DS2CoopConfig
             var speedOn = B(Curated.Speed, "EnemySpeed", "Enabled", 0, "Enemy speed",
                 "Sets how fast every kind of enemy is, for the story and for each game mode on its own. Scripted scenes, grabs, spawns and vents keep the game's speed. In co-op the host's tables count.");
             list.Add(speedOn);
+            // 0.1.3.276 (the user: "rename Enemy speed ... to Enemy Stats and place the infector gameplay change there"), restored
+            list.Add(B(Curated.Speed, "Gameplay", "InfectorIgnoresPlayer", 0, "Infectors ignore player",
+                "Infectors go for corpses instead of you: they keep infecting human bodies lying within 40 m and making Necromorphs, and only attack you once no corpse is left. The bodies of dead Necromorphs do not count. Off: Infectors behave normally."));
             foreach (var mode in SpeedModes)
             {
                 string section = "EnemySpeed" + mode[0];

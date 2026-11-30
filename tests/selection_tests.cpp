@@ -277,5 +277,151 @@ int main() {
         for (const size_t i : buildPlan(severed, plainSource, tiers, 8).donors) assert(tiers[i].guid != oracle.guid);
         for (const size_t i : buildPlan(severed, enhancedSource, tiers, 8).donors) assert(tiers[i].guid != security.guid);
     }
+    // [SourceChance]: a family's own chance replaces the global one for its spawns only.
+    {
+        PoolSettings own;
+        own.enabled = true; own.crossFamily = true; own.seed = 7; own.chance = 100;
+        EnemyRecord zombie{{1,1,1,1},{2,2,2,2},"Zombie","default_NONE_descriptor",true,true,true,false};
+        EnemyRecord leaper{{1,1,1,2},{2,2,2,3},"Leaper","default_NONE_descriptor",true,true,true,false};
+        EnemyRecord donorA{{9,9,9,1},{8,8,8,1},"Puker","SPAWNMODE_NONE",true,true,true,false};
+        const std::vector<EnemyRecord> donors{donorA};
+        assert(chanceFor(own, "Zombie") == 100 && chanceFor(own, "Leaper") == 100);
+        own.sourceChance["Zombie"] = 0;
+        assert(chanceFor(own, "Zombie") == 0 && chanceFor(own, "Leaper") == 100);
+        assert(buildPlan(own, zombie, donors, 8).status == SelectionStatus::ChanceSkipped);
+        assert(!buildPlan(own, leaper, donors, 8).donors.empty());
+        // a family above a global 0 still gets replaced
+        own.chance = 0; own.sourceChance.clear(); own.sourceChance["Leaper"] = 100;
+        assert(buildPlan(own, zombie, donors, 8).status == SelectionStatus::ChanceSkipped);
+        assert(!buildPlan(own, leaper, donors, 8).donors.empty());
+        // a middle value lands near its share over many spawns
+        own.sourceChance["Leaper"] = 30;
+        unsigned hits = 0;
+        for (unsigned i = 0; i < 2000; ++i) {
+            EnemyRecord spawn = leaper;
+            spawn.guid = {i, 5, 6, 7};
+            hits += buildPlan(own, spawn, donors, 8).status != SelectionStatus::ChanceSkipped;
+        }
+        assert(hits > 500 && hits < 700);
+    }
+    // EnhancedChance: the share of replacements that come as the enhanced look.
+    {
+        PoolSettings cfg2;
+        cfg2.enabled = true; cfg2.seed = 11; cfg2.chance = 100;
+        EnemyRecord source2{{1,1,1,1},{2,2,2,2},"Zombie","default_NONE_descriptor",true,true,true,false};
+        EnemyRecord plain{{9,9,9,1},{8,8,8,1},"Zombie","SPAWNMODE_NONE",true,true,true,false};
+        EnemyRecord super{{9,9,9,2},{8,8,8,2},"Zombie","SPAWNMODE_NONE",true,true,true,false};
+        super.enhanced = true;
+        const std::vector<EnemyRecord> both{plain, super};
+        auto enhancedShare = [&](int percent) {
+            cfg2.enhancedChance = percent;
+            unsigned enhanced = 0;
+            for (unsigned i = 0; i < 2000; ++i) {
+                EnemyRecord spawn = source2;
+                spawn.guid = {i, 1, 2, 3};
+                const auto plan = buildPlan(cfg2, spawn, both, 8);
+                assert(!plan.donors.empty());
+                enhanced += both[plan.donors.front()].enhanced;
+                if (percent == 0) for (const size_t d : plan.donors) assert(!both[d].enhanced);
+            }
+            return enhanced;
+        };
+        assert(enhancedShare(0) == 0);
+        assert(enhancedShare(100) == 2000);
+        const unsigned quarter = enhancedShare(25);
+        assert(quarter > 400 && quarter < 600);
+        // unset (-1): enhanced competes like any other model, nothing is gated
+        cfg2.enhancedChance = -1;
+        bool sawSuper = false, sawPlain = false;
+        for (unsigned i = 0; i < 200; ++i) {
+            EnemyRecord spawn = source2;
+            spawn.guid = {i, 1, 2, 3};
+            const auto plan = buildPlan(cfg2, spawn, both, 8);
+            assert(plan.donors.size() == 2);
+            (both[plan.donors.front()].enhanced ? sawSuper : sawPlain) = true;
+        }
+        assert(sawSuper && sawPlain);
+        // a family without an enhanced look is untouched by the roll
+        std::vector<EnemyRecord> plainOnly{plain};
+        cfg2.enhancedChance = 0;
+        assert(buildPlan(cfg2, source2, plainOnly, 8).donors.size() == 1);
+        // Severed copies are not enhanced looks for this setting
+        EnemyRecord oracle2 = super;
+        oracle2.guid = {9,9,9,3}; oracle2.model = {8,8,8,3}; oracle2.retargeted = true;
+        std::vector<EnemyRecord> withOracle{plain, oracle2};
+        cfg2.enhancedChance = 0;
+        EnemyRecord enhancedSource2 = source2; enhancedSource2.enhanced = true;
+        for (const size_t d : buildPlan(cfg2, enhancedSource2, withOracle, 8).donors) assert(withOracle[d].guid == plain.guid || withOracle[d].guid == oracle2.guid);
+    }
+    // MoreEnemiesMixKinds: every repeat of one spawn gets another enemy type while the pool has one.
+    {
+        PoolSettings mix;
+        mix.enabled = true; mix.crossFamily = true; mix.seed = 21; mix.chance = 100;
+        EnemyRecord src{{1,1,1,1},{2,2,2,2},"Zombie","default_NONE_descriptor",true,true,true,false};
+        auto donorOf = [](unsigned id, const char* family) {
+            EnemyRecord r{{9,9,9,id},{8,8,8,id},family,"SPAWNMODE_NONE",true,true,true,false};
+            return r;
+        };
+        EnemyRecord twitcher = donorOf(5, "Zombie");
+        twitcher.retargeted = true;
+        const std::vector<EnemyRecord> roster{donorOf(1, "Puker"), donorOf(2, "Leaper"), twitcher, donorOf(4, "Exploder")};
+        unsigned allDistinct = 0, spawns = 300;
+        for (unsigned i = 0; i < spawns; ++i) {
+            EnemyRecord spawn = src;
+            spawn.guid = {i, 3, 4, 5};
+            const auto base = buildPlan(mix, spawn, roster, 8);
+            assert(!base.donors.empty() && base.chosenKind == kindOf(roster[base.donors.front()]));
+            // copy 0 is the ordinary plan, and a copy plan is a pure function of the spawn
+            assert(buildCopyPlan(mix, spawn, roster, 8, 0).model == base.model);
+            assert(buildCopyPlan(mix, spawn, roster, 8, 2).model == buildCopyPlan(mix, spawn, roster, 8, 2).model);
+            std::vector<std::string> kinds{base.chosenKind};
+            for (unsigned copy = 1; copy <= 3; ++copy) {
+                const auto plan = buildCopyPlan(mix, spawn, roster, 8, copy);
+                assert(!plan.donors.empty());
+                kinds.push_back(plan.chosenKind);
+            }
+            std::sort(kinds.begin(), kinds.end());
+            allDistinct += std::unique(kinds.begin(), kinds.end()) == kinds.end();
+        }
+        // four types in the pool for four slots: every spawn comes out with four different ones
+        assert(allDistinct == spawns);
+        // a spawn the chance leaves alone has no copy plan either
+        mix.chance = 0;
+        assert(buildCopyPlan(mix, src, roster, 8, 2).donors.empty());
+        mix.chance = 100;
+        // more copies than types: repeats are allowed, nothing comes out empty
+        const std::vector<EnemyRecord> two{donorOf(1, "Puker"), donorOf(2, "Leaper")};
+        for (unsigned copy = 1; copy <= 5; ++copy) assert(!buildCopyPlan(mix, src, two, 8, copy).donors.empty());
+    }
+    // 0.1.3.276 (the user: Mixed kinds "can allow a slasher to be replaced by a puker, twitcher and slasher"):
+    // a slasher's copies may come as a slasher (another look, or its own model) besides the others
+    {
+        PoolSettings mix;
+        mix.enabled = true; mix.crossFamily = true; mix.seed = 33; mix.chance = 100;
+        EnemyRecord src{{1,1,1,1},{2,2,2,2},"Zombie","default_NONE_descriptor",true,true,true,false};
+        auto donorOf = [](unsigned id, const char* family) {
+            EnemyRecord r{{9,9,9,id},{8,8,8,id},family,"SPAWNMODE_NONE",true,true,true,false};
+            return r;
+        };
+        EnemyRecord twitcher = donorOf(5, "Zombie");
+        twitcher.retargeted = true;
+        const std::vector<EnemyRecord> roster{donorOf(1, "Puker"), twitcher, donorOf(3, "Zombie")};
+        unsigned all = 0;
+        for (unsigned i = 0; i < 200; ++i) {
+            EnemyRecord spawn = src;
+            spawn.guid = {i, 7, 8, 9};
+            std::vector<std::string> kinds;
+            for (unsigned copy = 0; copy <= 2; ++copy) kinds.push_back(buildCopyPlan(mix, spawn, roster, 8, copy).chosenKind);
+            std::sort(kinds.begin(), kinds.end());
+            all += kinds == std::vector<std::string>{"Puker", "Zombie", "Zombie~severed"};
+        }
+        assert(all == 200);
+        // a copy may also be the source's own model (the ordinary plan never is)
+        EnemyRecord sameModel = donorOf(6, "Zombie");
+        sameModel.model = src.model;
+        const std::vector<EnemyRecord> own{donorOf(1, "Puker"), sameModel};
+        assert(buildPlan(mix, src, own, 8).donors.size() == 1);
+        assert(buildPlan(mix, src, own, 8, 1).donors.size() == 2);
+    }
     std::puts("Selection tests passed.");
 }
