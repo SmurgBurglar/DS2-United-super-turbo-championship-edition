@@ -1408,6 +1408,35 @@ void SwapSeek(uint32_t region, const char* what, const SwapAsk& a, char* text, s
     }
     if (!hits) { std::snprintf(text, size, "swap: seek: no ID one pointer away from the %s", what); placement::Queue(text); }
 }
+// 0.1.3.292 (0.1.3.291: the stream swapped alone, the Ubermorph kept its look; the pool copy's dependencies were
+// remapped into RNDM POOL, so its model reference is one of those): every ID ending RNDM POOL in `region`
+// (0x2000 bytes) but the donor's own is looked up; one that resolves is taken for the model reference and
+// replaced by the look's model ID for this spawn (put back with the rest)
+__declspec(noinline) void SwapLookup(uint32_t manager, const Guid& guid, ds2::native::SpawnInfo32& info);
+unsigned SwapPoolRefs(uint32_t region, const char* what, const Guid& donorGuid, const Guid& toModel, uint32_t manager, char* text, size_t size) {
+    if (region < 0x10000) return 0;
+    unsigned char buf[0x2000 + 16];
+    if (!Read(region, buf, sizeof(buf))) return 0;
+    unsigned written = 0;
+    for (uint32_t o = 0; o + 16 <= sizeof(buf); o += 4) {
+        Guid g{};
+        std::memcpy(g.data(), buf + o, 16);
+        if (g[2] != 0x4D444E52u || g[3] != 0x4C4F4F50u || g == donorGuid) continue;
+        ds2::native::SpawnInfo32 probe{};
+        SwapLookup(manager, g, probe);
+        const bool resolves = probe.record || probe.attributes;
+        const uint32_t at = region + o;
+        bool ok = false;
+        if (resolves) {
+            ok = Writable(at, 16) && WriteBytes(at, toModel.data(), 16);
+            if (ok) { swapSpots.push_back(SwapSpot{at, g, toModel}); ++written; }
+        }
+        std::snprintf(text, size, "swap: %s +%04X: pool ID %08X-%08X RNDM POOL %s%s", what, o, g[0], g[1], resolves ? "resolves" : "does not resolve",
+                      resolves ? (ok ? ": taken for the model reference, the Hunter's model written" : ": NOT writable") : "");
+        placement::Queue(text);
+    }
+    return written;
+}
 unsigned SwapScan(uint32_t region, const char* what, const SwapAsk& a, char* text, size_t size) {
     if (region < 0x10000) return 0;
     unsigned found = 0;
@@ -1489,6 +1518,11 @@ void SwappedTick() {
     unsigned found = SwapScan(info.record, "record", a, text, sizeof(text));
     found += SwapScan(info.attributes, "attributes", a, text, sizeof(text));
     found += SwapScan(info.componentSet, "components", a, text, sizeof(text));
+    if (pool[donor].privateTemplate) {   // 0.1.3.292: the pool copy's remapped references
+        SwapPoolRefs(info.record, "record", pool[donor].guid, a.to[0], manager, text, sizeof(text));
+        SwapPoolRefs(info.attributes, "attributes", pool[donor].guid, a.to[0], manager, text, sizeof(text));
+        SwapPoolRefs(info.componentSet, "components", pool[donor].guid, a.to[0], manager, text, sizeof(text));
+    }
     SwapSeek(info.record, "record", a, text, sizeof(text));   // 0.1.3.287: where the model ID is
     SwapSeek(info.attributes, "attributes", a, text, sizeof(text));
     SwapSeek(info.componentSet, "components", a, text, sizeof(text));
