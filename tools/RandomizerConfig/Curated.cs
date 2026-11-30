@@ -593,6 +593,11 @@ namespace DS2CoopConfig
                 "A bot sees enemies only inside its view cone with a clear line, and hears them within a few metres. Off: it sees every enemy in its line of sight at once."));
             add(N(Bots, "Bot", "HealBelowPercent", 60, 0, 100, "Heal below (%)",
                 "A bot uses a med pack below this much health. A bot's profile can set its own value."));
+            // 0.1.3.274 (the user: "move mortal bots to the bots catagory"; it was on the Expert page)
+            add(B(Bots, "Bot", "Mortal", 0, "Mortal bots",
+                "On: the bots can die. A dead bot stays down until the end of the survival wave, the next checkpoint in the story, or 'Mortal bots: back after' in modes without waves and the breaks. The host's setting counts. Off: the bots never die outside Versus and necro games."));
+            add(C(Bots, "Bot", "MortalRespawnMs", 30000, 5000, 300000, "Mortal bots: back after (ms)",
+                "Modes without waves and the breaks between waves: a dead bot comes back this many milliseconds after its death."));
             add(B(Bots, "Bot", "NoBotFriendlyFire", 1, "No friendly fire between bots",
                 "A bot's shots, swings and stomps never hurt another bot. You can still be hit by a bot."));
             add(B(Bots, "Bot", "PlayerCollision", 1, "Bots collide with you",
