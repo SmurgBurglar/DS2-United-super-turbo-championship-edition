@@ -607,8 +607,14 @@ def cmd_hash(args):
 
 
 def main():
-    # DS2_GAME_DIR, else the folder above the one this file sits in (the old "Modding Tools" layout)
-    game_default = os.environ.get('DS2_GAME_DIR') or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    # DS2_GAME_DIR, else the install ds2_paths finds (this file now sits in the repository's tools/,
+    # not in the game folder's "Modding Tools"); without ds2_paths the folder above this one, as before
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from ds2_paths import GAME_DIR as _game
+        game_default = str(_game)
+    except ImportError:
+        game_default = os.environ.get('DS2_GAME_DIR') or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     p = argparse.ArgumentParser(description='Dead Space 2 .DAT (BIGH) tool')
     p.add_argument('--game', default=game_default, help='game directory (for filelists)')
     sub = p.add_subparsers(dest='cmd', required=True)
