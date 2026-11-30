@@ -5,6 +5,7 @@
 // director's or the host's), the capsules from the director through
 // DS2Coop_SurvivalMarks (its own on the host or alone, its copies of the host's
 // on a partner). Game thread; the overlay draws on the render thread.
+namespace buffs { namespace superk { bool PartAlive(uint32_t npc); } }   // runtime_coop_buffs.inc: a Divider part's life (0.1.3.258)
 namespace marks {
 bool enabled = true, zoneWanted = true, capsulesWanted = true, buffsWanted = true;   // buffs: the power-up beacons ([Marks] Buffs)
 // [Nameplate] Overlay: the names over the partners' and bots' heads drawn here
@@ -193,7 +194,24 @@ void ScanAll(const float* self) {
                                         vtable - static_cast<uint32_t>(base), object);
                         }
                     }
-                    if (((hc && Read(hc + hits::kHealthCurrent, &health, 4) && health > 0.0f) || director) && Read(object + 0xC0, pos, 12) && std::isfinite(pos[0]) &&
+                    // 0.1.3.258 (the user: "show all enemys does not effect devider parts"): a part lives with
+                    // health 0 or 15 alike; the game's own check (superk::PartAlive) decides, as Super Kinesis does
+                    bool part = false;
+                    if (kind == coop_bot::EnemyKind::DividerPart && hc && !IsPlayerOrNecroEntity(object)) {
+                        float h = 0.0f;
+                        Read(hc + hits::kHealthCurrent, &h, 4);
+                        part = h > 0.0f || buffs::superk::PartAlive(object);
+                        static uint32_t toldParts[32]{};
+                        static unsigned toldPartCount = 0;
+                        bool fresh = true;
+                        for (unsigned i = 0; i < toldPartCount && fresh; ++i) fresh = toldParts[i] != object;
+                        if (fresh && toldPartCount < std::size(toldParts)) {
+                            toldParts[toldPartCount++] = object;
+                            gate::Event("show all enemies: divider part %08X, health %.0f, alive by the game's check %d: %s", object, h, buffs::superk::PartAlive(object) ? 1 : 0,
+                                        part ? "shown" : "left out");
+                        }
+                    }
+                    if (((hc && Read(hc + hits::kHealthCurrent, &health, 4) && health > 0.0f) || director || part) && Read(object + 0xC0, pos, 12) && std::isfinite(pos[0]) &&
                         std::isfinite(pos[1]) && std::isfinite(pos[2])) {
                         ++total;
                         const float dx = pos[0] - self[0], dy = pos[1] - self[1], dz = pos[2] - self[2];

@@ -6280,10 +6280,13 @@ namespace rider {
 // (the game drops ids of its own), taken off again when the ride ends. Bullets are not movement
 // collision: the crawler can still be shot. Every 2 s each ride logs where the crawler is against
 // the limb, and whether the lists still hold.
-struct Ride { uint32_t crawler, host; int joint; float maxDrift; unsigned placed; uint32_t crawlerCmc, hostCmc, crawlerId, hostId; DWORD apartAt, logAt; bool apartSaid; };
+// 0.1.3.258: slot (the n-th crawler on its carrier: the n-th limb zone), oldMode (the crawler's collision
+// mode before it went to 0, given back when the ride ends; -1 untouched)
+struct Ride { uint32_t crawler, host; int joint; float maxDrift; unsigned placed; uint32_t crawlerCmc, hostCmc, crawlerId, hostId; DWORD apartAt, logAt; bool apartSaid; int slot; int oldMode; };
 Ride rides[48]{};
 int riders = 0;
-uint32_t served[512]{};   // 0.1.3.254: the enemies that had a crawler (Served, below)
+struct ServedHost { uint32_t host; int count; };   // 0.1.3.258: how many crawlers each enemy had
+ServedHost served[512]{};   // 0.1.3.254: the enemies that had a crawler (Served, below)
 unsigned servedCount = 0;
 int onTheirWay = 0;
 volatile LONG servedFull = 0;
@@ -6310,6 +6313,7 @@ template <typename F> void EachEnemy(F f) {
 }
 constexpr float kHold = 0.0001f, kBack = 1.0f;
 volatile LONG apartAdds = 0, apartReadds = 0, apartNone = 0, apartLines = 0, whereLines = 0;
+void Noclip(Ride& r);   // below (0.1.3.258)
 // both on each other's no-collision list; false: one of them has no movement component (logged once)
 bool KeepApart(Ride& r) {
     if (!r.crawlerCmc) r.crawlerCmc = necro::FindCmc(r.crawler);
@@ -6324,6 +6328,7 @@ bool KeepApart(Ride& r) {
         }
         return false;
     }
+    Noclip(r);   // 0.1.3.258
     Read(r.crawlerCmc + bot::kCmcOwnId, &r.crawlerId, 4);
     Read(r.hostCmc + bot::kCmcOwnId, &r.hostId, 4);
     if (!r.crawlerId || !r.hostId) return false;
@@ -6345,8 +6350,30 @@ bool KeepApart(Ride& r) {
     }
     return true;
 }
+// 0.1.3.258 (the user: "do they collide with the world?" (they did: only the carrier was left out),
+// carriers seemed slowed): the crawler's controller goes to collision mode 0 (none, as a ghost's noclip:
+// CharacterMovementComponent::SetCollisionMode 0x00F712A0), its old mode given back when it is freed
+volatile LONG noclips = 0;
+void Noclip(Ride& r) {
+    if (r.oldMode >= 0 || !r.crawlerCmc || !necro::setCollisionModeOk) return;
+    uint32_t mode = 0;
+    if (!Read(r.crawlerCmc + necro::kCmcModeOffset, &mode, 4) || mode > 3) return;
+    __try {
+        reinterpret_cast<void(__thiscall*)(uint32_t, uint32_t, int)>(base + necro::kSetCollisionModeRva)(r.crawlerCmc, 0, 1);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return;
+    }
+    r.oldMode = static_cast<int>(mode);
+    if (InterlockedIncrement(&noclips) <= 20) gate::Event("crawler rider: %08X collides with nothing now (collision mode %u -> 0)", r.crawler, mode);
+}
 void Rejoin(Ride& r) {
     uint32_t vt = 0;
+    if (r.oldMode > 0 && r.crawlerCmc && necro::setCollisionModeOk && Read(r.crawlerCmc, &vt, 4) && vt == base + bot::kCmcVtableRva) {
+        __try {
+            reinterpret_cast<void(__thiscall*)(uint32_t, uint32_t, int)>(base + necro::kSetCollisionModeRva)(r.crawlerCmc, static_cast<uint32_t>(r.oldMode), 1);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+    }
     if (r.crawlerCmc && r.hostId && Read(r.crawlerCmc, &vt, 4) && vt == base + bot::kCmcVtableRva && bot::Excludes(r.crawlerCmc, r.hostId))
         bot::CallExclude(bot::kRemoveExcludeRva, r.crawlerCmc, r.hostId);
     if (r.hostCmc && r.crawlerId && Read(r.hostCmc, &vt, 4) && vt == base + bot::kCmcVtableRva && bot::Excludes(r.hostCmc, r.crawlerId))
@@ -6383,40 +6410,68 @@ bool Toggle(int crawlerFamily, char* out, size_t size) {
 // animated skeleton (the joint map's bone, the entity's own WorldBonePos, vtable +0xA0, as the limb
 // bombs' blast finds it); the ragdoll body (JointWorld, not moved while the enemy is animated) and
 // the back (1.4 m over the feet) only when that cannot be read. `how` says which.
-volatile LONG viaBone = 0, viaBody = 0, viaBack = 0;
-// 0.1.3.257 (the user: "dont have them on the infector probuscus"): an infector's zone 1 (the first
-// limb zone, where its crawler went) is left out; the others keep 1-5 in order.
-bool LimbPoint(uint32_t host, int& joint, coop_bot::Vec3& at, const char** how = nullptr) {
-    if (joint < 0) {
-        uint32_t hv = 0;
-        const bool infector = Read(host, &hv, 4) && bot_sense::KindOf(hv) == coop_bot::EnemyKind::Infector;
-        static const uint32_t kAll[] = {1u, 2u, 3u, 4u, 5u}, kInfector[] = {3u, 4u, 2u, 5u};
-        const uint32_t* zones = infector ? kInfector : kAll;
-        const int n = infector ? 4 : 5;
-        for (int i = 0; i < n; ++i)
-            if ((joint = superk::JointOf(host, zones[i])) >= 0) break;
+// 0.1.3.258 (the user: they "hover above pack, puckers, leapers, slashers, pregnants, stalkers";
+// 0.1.3.257's log: 41 of 60 placings fell back to the back, 1.4 m over the feet: the zone's first joint
+// (JointOf: 33, 36, 37) had neither a bone position nor a body): a joint's place is its bone in the
+// animated skeleton, else the middle of its hit volume (the ragdoll body's shape, where bullets land,
+// bot_sense::HitVolume), else the body's origin. The joint is picked among all of a zone's joints
+// (JointsOfZone, the outermost first) for one with a place; the n-th crawler on an enemy takes the
+// n-th limb zone that has one. An infector's zone 1 (its proboscis, 0.1.3.257) is left out.
+volatile LONG viaBone = 0, viaVolume = 0, viaBody = 0, viaBack = 0;
+bool JointPos(uint32_t host, int joint, coop_bot::Vec3& at, const char** how) {
+    uint32_t vtable = 0, ragdollAt = 0, healthAt = 0, maps = 0, count = 0, bone = 0, fn = 0, body = 0;
+    if (joint < 0 || !Read(host, &vtable, 4) || !bot_sense::ComponentOffsets(host, vtable, ragdollAt, healthAt)) return false;
+    const uint32_t ragdoll = bot_sense::ComponentAt(host, ragdollAt, bot_sense::kRagdollVtableRva);
+    if (!ragdoll || !Read(ragdoll + bot_sense::kJointMaps, &maps, 4) || !maps || !Read(ragdoll + bot_sense::kJointMapCount, &count, 4) ||
+        static_cast<uint32_t>(joint) >= count || count > bot_sense::kMaxJoints)
+        return false;
+    const uint32_t map = maps + joint * bot_sense::kJointMapSize;
+    alignas(16) float p[4]{};
+    if (Read(map + bot_sense::kJointBone, &bone, 4) && bone <= 0xFFFF && Read(vtable + bot_sense::kWorldBonePosSlot, &fn, 4) && fn >= base + 0x1000 &&
+        fn < base + gate::kRdataLo && bot_sense::WorldBonePos(host, fn, bone >> 2, p)) {
+        at = {p[0], p[1], p[2]};
+        InterlockedIncrement(&viaBone);
+        if (how) *how = "bone";
+        return true;
     }
-    if (joint >= 0) {
-        uint32_t vtable = 0, ragdollAt = 0, healthAt = 0, maps = 0, count = 0, bone = 0, fn = 0;
-        alignas(16) float p[4]{};
-        if (Read(host, &vtable, 4) && bot_sense::ComponentOffsets(host, vtable, ragdollAt, healthAt)) {
-            const uint32_t ragdoll = bot_sense::ComponentAt(host, ragdollAt, bot_sense::kRagdollVtableRva);
-            if (ragdoll && Read(ragdoll + bot_sense::kJointMaps, &maps, 4) && maps && Read(ragdoll + bot_sense::kJointMapCount, &count, 4) &&
-                static_cast<uint32_t>(joint) < count && count <= bot_sense::kMaxJoints && Read(maps + joint * bot_sense::kJointMapSize + bot_sense::kJointBone, &bone, 4) &&
-                bone <= 0xFFFF && Read(vtable + bot_sense::kWorldBonePosSlot, &fn, 4) && fn >= base + 0x1000 && fn < base + gate::kRdataLo &&
-                bot_sense::WorldBonePos(host, fn, bone >> 2, p)) {
-                at = {p[0], p[1], p[2]};
-                InterlockedIncrement(&viaBone);
-                if (how) *how = "bone";
-                return true;
-            }
-        }
-        if (superk::JointWorld(host, joint, at)) {
-            InterlockedIncrement(&viaBody);
-            if (how) *how = "ragdoll body";
-            return true;
+    coop_bot::Vec3 feet{}, c{};
+    float size = 0.0f;
+    if (Read(map + bot_sense::kJointBody, &body, 4) && body && bot_sense::Pos(host, feet) && bot_sense::HitVolume(body, feet, c, size)) {
+        at = c;
+        InterlockedIncrement(&viaVolume);
+        if (how) *how = "hit volume";
+        return true;
+    }
+    if (superk::JointWorld(host, joint, at)) {
+        InterlockedIncrement(&viaBody);
+        if (how) *how = "ragdoll body";
+        return true;
+    }
+    return false;
+}
+// the slot-th zone (in this kind's order) with a joint that has a place; -1 none
+int PickJoint(uint32_t host, int slot) {
+    uint32_t hv = 0;
+    const bool infector = Read(host, &hv, 4) && bot_sense::KindOf(hv) == coop_bot::EnemyKind::Infector;
+    static const uint32_t kAll[] = {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u}, kInfector[] = {3u, 4u, 2u, 5u, 6u, 7u, 8u, 9u};
+    const uint32_t* zones = infector ? kInfector : kAll;
+    const int n = infector ? 8 : 9;
+    int found = 0;
+    for (int i = 0; i < n; ++i) {
+        int js[6]{};
+        const int m = superk::JointsOfZone(host, zones[i], js, 6, nullptr);
+        for (int k = 0; k < m; ++k) {
+            coop_bot::Vec3 at{};
+            if (!JointPos(host, js[k], at, nullptr)) continue;
+            if (found++ == slot) return js[k];
+            break;   // one joint per zone
         }
     }
+    return -1;
+}
+bool LimbPoint(uint32_t host, int& joint, coop_bot::Vec3& at, const char** how = nullptr, int slot = 0) {
+    if (joint < 0) joint = PickJoint(host, slot);
+    if (joint >= 0 && JointPos(host, joint, at, how)) return true;
     if (!bot_sense::Pos(host, at)) return false;   // no limb: on its back
     at.y += 1.4f;
     InterlockedIncrement(&viaBack);
@@ -6454,13 +6509,11 @@ bool LimbDir(uint32_t host, int joint, coop_bot::Vec3& dir) {
         static_cast<uint32_t>(joint) >= count || count > bot_sense::kMaxJoints)
         return false;
     const uint32_t map = maps + joint * bot_sense::kJointMapSize;
-    if (!Read(map + bot_sense::kJointBone, &bone, 4) || !Read(map + bot_sense::kJointParent, &parent, 4) || parent < 0 || static_cast<uint32_t>(parent) >= count ||
-        !Read(maps + parent * bot_sense::kJointMapSize + bot_sense::kJointBone, &pbone, 4) || !Read(vtable + bot_sense::kWorldBonePosSlot, &fn, 4) ||
-        fn < base + 0x1000 || fn >= base + gate::kRdataLo)
-        return false;
-    alignas(16) float a[4]{}, b[4]{};
-    if (!bot_sense::WorldBonePos(host, fn, pbone >> 2, a) || !bot_sense::WorldBonePos(host, fn, bone >> 2, b)) return false;
-    dir = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+    (void)bone; (void)pbone; (void)fn;
+    if (!Read(map + bot_sense::kJointParent, &parent, 4) || parent < 0 || static_cast<uint32_t>(parent) >= count) return false;
+    coop_bot::Vec3 a{}, b{};   // 0.1.3.258: wherever each place comes from (bone, hit volume, body)
+    if (!JointPos(host, parent, a, nullptr) || !JointPos(host, joint, b, nullptr)) return false;
+    dir = coop_bot::Sub(b, a);
     const float len = coop_bot::Length(dir);
     if (!(len > 0.02f) || len > 2.0f) return false;
     dir = coop_bot::Scale(dir, 1.0f / len);
@@ -6528,13 +6581,23 @@ bool Riding(uint32_t e) {
 // the ones asked for were still on their way): an enemy gets a crawler once (served, never again
 // after losing it), and the director is asked again only when the crawlers asked for came (or 15 s
 // passed): it is asked for the enemies waiting minus those on their way.
-bool Served(uint32_t e) {
-    for (unsigned i = 0; i < servedCount; ++i) if (served[i] == e) return true;
-    return false;
+// 0.1.3.258 (the user: "they should not spawn on swarmers. brutes and pregnants should have several"):
+// how many crawlers an enemy carries over its life; Served: how many it had so far.
+constexpr uint32_t kPregnantVtableRva = 0x176EFF8;   // a slasher kind of its own class (0.223)
+int Capacity(uint32_t e, coop_bot::EnemyKind k) {
+    using EK = coop_bot::EnemyKind;
+    if (k == EK::Swarm || k == EK::TubeBeetle) return 0;
+    uint32_t vt = 0;
+    if (k == EK::Brute || (Read(e, &vt, 4) && vt == base + kPregnantVtableRva)) return 3;
+    return 1;
+}
+int Served(uint32_t e) {
+    for (unsigned i = 0; i < servedCount; ++i) if (served[i].host == e) return served[i].count;
+    return 0;
 }
 void Serve(uint32_t e) {
-    if (Served(e)) return;
-    if (servedCount < std::size(served)) served[servedCount++] = e;
+    for (unsigned i = 0; i < servedCount; ++i) if (served[i].host == e) { ++served[i].count; return; }
+    if (servedCount < std::size(served)) served[servedCount++] = ServedHost{e, 1};
     else InterlockedIncrement(&servedFull);
 }
 // 28.11.: a rider shot: let go (its clock back), and killed on the next tick (not inside the health
@@ -6592,7 +6655,7 @@ void Tick(DWORD now) {
         WriteBytes(r.crawler + gadgets::kTimeMultiplier, &kHold, 4);
         coop_bot::Vec3 at{}, was{};
         const char* how = "";
-        if (!LimbPoint(r.host, r.joint, at, &how)) continue;
+        if (!LimbPoint(r.host, r.joint, at, &how, r.slot)) continue;
         if (bot_sense::Pos(r.crawler, was) && r.placed) {
             const float d = coop_bot::Distance(was, at);
             if (d > r.maxDrift) r.maxDrift = d;
@@ -6629,7 +6692,7 @@ void Tick(DWORD now) {
     uint32_t hosts[64]{};
     unsigned hostCount = 0;
     EachEnemy([&](uint32_t e, coop_bot::EnemyKind k) {
-        if (k != coop_bot::EnemyKind::TubeBeetle && !Riding(e) && !Served(e) && hostCount < 64) hosts[hostCount++] = e;   // 0.1.3.254: one each, ever
+        for (int n = Capacity(e, k) - Served(e); n > 0 && hostCount < 64; --n) hosts[hostCount++] = e;   // 0.1.3.258: Capacity each, ever
     });
     EachEnemy([&](uint32_t e, coop_bot::EnemyKind k) {
         if (k != coop_bot::EnemyKind::TubeBeetle || Riding(e) || Known(e) || !hostCount) return;
@@ -6646,7 +6709,7 @@ void Tick(DWORD now) {
         if (best == hostCount) return;
         for (Ride& r : rides)
             if (!r.crawler) {
-                r = Ride{e, hosts[best], -1, 0.0f, 0, 0, 0, 0, 0, 0, 0, false};
+                r = Ride{e, hosts[best], -1, 0.0f, 0, 0, 0, 0, 0, 0, 0, false, Served(hosts[best]), -1};
                 Serve(hosts[best]);   // 0.1.3.254
                 if (onTheirWay > 0) --onTheirWay;
                 KeepApart(r);   // 0.1.3.253: before the first placing
