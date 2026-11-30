@@ -3753,7 +3753,7 @@ void Install(const std::string& file) {
 // it). No template yet (no gun hit this session): the health set to 0 instead (no throw).
 // Never the unkillable ones (bosses, nests, tentacles, Guardians); the Ubermorph loses its limbs (0.224).
 namespace repel {
-float meters = 100.0f, force = 40.0f;   // 0.224: RepellantMeters 100
+float meters = 4.0f, force = 40.0f;   // 0.224: RepellantMeters 100; 0.1.3.265: 4 (the user)
 volatile LONG hits = 0, quiet = 0, refused = 0, lines = 0;
 DWORD lastAt = 0;
 alignas(16) unsigned char dd[hitmsg::kTemplateBytes];
@@ -3881,7 +3881,7 @@ void Tick(DWORD now) {
     }
 }
 void Install(const std::string& file) {
-    const int m = static_cast<int>(GetPrivateProfileIntA("Buffs", "RepellantMeters", 100, file.c_str()));   // 0.224: 100 (the user)
+    const int m = static_cast<int>(GetPrivateProfileIntA("Buffs", "RepellantMeters", 4, file.c_str()));   // 0.224: 100; 0.1.3.265: 4 (the user)
     meters = static_cast<float>(m < 1 ? 1 : m > 200 ? 200 : m);
     const int f = static_cast<int>(GetPrivateProfileIntA("Buffs", "RepellantForce", 40, file.c_str()));
     force = static_cast<float>(f < 1 ? 1 : f > 200 ? 200 : f);

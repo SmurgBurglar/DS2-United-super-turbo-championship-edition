@@ -14,7 +14,7 @@ Invulnerable = 2
 MaxAmmo = 4
 Nuke = 2
 BerserkMeleeSpeedPercent = 125
-RepellantMeters = 3
+RepellantMeters = 3, 100
 SuperKinesisRange = 25
 MarkerSkin = 1
 
