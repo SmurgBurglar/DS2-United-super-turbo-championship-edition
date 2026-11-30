@@ -3497,7 +3497,12 @@ void Tick() {
         return;
     }
     if (InterlockedIncrement(&pressLines) <= 300) gate::Event("super kinesis: pressed at a %s %08X, %.1f m", KindName(kind), enemy, distance);
-    if (zoneCheat < 0 && !GrabLikely(me, enemy, kind, distance)) return;   // 0.1.3.260: no kill the grab would miss
+    // 0.1.3.273 (the user: "SK wont grab anything reliably anymore since you fixed it"; the logs: six
+    // presses in a row at a stalker refused for one kinesis object 4 m off the line, crawlers and
+    // slashers the same): the 0.1.3.260 refusal is off; the press's own kinesis pick is held back
+    // instead (pick::OnChoose, PressWillAct), so the grab after the pull or kill takes this enemy's part
+    constexpr bool kRefuseBlocked = false;
+    if (kRefuseBlocked && zoneCheat < 0 && !GrabLikely(me, enemy, kind, distance)) return;
     if (zoneCheat >= 0) {   // the debug menu's zone: that one, from any enemy, the piece into the kinesis
         const uint32_t zone = static_cast<uint32_t>(zoneCheat);
         coop_bot::Vec3 at{};
@@ -3609,7 +3614,10 @@ void Tick() {
     // 0.225 (the user): a Puker loses zones 0, 1 and 2 (head, front limbs), one a pull; a Divider every
     // limb and its head, one a pull, and a leg (zones 3, 4) pulled kills it, which is its split into parts
     const bool puker = kind == coop_bot::EnemyKind::Puker, divider = kind == coop_bot::EnemyKind::DividerCore;
-    if (!pull || (!slasher && !exploder && !brute && !leaper && !puker && !divider)) return;
+    // 0.1.3.273 (the user: "cant pull blades from stalker"; a stalker was never in this list, so a press
+    // at one did nothing): its arms (zones 1, 2), then its legs, one a pull; each zone's joint logged
+    const bool stalker = kind == coop_bot::EnemyKind::Stalker;
+    if (!pull || (!slasher && !exploder && !brute && !leaper && !puker && !divider && !stalker)) return;
     if (divider) {   // its joint map once, to check which zones are its legs
         static bool dumped = false;
         if (!dumped) { dumped = true; int js[4]{}; JointsOfZone(enemy, 3, js, 4, "divider"); }
@@ -3624,9 +3632,9 @@ void Tick() {
     // (26.11.: a pregnant is a slasher of the game's class with another body: its blades are not
     // zones 1 and 2 alone; every limb zone the body has, one a pull)
     static const uint32_t kSlasherZones[] = {1, 2}, kPregnantZones[] = {1, 2, 3, 4, 5, 6, 7, 8, 9}, kExploderZones[] = {3, 4, 0},   // 27.11. (6): zones 1 and 2 are its legs (joints 6, 35); 5 to 9 cut nothing
-                          kBruteZones[] = {1, 2}, kLeaperZones[] = {5}, kPukerZones[] = {0, 1, 2}, kDividerZones[] = {1, 2, 3, 4, 0};
-    const uint32_t* zones = pregnant ? kPregnantZones : slasher ? kSlasherZones : brute ? kBruteZones : leaper ? kLeaperZones : puker ? kPukerZones : divider ? kDividerZones : kExploderZones;
-    const int zoneCount = pregnant ? 9 : slasher || brute ? 2 : leaper ? 1 : divider ? 5 : 3;   // an exploder: zones 3, 4, 0 (its sac); a puker 0, 1, 2
+                          kBruteZones[] = {1, 2}, kLeaperZones[] = {5}, kPukerZones[] = {0, 1, 2}, kDividerZones[] = {1, 2, 3, 4, 0}, kStalkerZones[] = {1, 2, 3, 4};
+    const uint32_t* zones = pregnant ? kPregnantZones : slasher ? kSlasherZones : brute ? kBruteZones : leaper ? kLeaperZones : puker ? kPukerZones : divider ? kDividerZones : stalker ? kStalkerZones : kExploderZones;
+    const int zoneCount = pregnant ? 9 : slasher || brute ? 2 : leaper ? 1 : divider ? 5 : stalker ? 4 : 3;   // an exploder: zones 3, 4, 0 (its sac); a puker 0, 1, 2
     coop_bot::Vec3 cutAt{};
     bool cutAtKnown = false;
     // 27.11. (7): an exploder's sac (zone 6) has no joint by ZoneOfJoint: its own joints, from the
@@ -3696,7 +3704,8 @@ void Tick() {
             if (!(left > 0.0f)) { InterlockedIncrement(&killed); killstats::Note(me, kTkInflictor, enemy); }
             if (InterlockedIncrement(&pressLines) <= 300) gate::Event("super kinesis: Divider %08X leg (zone %u) pulled: %s", enemy, zone, left > 0.0f ? "it still stands" : "dead, so it splits");
         }
-        if (cutNow && (slasher || brute || leaper || exploder || puker || divider)) break;   // one part a pull
+        if (stalker && InterlockedIncrement(&pressLines) <= 300) gate::Event("super kinesis: stalker %08X zone %u (joint %d): %s", enemy, zone, JointOf(enemy, zone), cutNow ? "cut" : "nothing cut");
+        if (cutNow && (slasher || brute || leaper || exploder || puker || divider || stalker)) break;   // one part a pull
         if (InterlockedIncrement(&pressLines) <= 300) gate::Event("super kinesis: %s zone %u is joint %d", KindName(kind), zone, JointOf(enemy, zone));
     }
     if (cutNow) Stagger(enemy, GetTickCount());
@@ -3725,6 +3734,29 @@ void Tick() {
     }
     if (InterlockedIncrement(&pressLines) <= 300)
         gate::Event("super kinesis: %s at %.1f m: %d part(s) cut (zones tried %X)", pregnant ? "pregnant" : KindName(kind), distance, cutNow, mask);
+}
+// 0.1.3.273: whether a press now would be Super Kinesis's (an enemy in its aim that it pulls or kills):
+// then the game's own kinesis pick of that press takes nothing (pick::OnChoose); the grab after the
+// pull or kill (StartRegrab) takes the part or the body. Before, the press's own pick took any blade
+// lying near the aim first ("the grab after the kill took something else ... class 0175CCB0").
+volatile LONG ownPicksHeld = 0;
+bool PressWillAct(uint32_t me) {
+    if (!me || regrabStep || !On(survival_buffs::kSuperKinesis) || (!pull && !killSmall)) return false;
+    coop_bot::EnemyKind kind = coop_bot::EnemyKind::Unknown;
+    float distance = 0.0f;
+    const uint32_t enemy = Target(me, kind, distance);
+    if (!enemy) return false;
+    if (zoneCheat >= 0) return true;
+    using coop_bot::EnemyKind;
+    const bool small = kind == EnemyKind::Pack || kind == EnemyKind::TubeBeetle || kind == EnemyKind::DividerPart;
+    if (small) return killSmall || GrabLivingOn();
+    const bool pulled = kind == EnemyKind::Slasher || kind == EnemyKind::Exploder || kind == EnemyKind::Brute || kind == EnemyKind::Leaper || kind == EnemyKind::Puker ||
+                        kind == EnemyKind::DividerCore || kind == EnemyKind::Stalker;
+    if (!pulled || !pull || !GrabLivingOn()) return false;
+    if (kind == EnemyKind::Slasher && (MaskOf(enemy) & 0x6u) == 0x6u) return false;   // both arms tried: the kinesis as usual
+    if (InterlockedIncrement(&ownPicksHeld) <= 40)
+        gate::Event("super kinesis: the press's own kinesis pick held back (the %s %08X at %.1f m is Super Kinesis's): the grab after it takes its part", KindName(kind), enemy, distance);
+    return true;
 }
 void Install(const std::string& file) {
     bot::humanTkRedirect = RegrabAim;
@@ -3908,6 +3940,7 @@ bool on = true;
 float bladeDamage = 40.0f, bladeBonus = 1000.0f;
 safetyhook::InlineHook chooseHook, priorityHook;
 uint32_t choosing = 0;   // this Isaac's machine is choosing (the priority hook's only caller is the chooser)
+bool holding = false;     // 0.1.3.273: this pick is a Super Kinesis press's own: it takes nothing
 volatile LONG picks = 0, blades = 0, bodies = 0, lines = 0;
 DWORD pickNo = 0;
 uint32_t EntityOfCollidable(uint32_t collidable) {
@@ -3919,6 +3952,7 @@ uint32_t EntityOfCollidable(uint32_t collidable) {
 float __cdecl OnPriority(void* collidable, bool* byAim) {
     float p = priorityHook.ccall<float>(collidable, byAim);
     if (!choosing) return p;
+    if (holding) return -1.0f;   // 0.1.3.273: superk::PressWillAct
     const uint32_t entity = EntityOfCollidable(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(collidable)));
     if (!entity) return p;
     if (!(p >= 0.0f)) return p;
@@ -3965,8 +3999,10 @@ int __fastcall OnChoose(void* sm, void*, void* hits, void* from, void* to) {
     const uint32_t me = LocalCampaignPlayer();
     const bool mine = on && me && !tk::BotMachine(machine) && Read(machine + tk::kSmOwner, &owner, 4) && (owner == me || owner == LocalSlotZeroEntity());
     if (mine) { choosing = machine; ++pickNo; InterlockedIncrement(&picks); }
+    holding = mine && superk::PressWillAct(me);
     const int chosen = chooseHook.thiscall<int>(sm, hits, from, to);
     choosing = 0;
+    holding = false;
     return chosen;
 }
 void Install(FILE* log, const std::string& file) {
