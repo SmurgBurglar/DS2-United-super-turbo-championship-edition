@@ -6378,13 +6378,41 @@ bool Toggle(int crawlerFamily, char* out, size_t size) {
     gate::Event("crawler rider: %s (family %d)", on ? "on" : "off", family);
     return on;
 }
-bool LimbPoint(uint32_t host, int& joint, coop_bot::Vec3& at) {
+// 0.1.3.256 (the user: the crawlers "were offset from the body"; 0.1.3.255's log: placed at a steady
+// height, 1.4 m over the feet or at a ragdoll body's stale spot): the limb's place is its bone in the
+// animated skeleton (the joint map's bone, the entity's own WorldBonePos, vtable +0xA0, as the limb
+// bombs' blast finds it); the ragdoll body (JointWorld, not moved while the enemy is animated) and
+// the back (1.4 m over the feet) only when that cannot be read. `how` says which.
+volatile LONG viaBone = 0, viaBody = 0, viaBack = 0;
+bool LimbPoint(uint32_t host, int& joint, coop_bot::Vec3& at, const char** how = nullptr) {
     if (joint < 0)
         for (uint32_t z : {1u, 2u, 3u, 4u, 5u})
             if ((joint = superk::JointOf(host, z)) >= 0) break;
-    if (joint >= 0 && superk::JointWorld(host, joint, at)) return true;
+    if (joint >= 0) {
+        uint32_t vtable = 0, ragdollAt = 0, healthAt = 0, maps = 0, count = 0, bone = 0, fn = 0;
+        alignas(16) float p[4]{};
+        if (Read(host, &vtable, 4) && bot_sense::ComponentOffsets(host, vtable, ragdollAt, healthAt)) {
+            const uint32_t ragdoll = bot_sense::ComponentAt(host, ragdollAt, bot_sense::kRagdollVtableRva);
+            if (ragdoll && Read(ragdoll + bot_sense::kJointMaps, &maps, 4) && maps && Read(ragdoll + bot_sense::kJointMapCount, &count, 4) &&
+                static_cast<uint32_t>(joint) < count && count <= bot_sense::kMaxJoints && Read(maps + joint * bot_sense::kJointMapSize + bot_sense::kJointBone, &bone, 4) &&
+                bone <= 0xFFFF && Read(vtable + bot_sense::kWorldBonePosSlot, &fn, 4) && fn >= base + 0x1000 && fn < base + gate::kRdataLo &&
+                bot_sense::WorldBonePos(host, fn, bone >> 2, p)) {
+                at = {p[0], p[1], p[2]};
+                InterlockedIncrement(&viaBone);
+                if (how) *how = "bone";
+                return true;
+            }
+        }
+        if (superk::JointWorld(host, joint, at)) {
+            InterlockedIncrement(&viaBody);
+            if (how) *how = "ragdoll body";
+            return true;
+        }
+    }
     if (!bot_sense::Pos(host, at)) return false;   // no limb: on its back
     at.y += 1.4f;
+    InterlockedIncrement(&viaBack);
+    if (how) *how = "back";
     return true;
 }
 bool Riding(uint32_t e) {
@@ -6459,7 +6487,8 @@ void Tick(DWORD now) {
         if (!hostOk) { Free(r, "the carrier died: the crawler goes free"); continue; }
         WriteBytes(r.crawler + gadgets::kTimeMultiplier, &kHold, 4);
         coop_bot::Vec3 at{}, was{};
-        if (!LimbPoint(r.host, r.joint, at)) continue;
+        const char* how = "";
+        if (!LimbPoint(r.host, r.joint, at, &how)) continue;
         if (bot_sense::Pos(r.crawler, was) && r.placed) {
             const float d = coop_bot::Distance(was, at);
             if (d > r.maxDrift) r.maxDrift = d;
@@ -6472,7 +6501,12 @@ void Tick(DWORD now) {
             if (InterlockedIncrement(&moveFails) <= 20) gate::Event("crawler rider: %08X could not be moved onto %08X", r.crawler, r.host);
             continue;
         }
-        if (!r.placed) gate::Event("crawler rider: %08X placed on %08X joint %d at (%.1f %.1f %.1f)", r.crawler, r.host, r.joint, at.x, at.y, at.z);
+        if (!r.placed) {
+            coop_bot::Vec3 feet{};
+            bot_sense::Pos(r.host, feet);
+            gate::Event("crawler rider: %08X placed on %08X joint %d at (%.1f %.1f %.1f), by its %s, %.2f m over the feet", r.crawler, r.host, r.joint, at.x, at.y, at.z, how,
+                        at.y - feet.y);
+        }
         if (now - r.apartAt >= 500) { r.apartAt = now; KeepApart(r); }   // 0.1.3.253
         if (now - r.logAt >= 2000 && InterlockedIncrement(&whereLines) <= 60) {   // 0.1.3.253: where it is against the limb
             r.logAt = now;
@@ -6480,8 +6514,8 @@ void Tick(DWORD now) {
             float tm = 0.0f;
             const bool hc = bot_sense::Pos(r.crawler, c);
             Read(r.crawler + gadgets::kTimeMultiplier, &tm, 4);
-            gate::Event("crawler rider: %08X on %08X: crawler at (%.1f %.1f %.1f), limb at (%.1f %.1f %.1f), %.2f m apart, time %.4f, apart %s, placings %u", r.crawler, r.host,
-                        c.x, c.y, c.z, at.x, at.y, at.z, hc ? coop_bot::Distance(c, at) : -1.0f, tm,
+            gate::Event("crawler rider: %08X on %08X: crawler at (%.1f %.1f %.1f), limb at (%.1f %.1f %.1f) by its %s, %.2f m apart, time %.4f, apart %s, placings %u", r.crawler, r.host,
+                        c.x, c.y, c.z, at.x, at.y, at.z, how, hc ? coop_bot::Distance(c, at) : -1.0f, tm,
                         r.crawlerId && bot::Excludes(r.crawlerCmc, r.hostId) && bot::Excludes(r.hostCmc, r.crawlerId) ? "yes" : "no", r.placed);
         }
         ++r.placed;
