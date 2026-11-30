@@ -3799,11 +3799,17 @@ void Tick(DWORD now) {
         coop_bot::Vec3 at{};
         if (!bot_sense::Pos(e, at) || coop_bot::Distance(at, mine) > meters) continue;
         if (uber) { TearUber(me, e, at, mine, now); continue; }
-        if (k == coop_bot::EnemyKind::DividerPart) {   // 0.1.3.235: alive by the game's check, at most every 2 s
-            const uint32_t phc = hits::FindHealthComponent(e);
-            float ph = 0.0f;
-            const bool alive = (phc && Read(phc + hits::kHealthCurrent, &ph, 4) && ph > 0.0f) || superk::PartAlive(e);
-            if (alive && superk::PartTryDue(e, now, 2000)) superk::KillPart(me, e, "repellant");
+        // 0.1.3.259 (the user chose "Remove them": 0.1.3.258's log: every part took the killing hit,
+        // "health 15 -> 0", and went on living): a Divider part in range is deleted from the world
+        // (the spawn test's DeleteRaw, BaseEntity delete 0x007568B0), counted as a Repellant kill
+        // first. No death animation. At most one try per part every 2 s.
+        if (k == coop_bot::EnemyKind::DividerPart) {
+            if (!superk::PartTryDue(e, now, 2000)) continue;
+            killstats::Note(me, kTkInflictor, e);
+            const bool gone = debugmenu::spawntest::DeleteRaw(e);
+            static volatile LONG partLines = 0;
+            if (InterlockedIncrement(&partLines) <= 40)
+                gate::Event("repellant: divider part %08X at %.1f m %s", e, coop_bot::Distance(at, mine), gone ? "removed from the world" : "could NOT be removed (fault)");
             continue;
         }
         const uint32_t hc = hits::FindHealthComponent(e);
