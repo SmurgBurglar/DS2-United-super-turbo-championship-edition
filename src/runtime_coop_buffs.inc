@@ -4563,6 +4563,208 @@ void Tick(DWORD now) {
     }
 }
 }  // namespace limbglow
+// 0.1.3.248 (the user: "lets make as a test so that a limb of every enemy has a visual effect
+// attached to it and explodes when damaged"; the way chosen over the real cyst pod: an effect plus
+// a blast the mod makes itself). The debug menu's CHEATS row "Limb bombs": every living enemy gets
+// the limb glow's effect (limbglow::cands[0], the first PlayerSettings effect, yellow) on its first
+// limb (zones 1-5), renewed each second as the limb glow test does. The limb's own health
+// (DismemberableHealthComponent +0x1F8, by zone) is watched: when it drops (the limb is hit or cut
+// off) the bomb goes off where the enemy stands:
+//  - the look: the first loaded effect of kBlastNames (found by name in the VFX manager's table,
+//    fxcolor::Find), at the enemy (bone 0xFFFF); none loaded: no picture, the blast still happens;
+//  - the blast: every killable enemy within kRadius (the carrier too) takes the Repellant's killing
+//    hit thrown away from the blast (repel::Strike: the game's hit handler, the hit reaction).
+// Players are not hurt yet, and it runs on this machine only (a test: no co-op sync).
+// Logged: "limb bomb: ..." lines.
+namespace limbbomb {
+bool on = false;
+constexpr float kRadius = 4.0f;
+constexpr int kMax = 64;
+struct Bomb { uint32_t entity = 0, zone = 0; int bone = -1; float zoneHp = 0.0f; limbglow::Glow glow{}; DWORD at = 0; };
+Bomb bombs[kMax]{};
+uint32_t blastGuid[4]{};
+bool blastLooked = false, haveBlast = false;
+char blastName[40] = "";
+volatile LONG armed = 0, blasts = 0, killed = 0, lines = 0;
+const char* const kBlastNames[] = {"emy_pod_explode", "npc_xpldr_explodech", "guardianpod_explode", "forcegun_alt_explode", "flamer_alt_explode"};
+// the blast's look: the first of kBlastNames loaded on this map
+__declspec(noinline) void FindBlast() {
+    blastLooked = true;
+    uint32_t mgr = 0, table = 0, n = 0;
+    if (!Read(base + fxcolor::kVfxManagerRva, &mgr, 4) || !mgr || !Read(mgr, &table, 4) || !table || !Read(mgr + 4, &n, 4) || !n || n > (1u << 20)) return;
+    int best = static_cast<int>(std::size(kBlastNames));
+    __try {
+        for (uint32_t b = 0; b < n; ++b) {
+            uint32_t node = 0;
+            if (!Read(table + b * 4, &node, 4)) break;
+            for (unsigned guard = 0; node && guard < 256; ++guard) {
+                uint32_t data = 0, gp = 0, g[4]{};
+                if (Read(node, &data, 4) && data && Read(data + 0x10, &gp, 4) && gp && Read(gp, g, 16)) {
+                    if (const ds2fx::Effect* e = fxcolor::Find(reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(data))))
+                        for (int i = 0; i < best; ++i)
+                            if (std::strcmp(e->name, kBlastNames[i]) == 0) {
+                                best = i;
+                                std::memcpy(blastGuid, g, 16);
+                                std::snprintf(blastName, sizeof(blastName), "%s", e->name);
+                                haveBlast = true;
+                                break;
+                            }
+                }
+                if (!Read(node + 4, &node, 4)) break;
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    if (haveBlast) gate::Event("limb bomb: the blast looks like %s %08X-%08X-%08X-%08X", blastName, blastGuid[0], blastGuid[1], blastGuid[2], blastGuid[3]);
+    else gate::Event("limb bomb: none of the blast effects is loaded on this map: blasts without a picture");
+}
+// the limb's own health (DismemberableHealthComponent +0x1F8, by zone); false: none to read
+bool ZoneHp(uint32_t entity, uint32_t zone, float& hp) {
+    const uint32_t hc = hits::FindHealthComponent(entity);
+    uint32_t vt = 0;
+    float zones[11]{};
+    if (!hc || !Read(hc, &vt, 4) || vt != base + hits::kDismemberableVtableRva || zone > 10 || !Read(hc + bot_sense::kZoneHealths, zones, sizeof(zones))) return false;
+    hp = std::isfinite(zones[zone]) ? zones[zone] : 0.0f;
+    return true;
+}
+__declspec(noinline) void BlastLook(uint32_t entity) {
+    if (!haveBlast) return;
+    alignas(16) float matrix[16]{};
+    if (!Read(entity + 0x90, matrix, sizeof(matrix))) return;
+    uint32_t out = 0, slot = 0;
+    __try {
+        reinterpret_cast<void*(__cdecl*)(uint32_t*, const uint32_t*, const float*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t)>(base + limbglow::kSpawnFxRva)(
+            &out, blastGuid, matrix, 0xFFFFu, 0u, entity, 0xFFFFu, 0u);
+        reinterpret_cast<void(__thiscall*)(void*, uint32_t*)>(base + limbglow::kSlotAssignRva)(&slot, &out);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        InterlockedIncrement(&limbglow::faults);
+    }
+}
+void Blast(Bomb& b, float was, float now_hp) {
+    const uint32_t me = LocalCampaignPlayer();
+    coop_bot::Vec3 centre{};
+    if (!bot_sense::Pos(b.entity, centre)) return;
+    InterlockedIncrement(&blasts);
+    BlastLook(b.entity);
+    unsigned hit = 0;
+    uint32_t sim = 0;
+    if (me && Read(base + phasing::kSimRva, &sim, 4) && sim)
+        for (uint32_t k = 0; k < 4096; ++k) {
+            uint32_t node = 0;
+            if (!Read(sim + 0x70 + k * 4, &node, 4)) break;
+            for (unsigned guard = 0; node && guard < 64; ++guard) {
+                uint32_t object = 0, vt = 0;
+                coop_bot::Vec3 at{};
+                if (Read(node + 0x40, &object, 4) && object && Read(object, &vt, 4) && !IsPlayerOrNecroEntity(object) && phasing::Alive(object) && bot_sense::Pos(object, at) &&
+                    coop_bot::Distance(at, centre) <= kRadius) {
+                    const coop_bot::EnemyKind kind = bot_sense::KindOf(vt);
+                    const uint32_t hc = hits::FindHealthComponent(object);
+                    float health = 0.0f;
+                    if (repel::Killable(kind) && hc && Read(hc + hits::kHealthCurrent, &health, 4) && health > 0.0f) {
+                        repel::Strike(me, object, kind, centre, at, hc, health);
+                        ++hit;
+                    }
+                }
+                if (!Read(node + 0x34, &node, 4)) break;
+            }
+        }
+    InterlockedExchangeAdd(&killed, static_cast<LONG>(hit));
+    if (InterlockedIncrement(&lines) <= 40)
+        gate::Event("limb bomb: %08X's limb (zone %u) hit, %.0f -> %.0f: blast at (%.1f %.1f %.1f), %u enemy(ies) within %.0f m struck, look %s", b.entity, b.zone, was, now_hp,
+                    centre.x, centre.y, centre.z, hit, kRadius, haveBlast ? blastName : "none");
+}
+void Clear() {
+    for (Bomb& b : bombs) {
+        if (b.glow.slot) limbglow::Stop(b.glow);
+        b = Bomb{};
+    }
+}
+const char* Toggle(char* out, size_t size) {
+    on = !on;
+    Clear();
+    blastLooked = haveBlast = false;
+    if (on) limbglow::Gather();
+    std::snprintf(out, size, "Limb bombs %s", on ? "ON: shoot the glowing limb" : "OFF");
+    gate::Event("limb bomb: %s (effect %08X-%08X, radius %.0f m)", on ? "on" : "off", limbglow::candCount ? limbglow::cands[0].guid[0] : 0u,
+                limbglow::candCount ? limbglow::cands[0].guid[3] : 0u, kRadius);
+    return out;
+}
+void Tick(DWORD now) {
+    if (!on) return;
+    static DWORD at = 0;
+    if (now - at < 100) return;
+    at = now;
+    if (!LocalCampaignPlayer()) { Clear(); blastLooked = haveBlast = false; return; }
+    if (!blastLooked) FindBlast();
+    if (!limbglow::candCount) return;
+    const uint32_t* guid = limbglow::cands[0].guid;
+    // the bombs standing: blown when the limb's health dropped, renewed each second, gone with the enemy
+    for (Bomb& b : bombs) {
+        if (!b.entity) continue;
+        uint32_t vt = 0;
+        if (!Read(b.entity, &vt, 4) || bot_sense::KindOf(vt) == coop_bot::EnemyKind::Unknown || !phasing::Alive(b.entity)) {
+            if (b.glow.slot) limbglow::Stop(b.glow);
+            b = Bomb{};
+            continue;
+        }
+        float hp = 0.0f;
+        if (b.bone >= 0 && ZoneHp(b.entity, b.zone, hp) && hp < b.zoneHp - 0.01f) {
+            const float was = b.zoneHp;
+            if (b.glow.slot) limbglow::Stop(b.glow);
+            Bomb gone = b;
+            b.bone = -1;   // kept (no second bomb on it) until it dies
+            Blast(gone, was, hp);
+            continue;
+        }
+        if (b.bone >= 0 && now - b.at >= 1000) {
+            const uint32_t e = b.entity;
+            if (b.glow.slot) limbglow::Stop(b.glow);
+            if (limbglow::Spawn(b.glow, e, b.bone, guid)) b.at = now;
+            else { b.glow.entity = e; b.at = now; }
+        }
+    }
+    // new enemies get one
+    uint32_t sim = 0;
+    if (!Read(base + phasing::kSimRva, &sim, 4) || !sim) return;
+    for (uint32_t k = 0; k < 4096; ++k) {
+        uint32_t node = 0;
+        if (!Read(sim + 0x70 + k * 4, &node, 4)) break;
+        for (unsigned guard = 0; node && guard < 64; ++guard) {
+            uint32_t object = 0, vt = 0;
+            if (Read(node + 0x40, &object, 4) && object && Read(object, &vt, 4) && bot_sense::KindOf(vt) != coop_bot::EnemyKind::Unknown && !IsPlayerOrNecroEntity(object) &&
+                phasing::Alive(object)) {
+                Bomb* free = nullptr;
+                bool known = false;
+                for (Bomb& b : bombs) {
+                    if (b.entity == object) { known = true; break; }
+                    if (!b.entity && !free) free = &b;
+                }
+                if (!known && free) {
+                    Bomb n{};
+                    n.entity = object;
+                    n.bone = limbglow::LimbBone(object, n.zone);
+                    if (n.bone >= 0 && ZoneHp(object, n.zone, n.zoneHp) && n.zoneHp > 0.0f && limbglow::Spawn(n.glow, object, n.bone, guid)) {
+                        n.at = now;
+                        if (InterlockedIncrement(&armed) <= 20)
+                            gate::Event("limb bomb: on %08X (kind %d), zone %u bone %d, limb health %.0f", object, static_cast<int>(bot_sense::KindOf(vt)), n.zone, n.bone, n.zoneHp);
+                    } else {
+                        if (n.glow.slot) limbglow::Stop(n.glow);
+                        n.bone = -1;   // none for this one (no limb, no limb health): not tried again
+                    }
+                    *free = n;
+                }
+            }
+            if (!Read(node + 0x34, &node, 4)) break;
+        }
+    }
+}
+}  // namespace limbbomb
+// 0.1.3.248: a fault turns the test off
+namespace limbbomb {
+void SafeTick(DWORD now) {
+    __try { Tick(now); } __except (EXCEPTION_EXECUTE_HANDLER) { on = false; gate::Event("limb bomb: a fault: off"); }
+}
+}  // namespace limbbomb
 // 0.1.3.234: the effect probe ([Debug] FxProbe, research, read only). The user wants a buffed
 // player's own effects coloured (red kinesis for Super Kinesis, and stasis, the RIG UI, health, the
 // stasis meter, thrown objects, weapon lasers, the breadcrumbs, the weapon d-pad menu, the visor, the
@@ -6190,6 +6392,7 @@ void Tick(DWORD now) {
     rider::Tick(now);
     beacon::Tick(now);
     fxtest::Tick(now);
+    limbbomb::SafeTick(now);   // 0.1.3.248
     cystmine::Tick(now);   // 0.1.3.240
     curseicons::Tick(now);
     ghostair::Tick(now);

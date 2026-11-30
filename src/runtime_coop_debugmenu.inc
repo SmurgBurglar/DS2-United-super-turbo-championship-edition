@@ -199,6 +199,7 @@ namespace modelscale { void Use(uint32_t player); }   // below: the Model scale 
 namespace rigcolor { extern volatile bool dumpOn; extern volatile LONG dumpCount; const char* DumpToggle(char* out, size_t size); }   // runtime_coop_rigcolor.inc (0.204)
 namespace buffs { namespace curseicons { extern bool running, wanted, storeTest; const char* Start(char* out, size_t size); const char* StoreToggle(char* out, size_t size); } }
 namespace buffs { namespace ghostair { extern bool running; const char* Start(char* out, size_t size); } }
+namespace buffs { namespace limbbomb { extern bool on; const char* Toggle(char* out, size_t size); } }   // runtime_coop_buffs.inc: limb bombs (0.1.3.248)
 namespace buffs { namespace cystmine { bool Ready(); bool Running(); const char* Stick(char* out, size_t size); } }   // runtime_coop_buffs.inc: the cyst mine test (0.1.3.240)
 namespace buffs { namespace fxtest { extern int pick; int Count(); const char* Next(char* out, size_t size); const char* NextColour(char* out, size_t size); const char* ColourName(); } }   // runtime_coop_buffs.inc: the effect test
 namespace debugmenu {
@@ -299,6 +300,13 @@ void UseCheat(int row, uint32_t player) {
         SetStatus(coop_shop::kStatusGood, "God mode %s", god ? "ON" : "OFF");
         Line("god mode %s", god ? "on" : "off");
         return;
+    case coop_debug::kLimbBombs: {   // 0.1.3.248
+        char line[96];
+        buffs::limbbomb::Toggle(line, sizeof(line));
+        SetStatus(coop_shop::kStatusGood, "%s", line);
+        Line("%s", line);
+        return;
+    }
     case coop_debug::kEndlessStasis:   // 0.1.3.244
         if (!bot::stasisEntityHook) { SetStatus(coop_shop::kStatusBad, "Endless stasis: the stasis hook is not in (see the log: stasis_hook=)"); return; }
         bot::endlessStasis = !bot::endlessStasis;
@@ -1611,6 +1619,7 @@ void RowText(int tab, int row, uint32_t player, DWORD now, coop_shop::Row& r, ch
         if (row == coop_debug::kGodMode) std::snprintf(r.right, sizeof(r.right), "%s", god ? "ON" : "OFF");
         else if (row == coop_debug::kInfiniteStasis) std::snprintf(r.right, sizeof(r.right), "%s", infiniteStasis ? "ON" : "OFF");
         else if (row == coop_debug::kEndlessStasis) std::snprintf(r.right, sizeof(r.right), "%s", bot::endlessStasis ? "ON" : "OFF");
+        else if (row == coop_debug::kLimbBombs) std::snprintf(r.right, sizeof(r.right), "%s", buffs::limbbomb::on ? "ON" : "OFF");
         else if (row == coop_debug::kShowEnemies) std::snprintf(r.right, sizeof(r.right), "%s", InterlockedCompareExchange(&marks::showAll, 0, 0) ? "ON" : "OFF");
         else if (row == coop_debug::kZeroG) std::snprintf(r.right, sizeof(r.right), "%s", coop_debug::ZeroGName(static_cast<int>(zeroG)));
         else if (row == coop_debug::kPhasingEnemies) std::snprintf(r.right, sizeof(r.right), "%s", phasing::cheat ? "ON" : "OFF");
@@ -1633,6 +1642,7 @@ void RowText(int tab, int row, uint32_t player, DWORD now, coop_shop::Row& r, ch
         if ((!player && !coop_debug::CheatNeedsNoIsaac(row)) || (row == coop_debug::kVoiceTest && !voices::installed)) r.style = coop_shop::kRowUnavailable;
         std::snprintf(detail, detailSize, "%s", row == coop_debug::kGodMode ? "No damage reaches Isaac's health (scripted deaths still kill)"
                                               : row == coop_debug::kInfiniteStasis ? "The stasis module is refilled twice a second"
+                                              : row == coop_debug::kLimbBombs ? "A glowing limb on every enemy; hit that limb and it blows up (4 m, enemies only; this machine only)"
                                               : row == coop_debug::kEndlessStasis ? "Stasis on an enemy lasts an hour (any stasis: yours, a bot's, Super Stasis); players keep theirs"
                                               : row == coop_debug::kShowEnemies ? "Every living enemy of the level: kind, health, distance (nearest 60)"
                                               : row == coop_debug::kZeroG ? "You only. AUTO: as the map says, ON: zero-G anywhere, OFF: gravity in zero-G rooms"
