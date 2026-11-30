@@ -50,6 +50,8 @@ thread_local uint32_t lastCreatedActor = 0;
 // 0.1.3.281: DS2Survival_SpawnTemplate: while set, a forced spawn looks up this template ID instead of
 // the forced donor's (a character stream's template the catalog does not know: the unused Hunter)
 thread_local const Guid* forcedRawGuid = nullptr;
+// 0.1.3.288: the selection hook's verdict on the last forced spawn (ds2::statusName), for the Hunter swap's log
+thread_local unsigned lastForcedStatus = static_cast<unsigned>(ds2::SelectionStatus::Count);
 // A survival vent spawn drives an MP slasher spawner whose target the catalog
 // skips; the director hands OnLookup that target's record, so the forced
 // donor is rebound to its spawning component like a campaign vent spawn.
@@ -427,6 +429,10 @@ void OnLookup(SafetyHookContext& ctx) {
     SelectionFrame* state = nullptr;
     for (auto& frame : selectionFrames) if (!frame.stack) { state = &frame; break; }
     if (!state) { InterlockedIncrement(&frameOverflows); refuseForced(); return; }
+    struct NoteForced {   // 0.1.3.288: whatever way this returns, a forced spawn's verdict is kept
+        SelectionFrame* s;
+        ~NoteForced() { if (s && forcedDonorIndex < pool.size()) lastForcedStatus = s->status; }
+    } noteForced{state};
     *state = {};
     state->stack = ctx.esp;
     // Only an enemy the catalog knows is refused; props and pickups of the level still come.

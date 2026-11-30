@@ -1501,23 +1501,25 @@ void SwappedTick() {
     rule.hasPosition = true;
     std::copy(a.pos, a.pos + 3, rule.position);
     rule.arrival = ds2::ExtraArrival::Direct;
+    lastForcedStatus = static_cast<unsigned>(ds2::SelectionStatus::Count);
     const bool made = DriveForcedSpawn(spawner, rule, donor);
     const uint32_t actor = made ? lastCreatedActor : 0;
     InterlockedExchange(&rawResult, actor ? static_cast<LONG>(actor) : -1);
     swapRestoreAt = GetTickCount() + 3000;
-    std::snprintf(text, sizeof(text), "swap: %u spot(s) written, the spawn through spawner %08X: %s (actor %08X)", static_cast<unsigned>(swapSpots.size()), static_cast<unsigned>(spawner),
-                  made ? "made" : "NOT made", actor);
+    std::snprintf(text, sizeof(text), "swap: %u spot(s) written, the spawn through spawner %08X: %s (actor %08X, selection %s)", static_cast<unsigned>(swapSpots.size()), static_cast<unsigned>(spawner),
+                  made ? "made" : "NOT made", actor, lastForcedStatus < static_cast<unsigned>(ds2::SelectionStatus::Count) ? ds2::statusName(lastForcedStatus) : "the hook never ran");
     placement::Queue(text);
     if (!made) {
         // 0.1.3.287 (0.1.3.286 in chapter 6: only the stream ID found, the spawn NOT made): the IDs back at
         // once, and the same spawn without the swap as a control (is it the swap or the spawner?)
         SwapRestore("the swapped spawn was not made");
+        lastForcedStatus = static_cast<unsigned>(ds2::SelectionStatus::Count);
         const bool control = DriveForcedSpawn(spawner, rule, donor);
         const uint32_t cactor = control ? lastCreatedActor : 0;
         InterlockedExchange(&rawControl, static_cast<LONG>(cactor));
         if (cactor) InterlockedExchange(&rawResult, -3);
-        std::snprintf(text, sizeof(text), "swap: control, an ordinary Ubermorph through the same spawner: %s (actor %08X)", control ? "made: the swap stopped it" : "NOT made either: the spawner",
-                      cactor);
+        std::snprintf(text, sizeof(text), "swap: control, an ordinary Ubermorph through the same spawner: %s (actor %08X, selection %s)", control ? "made: the swap stopped it" : "NOT made either: the spawner",
+                      cactor, lastForcedStatus < static_cast<unsigned>(ds2::SelectionStatus::Count) ? ds2::statusName(lastForcedStatus) : "the hook never ran");
         placement::Queue(text);
     }
 }
