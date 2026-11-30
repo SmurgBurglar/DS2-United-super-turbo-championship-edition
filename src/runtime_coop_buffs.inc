@@ -6233,6 +6233,7 @@ using SpawnResultFn = int(__cdecl*)();
 SpawnTemplateFn spawnFn = nullptr;
 SpawnResultFn resultFn = nullptr;
 SpawnTemplateFn swapFn = nullptr;   // 0.1.3.285: DS2Survival_SpawnSwapped
+SpawnResultFn controlFn = nullptr;   // 0.1.3.287: DS2Survival_SpawnControl
 // 0.1.3.285: the stream holds no enemy template (0.1.3.282/283: every ID a prop), so an Ubermorph is
 // spawned with its record's model and model-stream IDs swapped for the Hunter's (the DS2 Debug Menu's
 // table: UBERMORPH 32CB0923-34B8135D / 32CB092B-CDEF8A88 SMOLEN10, HUNTER TROSIN16 / WREDE204)
@@ -6324,6 +6325,7 @@ void LookUp() {
         spawnFn = reinterpret_cast<SpawnTemplateFn>(GetProcAddress(observer, "DS2Survival_SpawnTemplate"));
         resultFn = reinterpret_cast<SpawnResultFn>(GetProcAddress(observer, "DS2Survival_SpawnTemplateResult"));
         swapFn = reinterpret_cast<SpawnTemplateFn>(GetProcAddress(observer, "DS2Survival_SpawnSwapped"));
+        controlFn = reinterpret_cast<SpawnResultFn>(GetProcAddress(observer, "DS2Survival_SpawnControl"));
     }
 }
 void Describe(uint32_t o, const char* what) {
@@ -6451,7 +6453,11 @@ void Tick(DWORD now) {
             if (r > 0) kept = Took(static_cast<uint32_t>(r), "an Ubermorph with the Hunter's model");
             // 0.1.3.286: no fallback to the stream's own IDs any more (0.1.3.285: crash 22624 at exe+376787 on the
             // way to the main menu after those props went through a level spawner)
-            else gate::Event("hunter test: the swapped Ubermorph was not made (result %d: -2 the Ubermorph's IDs not found in its record, -1 refused; see DS2Randomizer.log 'swap:')", r);
+            else if (r == -3 && controlFn) {   // 0.1.3.287: the control was made: shown in the log, then removed
+                const uint32_t c = static_cast<uint32_t>(controlFn());
+                Describe(c, "control (an ordinary Ubermorph, the same spawner):");
+                gate::Event("hunter test: so the swap stopped the spawn; the control %s", c && debugmenu::spawntest::DeleteRaw(c) ? "removed" : "NOT removed");
+            } else gate::Event("hunter test: the swapped Ubermorph was not made (result %d: -2 the Ubermorph's IDs not found in its record, -1 refused, the control not made either; see DS2Randomizer.log 'swap:')", r);
             return;
         }
         if (r > 0) kept = Took(static_cast<uint32_t>(r), "through a level spawner");

@@ -1267,6 +1267,8 @@ extern "C" __declspec(dllexport) int __cdecl DS2Survival_SpawnSwapped(const uint
     QueueSwapped(ids, pos);
     return 1;
 }
+// 0.1.3.287: the control spawn's actor after a swapped spawn that was not made (result -3), 0 none
+extern "C" __declspec(dllexport) int __cdecl DS2Survival_SpawnControl() { return static_cast<int>(InterlockedCompareExchange(&rawControl, 0, 0)); }
 extern "C" __declspec(dllexport) int __cdecl DS2Survival_SpawnTemplateResult() { return static_cast<int>(InterlockedCompareExchange(&rawResult, 0, 0)); }
 extern "C" __declspec(dllexport) int __cdecl DS2Survival_Admin(int command, int value) {
     return survival_rt::admin::Queue(command, value) ? 1 : 0;

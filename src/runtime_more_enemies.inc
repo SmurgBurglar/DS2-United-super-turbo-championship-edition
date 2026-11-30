@@ -1373,6 +1373,7 @@ void RawTemplateTick() {
 struct SwapAsk { Guid from[2], to[2]; float pos[3]; };
 std::vector<SwapAsk> swapAsks;
 struct SwapSpot { uint32_t at; Guid was, now; };
+volatile LONG rawControl = 0;   // 0.1.3.287: the control spawn's actor (DS2Survival_SpawnControl)
 std::vector<SwapSpot> swapSpots;
 DWORD swapRestoreAt = 0;
 void QueueSwapped(const uint32_t* ids, const float* pos) {
@@ -1385,6 +1386,27 @@ void QueueSwapped(const uint32_t* ids, const float* pos) {
     std::lock_guard<std::mutex> guard(rawLock);
     swapAsks.push_back(a);
     InterlockedExchange(&rawResult, 0);
+}
+// 0.1.3.287: where else the IDs are: every pointer in the first 0x400 bytes of `region` followed one step,
+// 0x400 bytes there read; hits are logged, nothing written
+void SwapSeek(uint32_t region, const char* what, const SwapAsk& a, char* text, size_t size) {
+    uint32_t ptrs[0x100]{};
+    if (region < 0x10000 || !Read(region, ptrs, sizeof(ptrs))) return;
+    unsigned hits = 0;
+    for (unsigned i = 0; i < 0x100 && hits < 12; ++i) {
+        const uint32_t p = ptrs[i];
+        if (p < 0x10000 || p == region) continue;
+        unsigned char buf[0x400 + 16];
+        if (!Read(p, buf, sizeof(buf))) continue;
+        for (uint32_t o = 0; o + 16 <= sizeof(buf); o += 4)
+            for (int k = 0; k < 2; ++k)
+                if (std::memcmp(buf + o, a.from[k].data(), 16) == 0 && hits < 12) {
+                    ++hits;
+                    std::snprintf(text, size, "swap: seek: %s +%03X -> %08X +%03X holds the Ubermorph's %s ID (logged only)", what, i * 4, p, o, k ? "stream" : "model");
+                    placement::Queue(text);
+                }
+    }
+    if (!hits) { std::snprintf(text, size, "swap: seek: no ID one pointer away from the %s", what); placement::Queue(text); }
 }
 unsigned SwapScan(uint32_t region, const char* what, const SwapAsk& a, char* text, size_t size) {
     if (region < 0x10000) return 0;
@@ -1463,6 +1485,10 @@ void SwappedTick() {
     unsigned found = SwapScan(info.record, "record", a, text, sizeof(text));
     found += SwapScan(info.attributes, "attributes", a, text, sizeof(text));
     found += SwapScan(info.componentSet, "components", a, text, sizeof(text));
+    SwapSeek(info.record, "record", a, text, sizeof(text));   // 0.1.3.287: where the model ID is
+    SwapSeek(info.attributes, "attributes", a, text, sizeof(text));
+    SwapSeek(info.componentSet, "components", a, text, sizeof(text));
+    InterlockedExchange(&rawControl, 0);
     if (swapSpots.empty()) {
         InterlockedExchange(&rawResult, -2);
         std::snprintf(text, sizeof(text), "swap: the Ubermorph's IDs were found %u time(s), none written: no spawn", found);
@@ -1482,6 +1508,18 @@ void SwappedTick() {
     std::snprintf(text, sizeof(text), "swap: %u spot(s) written, the spawn through spawner %08X: %s (actor %08X)", static_cast<unsigned>(swapSpots.size()), static_cast<unsigned>(spawner),
                   made ? "made" : "NOT made", actor);
     placement::Queue(text);
+    if (!made) {
+        // 0.1.3.287 (0.1.3.286 in chapter 6: only the stream ID found, the spawn NOT made): the IDs back at
+        // once, and the same spawn without the swap as a control (is it the swap or the spawner?)
+        SwapRestore("the swapped spawn was not made");
+        const bool control = DriveForcedSpawn(spawner, rule, donor);
+        const uint32_t cactor = control ? lastCreatedActor : 0;
+        InterlockedExchange(&rawControl, static_cast<LONG>(cactor));
+        if (cactor) InterlockedExchange(&rawResult, -3);
+        std::snprintf(text, sizeof(text), "swap: control, an ordinary Ubermorph through the same spawner: %s (actor %08X)", control ? "made: the swap stopped it" : "NOT made either: the spawner",
+                      cactor);
+        placement::Queue(text);
+    }
 }
 
 void ResetExtraAreas() {
