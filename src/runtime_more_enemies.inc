@@ -1465,13 +1465,17 @@ void SwappedTick() {
     size_t donor = SIZE_MAX;
     ds2::native::SpawnInfo32 info{};
     unsigned hunters = 0;
-    for (size_t i = 0; i < pool.size() && donor == SIZE_MAX && manager; ++i) {
-        if (pool[i].family != "Hunter" || !ds2::directContext(pool[i].context)) continue;
-        ++hunters;
-        ds2::native::SpawnInfo32 probe{};
-        SwapLookup(manager, pool[i].guid, probe);
-        if (probe.record || probe.attributes) { donor = i; info = probe; }
-    }
+    // 0.1.3.289 (0.1.3.288's log: "invalid_donor" for the level's own Ubermorph, 4FCB0C2B...MARINELL, swapped or
+    // not; the DS2 Debug Menu: "already belongs to this level"): the pool's own copy (privateTemplate, the boss
+    // donor 4FCB0C2B-E261A03C RNDM POOL) first, a level's record only when the pool has none
+    for (int pass = 0; pass < 2 && donor == SIZE_MAX; ++pass)
+        for (size_t i = 0; i < pool.size() && donor == SIZE_MAX && manager; ++i) {
+            if (pool[i].family != "Hunter" || !ds2::directContext(pool[i].context) || pool[i].privateTemplate != (pass == 0)) continue;
+            ++hunters;
+            ds2::native::SpawnInfo32 probe{};
+            SwapLookup(manager, pool[i].guid, probe);
+            if (probe.record || probe.attributes) { donor = i; info = probe; }
+        }
     const uintptr_t spawner = donor == SIZE_MAX ? 0 : SpawnerForAreaRule();
     if (!spawner || !manager) {
         InterlockedExchange(&rawResult, -1);
@@ -1479,7 +1483,7 @@ void SwappedTick() {
         placement::Queue(text);
         return;
     }
-    std::snprintf(text, sizeof(text), "swap: donor %s %08X-%08X-%08X-%08X: record %08X attributes %08X components %08X", pool[donor].family.c_str(), pool[donor].guid[0], pool[donor].guid[1],
+    std::snprintf(text, sizeof(text), "swap: donor %s%s %08X-%08X-%08X-%08X: record %08X attributes %08X components %08X", pool[donor].family.c_str(), pool[donor].privateTemplate ? " (the pool's copy)" : " (the level's own)", pool[donor].guid[0], pool[donor].guid[1],
                   pool[donor].guid[2], pool[donor].guid[3], info.record, info.attributes, info.componentSet);
     placement::Queue(text);
     unsigned found = SwapScan(info.record, "record", a, text, sizeof(text));
