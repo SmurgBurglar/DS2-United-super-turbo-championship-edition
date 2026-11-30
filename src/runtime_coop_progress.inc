@@ -232,6 +232,16 @@ int LocalGun(const void* damage, bool* local) {
     *local = true;
     uint32_t inflictor = 0;
     if (!Read(reinterpret_cast<uintptr_t>(damage) + 0x94, &inflictor, 4)) return -1;
+    // 0.1.3.264 (the user: "kills with the hand cannon cause the contact beam to level up"): the Hand
+    // Cannon's hits carry the Contact Beam's inflictor bit (0x200); with the Hand Cannon in Isaac's hands
+    // (class Gun, the base vtable, player +0xCEC) a hit names no gun: no level, no level damage
+    uint32_t ref = 0, vt = 0;
+    if (Read(isaac + bot::kActiveItem, &ref, 4) && ref >= 0x10010 && Read(ref - 0x10, &vt, 4) &&
+        vt == static_cast<uint32_t>(base) + coop_shop::kGuns[coop_shop::kHandCannon].vtableRva) {
+        static volatile LONG cannonHits = 0;
+        if (InterlockedIncrement(&cannonHits) <= 5) gate::Event("progress: a Hand Cannon hit (inflictor %08X) counts for no weapon level", inflictor);
+        return -1;
+    }
     return cp::GunByInflictor(inflictor);
 }
 bool VictimCounts(uint32_t component, uint32_t* entity) {
