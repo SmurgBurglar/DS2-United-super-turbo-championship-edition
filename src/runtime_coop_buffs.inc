@@ -6383,6 +6383,19 @@ void Arrived() {
     float heading = 0.0f, pitch = 0.0f;
     if (bot::AimAngles(me, bot::kGunAim, heading, pitch)) { const auto d = bot::Direction(heading, 0.0f); fwd[0] = d.x; fwd[1] = d.y; fwd[2] = d.z; }
     spot[0] = mp[0] + fwd[0] * 5.0f; spot[1] = mp[1] + 0.1f; spot[2] = mp[2] + fwd[2] * 5.0f;
+    {   // 0.1.3.293 (the user: "it always spawns at the same angle from me", into a wall): where the crosshair points,
+        // 1.5 m back toward Isaac, at his height (the aim angles can be far off, superk's note)
+        uint32_t cpa = 0;
+        float cp[3]{};
+        if (Read(base + bot::kCenterPointRva, &cpa, 4) && cpa && Read(cpa + bot::kCenterPoint, cp, sizeof(cp)) && std::isfinite(cp[0]) && std::isfinite(cp[2])) {
+            const float dx = cp[0] - mp[0], dz = cp[2] - mp[2], d = std::sqrt(dx * dx + dz * dz);
+            if (d > 2.5f && d < 60.0f) {
+                const float k = (d - 1.5f) / d;
+                spot[0] = mp[0] + dx * k; spot[1] = mp[1] + 0.1f; spot[2] = mp[2] + dz * k;
+                gate::Event("hunter test: the spot is where the crosshair points, %.1f m away (1.5 m short of it)", d - 1.5f);
+            } else gate::Event("hunter test: the crosshair point is %.1f m away: 5 m along the aim instead", d);
+        }
+    }
     LookUp();
     if (swapFn && swapFn(kSwapIds, spot) == 1) {   // 0.1.3.285: an Ubermorph wearing the Hunter
         swapping = asked = true;

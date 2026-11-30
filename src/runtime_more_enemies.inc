@@ -1427,12 +1427,10 @@ unsigned SwapPoolRefs(uint32_t region, const char* what, const Guid& donorGuid, 
         const bool resolves = probe.record || probe.attributes;
         const uint32_t at = region + o;
         bool ok = false;
-        if (resolves) {
-            ok = Writable(at, 16) && WriteBytes(at, toModel.data(), 16);
-            if (ok) { swapSpots.push_back(SwapSpot{at, g, toModel}); ++written; }
-        }
-        std::snprintf(text, size, "swap: %s +%04X: pool ID %08X-%08X RNDM POOL %s%s", what, o, g[0], g[1], resolves ? "resolves" : "does not resolve",
-                      resolves ? (ok ? ": taken for the model reference, the Hunter's model written" : ": NOT writable") : "");
+        // 0.1.3.293: logged only again (0.1.3.292 wrote the Hunter's model over four of them: the look stayed the
+        // Ubermorph's, and they may be its drops or parts)
+        (void)toModel; (void)at; (void)ok;
+        std::snprintf(text, size, "swap: %s +%04X: pool ID %08X-%08X RNDM POOL %s (logged only)", what, o, g[0], g[1], resolves ? "resolves" : "does not resolve");
         placement::Queue(text);
     }
     return written;
