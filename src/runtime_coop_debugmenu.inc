@@ -1642,8 +1642,8 @@ int RowCount(int tab) {
     case coop_debug::kWeapons: return coop_shop::kGunCount;
     case coop_debug::kSupplies: return SupplyCount();
     case coop_debug::kSuits: return bot::kSuitKinds;
-    case coop_debug::kCheats: return coop_debug::kCheatCount;
-    case coop_debug::kGameplay: return coop_debug::kCurseRows;
+    case coop_debug::kCheats: return coop_debug::kCheatTabRows;   // 0.1.3.284: the power-ups are on GAMEPLAY
+    case coop_debug::kGameplay: return coop_debug::kCurseRows + coop_debug::kPowerRows;   // 0.1.3.284: + the power-ups
     case coop_debug::kHost: return coop_debug::kHostRowCount;
     case coop_debug::kTest: spawntest::ScanIfNew(); return spawntest::Rows();
     default: return 0;
@@ -1727,6 +1727,10 @@ void RowText(int tab, int row, uint32_t player, DWORD now, coop_shop::Row& r, ch
                                               : "Applied at once");
         return;
     case coop_debug::kGameplay: {
+        if (row >= coop_debug::kCurseRows) {   // 0.1.3.284: a power-up row, as it was on CHEATS
+            RowText(coop_debug::kCheats, coop_debug::kPowerMaxAmmo + (row - coop_debug::kCurseRows), player, now, r, detail, detailSize);
+            return;
+        }
         const int curse = row + 1;
         char lv[24];
         CurseLevelText(curse, static_cast<int>(escalation::curselevel::Get(curse)), lv, sizeof(lv));
@@ -1871,7 +1875,8 @@ void Use(uint32_t player, DWORD now) {
         UseCheat(row, player);
         return;
     case coop_debug::kGameplay:
-        StepCurseLevel(row + 1, 1);
+        if (row >= coop_debug::kCurseRows) UseCheat(coop_debug::kPowerMaxAmmo + (row - coop_debug::kCurseRows), player);   // 0.1.3.284: a power-up
+        else StepCurseLevel(row + 1, 1);
         return;
     case coop_debug::kHost:
         UseHost(row, player, now);
@@ -1977,7 +1982,7 @@ void TickInner() {
     if ((f.pageUp || f.pageDown) && tab == coop_debug::kLevels) cursor.row[tab] = coop_debug::ChapterJump(cursor.row[tab], f.pageDown ? 1 : -1);
     else if ((f.pageUp || f.pageDown) && tab == coop_debug::kHost && coop_debug::HostRowHasValue(cursor.row[tab]))
         coop_debug::StepHostValue(hostValues, cursor.row[tab], (f.pageDown ? 1 : -1) * ((GetAsyncKeyState(VK_SHIFT) & 0x8000) ? 5 : 1), familyCount);
-    else if ((f.pageUp || f.pageDown) && tab == coop_debug::kGameplay) StepCurseLevel(cursor.row[tab] + 1, f.pageDown ? 1 : -1);   // 0.1.3.272
+    else if ((f.pageUp || f.pageDown) && tab == coop_debug::kGameplay && cursor.row[tab] < coop_debug::kCurseRows) StepCurseLevel(cursor.row[tab] + 1, f.pageDown ? 1 : -1);   // 0.1.3.272
     else if (f.pageUp || f.pageDown) coop_debug::StepRow(cursor, f.pageDown ? kRowsShown : -kRowsShown, count);
     // The view's rows start at the tab's top row.
     if (f.hoverRow >= 0 && cursor.top[tab] + f.hoverRow < count) cursor.row[tab] = cursor.top[tab] + f.hoverRow;

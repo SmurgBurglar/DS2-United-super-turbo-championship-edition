@@ -78,12 +78,17 @@ inline int EveryoneCommandFor(int row) {
 
 enum Cheat : int {
     kGodMode, kInfiniteStasis, kShowEnemies, kZeroG, kPhasingEnemies, kTwitchyEnemies, kFullHealth, kRefillStasis, kAddCredits, kAddNodes,
-    kPowerMaxAmmo, kPowerNuke, kPowerDoublePoints, kPowerInvulnerable, kPowerHandCannon, kPowerBerserk, kPowerSuperKinesis, kPowerChaos, kPowerCloak, kPowerRepellant, kSuperKinesisZone, kModelScale, kEndlessStasis, kCheatCount
+    kSuperKinesisZone, kModelScale, kEndlessStasis,
+    // 0.1.3.284 (the user: "move powerups into the ingame gameplay tab"): the power-ups come last; the
+    // CHEATS tab shows the rows before them, the GAMEPLAY tab them after its curse rows
+    kPowerMaxAmmo, kPowerNuke, kPowerDoublePoints, kPowerInvulnerable, kPowerHandCannon, kPowerBerserk, kPowerSuperKinesis, kPowerChaos, kPowerCloak, kPowerRepellant, kCheatCount
 };
+constexpr int kCheatTabRows = kPowerMaxAmmo, kPowerRows = kCheatCount - kPowerMaxAmmo;
 inline const char* CheatName(int c) {
     static const char* const kNames[kCheatCount] = {"God mode", "Infinite stasis", "Show all enemies", "Zero G", "Phasing enemies", "Twitchy enemies", "Full health", "Refill stasis", "Add credits", "Add power nodes",
+                                                    "Super Kinesis zone", "Model scale (enemy in the aim)", "Endless stasis",
                                                     "Power-up: Endless Mag", "Power-up: Super Stasis", "Power-up: Double Points", "Power-up: Invulnerable",
-                                                    "Power-up: Hand Cannon", "Power-up: Berserk", "Power-up: Super Kinesis", "Power-up: Chaos", "Power-up: See No Evil", "Power-up: Repellant", "Super Kinesis zone", "Model scale (enemy in the aim)", "Endless stasis"};
+                                                    "Power-up: Hand Cannon", "Power-up: Berserk", "Power-up: Super Kinesis", "Power-up: Chaos", "Power-up: See No Evil", "Power-up: Repellant"};
     return c >= 0 && c < kCheatCount ? kNames[c] : "?";
 }
 // The power-up rows: the buff (survival_buffs.h numbers), 0 for any other row. The director gives it

@@ -85,6 +85,9 @@ void Cursoring() {
     // the power-up rows: each names its buff (survival_buffs.h numbers), the others none
     assert(CheatBuff(kPowerMaxAmmo) == 1 && CheatBuff(kPowerNuke) == 2 && CheatBuff(kPowerDoublePoints) == 3 && CheatBuff(kPowerInvulnerable) == 4 &&
            CheatBuff(kPowerHandCannon) == 6 && CheatBuff(kPowerBerserk) == 5 && CheatBuff(kPowerSuperKinesis) == 7);
+    // 0.1.3.284: the power-ups are the last rows (the GAMEPLAY tab's), every row before them a CHEATS one
+    for (int c = 0; c < kCheatCount; ++c) assert((CheatBuff(c) != 0) == (c >= kCheatTabRows));
+    assert(kPowerRows == 10 && kCheatTabRows + kPowerRows == kCheatCount);
     for (int c = 0; c < kCheatCount; ++c) {
         assert(std::strcmp(CheatName(c), "?") != 0);
         assert((CheatBuff(c) != 0) == (std::strncmp(CheatName(c), "Power-up: ", 10) == 0));
