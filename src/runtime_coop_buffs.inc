@@ -4581,12 +4581,12 @@ bool on = false;
 constexpr uint32_t kGlow[4] = {0x27CAAD95u, 0x27CAAD95u, 0x27CAAD95u, 0x84DC8A31u};   // 0.1.3.249: the effect test's effect 18 (cands[0] showed nothing)
 constexpr float kRadius = 4.0f;
 constexpr int kMax = 64;
-struct Bomb { uint32_t entity = 0, zone = 0; int bone = -1; float zoneHp = 0.0f; limbglow::Glow glow{}; DWORD at = 0; };
+struct Bomb { uint32_t entity = 0, zone = 0; int bone = -1; float zoneHp = 0.0f; limbglow::Glow glow{}; DWORD at = 0; };   // bone: the raw value (index << 2, 0.1.3.250)
 Bomb bombs[kMax]{};
 uint32_t blastGuid[4]{};
 bool blastLooked = false, haveBlast = false;
 char blastName[40] = "";
-volatile LONG armed = 0, blasts = 0, killed = 0, lines = 0;
+volatile LONG armed = 0, blasts = 0, killed = 0, lines = 0, noLimb = 0;
 const char* const kBlastNames[] = {"emy_pod_explode", "npc_xpldr_explodech", "guardianpod_explode", "forcegun_alt_explode", "flamer_alt_explode"};
 // the blast's look: the first of kBlastNames loaded on this map
 __declspec(noinline) void FindBlast() {
@@ -4628,25 +4628,78 @@ bool ZoneHp(uint32_t entity, uint32_t zone, float& hp) {
     hp = std::isfinite(zones[zone]) ? zones[zone] : 0.0f;
     return true;
 }
-__declspec(noinline) void BlastLook(uint32_t entity) {
-    if (!haveBlast) return;
+// 0.1.3.250 (the user: "the light did not align to the explosive spot", "the leaper did not seem to
+// have a spot at all"): the bone goes to the effect spawn as the game keeps it in a joint map (index
+// << 2, as the effect test does and the game's own WorldBonePos takes it; limbglow::LimbBone's
+// index >> 2 put the light on another bone), the effect's matrix is the entity's +0x90 (the effect
+// test's), and every zone with a joint and limb health is tried (1-9, then the head), not only the
+// first of 1-5 with a joint (a leaper's had no limb health: no bomb at all).
+int PickLimb(uint32_t entity, uint32_t& zoneOut, float& hpOut) {
+    static const uint32_t kZones[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 0};
+    uint32_t vtable = 0, ragdollAt = 0, healthAt = 0, maps = 0, count = 0;
+    if (!Read(entity, &vtable, 4) || !bot_sense::ComponentOffsets(entity, vtable, ragdollAt, healthAt)) return -1;
+    const uint32_t ragdoll = bot_sense::ComponentAt(entity, ragdollAt, bot_sense::kRagdollVtableRva);
+    if (!ragdoll || !Read(ragdoll + bot_sense::kJointMaps, &maps, 4) || !maps || !Read(ragdoll + bot_sense::kJointMapCount, &count, 4) || !count ||
+        count > bot_sense::kMaxJoints)
+        return -1;
+    for (uint32_t z : kZones) {
+        const int joint = superk::JointOf(entity, z);
+        uint32_t bone = 0;
+        float hp = 0.0f;
+        if (joint < 0 || static_cast<uint32_t>(joint) >= count || !Read(maps + joint * bot_sense::kJointMapSize + bot_sense::kJointBone, &bone, 4) || bone > 0xFFFF) continue;
+        if (!ZoneHp(entity, z, hp) || !(hp > 0.0f)) continue;
+        zoneOut = z;
+        hpOut = hp;
+        return static_cast<int>(bone);
+    }
+    return -1;
+}
+// an effect on the entity at a bone (raw value), the effect test's way (fxtest::Put)
+__declspec(noinline) bool FxOn(limbglow::Glow& g, uint32_t entity, uint32_t bone, const uint32_t* guid) {
     alignas(16) float matrix[16]{};
-    if (!Read(entity + 0x90, matrix, sizeof(matrix))) return;
-    uint32_t out = 0, slot = 0;
+    if (!Read(entity + 0x90, matrix, sizeof(matrix))) return false;
+    uint32_t out = 0;
+    g = limbglow::Glow{};
     __try {
         reinterpret_cast<void*(__cdecl*)(uint32_t*, const uint32_t*, const float*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t)>(base + limbglow::kSpawnFxRva)(
-            &out, blastGuid, matrix, 0xFFFFu, 0u, entity, 0xFFFFu, 0u);
-        reinterpret_cast<void(__thiscall*)(void*, uint32_t*)>(base + limbglow::kSlotAssignRva)(&slot, &out);
+            &out, guid, matrix, bone, 0u, entity, bone, 0u);
+        reinterpret_cast<void(__thiscall*)(void*, uint32_t*)>(base + limbglow::kSlotAssignRva)(&g.slot, &out);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         InterlockedIncrement(&limbglow::faults);
+        g = limbglow::Glow{};
+        return false;
     }
+    g.entity = entity;
+    return g.slot != 0;
+}
+// the blast's look at the limb; its slot is kept a while (Blasted) so the game does not drop it
+limbglow::Glow blastFx[16]{};
+DWORD blastFxAt[16]{};
+unsigned blastFxNext = 0;
+volatile LONG looks = 0, lookFails = 0;
+void BlastLook(uint32_t entity, uint32_t bone) {
+    if (!haveBlast) return;
+    const unsigned i = blastFxNext++ % 16;
+    if (blastFx[i].slot) limbglow::Stop(blastFx[i]);
+    if (FxOn(blastFx[i], entity, bone, blastGuid)) { blastFxAt[i] = GetTickCount(); InterlockedIncrement(&looks); }
+    else InterlockedIncrement(&lookFails);
+}
+// where the limb is now (its bone's world position); false: not readable
+bool LimbPos(uint32_t entity, uint32_t bone, coop_bot::Vec3& at) {
+    uint32_t vt = 0, fn = 0;
+    alignas(16) float p[4]{};
+    if (!Read(entity, &vt, 4) || !Read(vt + bot_sense::kWorldBonePosSlot, &fn, 4) || fn < base + 0x1000 || fn >= base + gate::kRdataLo) return false;
+    if (!bot_sense::WorldBonePos(entity, fn, bone >> 2, p)) return false;
+    at = {p[0], p[1], p[2]};
+    return true;
 }
 void Blast(Bomb& b, float was, float now_hp) {
     const uint32_t me = LocalCampaignPlayer();
     coop_bot::Vec3 centre{};
-    if (!bot_sense::Pos(b.entity, centre)) return;
+    const bool atLimb = b.bone >= 0 && LimbPos(b.entity, static_cast<uint32_t>(b.bone), centre);   // 0.1.3.250: the limb, else the feet
+    if (!atLimb && !bot_sense::Pos(b.entity, centre)) return;
     InterlockedIncrement(&blasts);
-    BlastLook(b.entity);
+    if (b.bone >= 0) BlastLook(b.entity, static_cast<uint32_t>(b.bone));
     unsigned hit = 0;
     uint32_t sim = 0;
     if (me && Read(base + phasing::kSimRva, &sim, 4) && sim)
@@ -4671,10 +4724,11 @@ void Blast(Bomb& b, float was, float now_hp) {
         }
     InterlockedExchangeAdd(&killed, static_cast<LONG>(hit));
     if (InterlockedIncrement(&lines) <= 40)
-        gate::Event("limb bomb: %08X's limb (zone %u) hit, %.0f -> %.0f: blast at (%.1f %.1f %.1f), %u enemy(ies) within %.0f m struck, look %s", b.entity, b.zone, was, now_hp,
-                    centre.x, centre.y, centre.z, hit, kRadius, haveBlast ? blastName : "none");
+        gate::Event("limb bomb: %08X's limb (zone %u) hit, %.0f -> %.0f: blast at the %s (%.1f %.1f %.1f), %u enemy(ies) within %.0f m struck, look %s (%ld shown, %ld failed)",
+                    b.entity, b.zone, was, now_hp, atLimb ? "limb" : "feet", centre.x, centre.y, centre.z, hit, kRadius, haveBlast ? blastName : "none", looks, lookFails);
 }
 void Clear() {
+    for (limbglow::Glow& g : blastFx) if (g.slot) limbglow::Stop(g);
     for (Bomb& b : bombs) {
         if (b.glow.slot) limbglow::Stop(b.glow);
         b = Bomb{};
@@ -4696,6 +4750,8 @@ void Tick(DWORD now) {
     at = now;
     if (!LocalCampaignPlayer()) { Clear(); blastLooked = haveBlast = false; return; }
     if (!blastLooked) FindBlast();
+    for (unsigned i = 0; i < 16; ++i)
+        if (blastFx[i].slot && now - blastFxAt[i] > 5000) limbglow::Stop(blastFx[i]);
     const uint32_t* guid = kGlow;
     // the bombs standing: blown when the limb's health dropped, renewed each second, gone with the enemy
     for (Bomb& b : bombs) {
@@ -4712,13 +4768,13 @@ void Tick(DWORD now) {
             if (b.glow.slot) limbglow::Stop(b.glow);
             Bomb gone = b;
             b.bone = -1;   // kept (no second bomb on it) until it dies
-            Blast(gone, was, hp);
+            Blast(gone, was, hp);   // the bone kept in gone
             continue;
         }
         if (b.bone >= 0 && now - b.at >= 1000) {
             const uint32_t e = b.entity;
             if (b.glow.slot) limbglow::Stop(b.glow);
-            if (limbglow::Spawn(b.glow, e, b.bone, guid)) b.at = now;
+            if (FxOn(b.glow, e, static_cast<uint32_t>(b.bone), guid)) b.at = now;
             else { b.glow.entity = e; b.at = now; }
         }
     }
@@ -4741,14 +4797,17 @@ void Tick(DWORD now) {
                 if (!known && free) {
                     Bomb n{};
                     n.entity = object;
-                    n.bone = limbglow::LimbBone(object, n.zone);
-                    if (n.bone >= 0 && ZoneHp(object, n.zone, n.zoneHp) && n.zoneHp > 0.0f && limbglow::Spawn(n.glow, object, n.bone, guid)) {
+                    n.bone = PickLimb(object, n.zone, n.zoneHp);
+                    if (n.bone >= 0 && FxOn(n.glow, object, static_cast<uint32_t>(n.bone), guid)) {
                         n.at = now;
                         if (InterlockedIncrement(&armed) <= 20)
                             gate::Event("limb bomb: on %08X (kind %d), zone %u bone %d, limb health %.0f", object, static_cast<int>(bot_sense::KindOf(vt)), n.zone, n.bone, n.zoneHp);
                     } else {
                         if (n.glow.slot) limbglow::Stop(n.glow);
-                        n.bone = -1;   // none for this one (no limb, no limb health): not tried again
+                        if (InterlockedIncrement(&noLimb) <= 10)
+                            gate::Event("limb bomb: none on %08X (kind %d): %s", object, static_cast<int>(bot_sense::KindOf(vt)),
+                                        n.bone < 0 ? "no zone with a joint and limb health" : "the effect did not spawn");
+                        n.bone = -1;   // none for this one: not tried again
                     }
                     *free = n;
                 }
