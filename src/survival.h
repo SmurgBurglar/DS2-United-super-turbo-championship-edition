@@ -835,6 +835,7 @@ inline Config ParseConfig(const std::string& text) {
         for (unsigned i = 0; i < survival_buffs::kBuffCount; ++i) bf.weights[i] = UnsignedOr(ini, b, kWeightKeys[i], bf.weights[i], 0, 100, c);
         bf.weights[survival_buffs::kPowerNode - 1] = 0;   // the Power Node has its own roll (PowerNodePercent)
         bf.versus = UnsignedOr(ini, b, "Versus", 0, 0, 1, c) != 0;
+        bf.campaign = UnsignedOr(ini, b, "Campaign", 1, 0, 1, c) != 0;   // 0.1.3.271
         bf.meleeOnly = UnsignedOr(ini, b, "MeleeOnly", 0, 0, 1, c) != 0;
         bf.berserkMelee = FloatOr(ini, b, "BerserkMeleeDamage", 8.0f, 1.0f, 20.0f, c);
         bf.meleeDropBoost = FloatOr(ini, b, "MeleeDropBoost", 3.0f, 1.0f, 20.0f, c);

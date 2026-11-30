@@ -191,9 +191,21 @@ int ClientPicked(uint32_t entity, int curse) {
     ReleaseSRWLockShared(&lock);
     return out;
 }
+// 0.1.3.271: the campaign curse's state to every partner, once a second (survnet kind 33)
+DWORD campaignSentAt = 0;
+void CampaignTick(DWORD now) {
+    if (now - campaignSentAt < 1000) return;
+    campaignSentAt = now;
+    LONG s[16]{};
+    if (!escalation::campaigncurse::StateToSend(s)) return;
+    survnet::Packet p{survnet::kMagic, survnet::kVersion, 33, 0, peerReadiness.token, ++survnet::seqOut, {}};
+    static_assert(sizeof(s) <= sizeof(p.text), "campaign curse packet");
+    std::memcpy(p.text, s, sizeof(s));
+    for (unsigned slot = 0; slot < coop_peers::kMaxPeers; ++slot) SendTo(slot, p);
+}
 void Tick(DWORD now) {
     if (!network) return;
-    if (IsHost()) HostTick(now);
+    if (IsHost()) { HostTick(now); CampaignTick(now); }
 }
 void WriteDiagnostics(FILE* log) {
     static LONG last = -1;

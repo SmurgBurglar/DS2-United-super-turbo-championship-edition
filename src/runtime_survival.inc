@@ -4172,6 +4172,10 @@ using BuffForFn = void(__cdecl*)(int, int, int);
 BuffForFn buffForFn = nullptr;
 using TargetsFn = int(__cdecl*)(float*, int*, int);
 TargetsFn partnerTargets = nullptr;
+using CampaignDeathsFn = int(__cdecl*)(float*, int);   // 0.1.3.271: DS2Coop_CampaignDeaths
+CampaignDeathsFn campaignDeathsFn = nullptr;
+bool campaignLevel = false;   // the last DS2Coop_CampaignDeaths said a story level runs
+volatile LONG campaignDeathsSeen = 0, campaignDrops = 0;
 bool looked = false, shown = false;
 std::vector<survival_buffs::Drop> drops;
 uint32_t lastDropAt = 0, nextId = 1;
@@ -4188,6 +4192,7 @@ void Look() {
         meleeKillFn = reinterpret_cast<MeleeKillFn>(GetProcAddress(coop, "DS2Coop_MeleeKill"));
         buffForFn = reinterpret_cast<BuffForFn>(GetProcAddress(coop, "DS2Coop_SurvivalBuffFor"));
         partnerTargets = reinterpret_cast<TargetsFn>(GetProcAddress(coop, "DS2Coop_PartnerTargets"));
+        campaignDeathsFn = reinterpret_cast<CampaignDeathsFn>(GetProcAddress(coop, "DS2Coop_CampaignDeaths"));
     }
     Event("buffs: drop chance %.1f%% per kill, cooldown %u s, at most %u standing, life %u s, pickup %.1f m, timed %u s, ammo %u per gun, weights "
           "max_ammo=%u nuke=%u double_points=%u invulnerable=%u berserk=%u (x%.1f melee) hand_cannon=%u (%u s) super_kinesis=%u (x%.1f), versus=%d, melee_only=%d, melee_drop_boost=x%.1f, enabled=%d; "
@@ -4203,14 +4208,20 @@ bool DoublePoints(uint32_t now) { return host.On(survival_buffs::kDoublePoints, 
 unsigned Allowed() {
     unsigned mask = (1u << survival_buffs::kBuffCount) - 1u;
     if (run.objective || run.zone) mask &= ~(1u << (survival_buffs::kDoublePoints - 1));
+    if (run.state == State::Off) {   // 0.1.3.271: the campaign: no points to double, no director to move enemies (Chaos)
+        mask &= ~(1u << (survival_buffs::kDoublePoints - 1));
+        mask &= ~(1u << (survival_buffs::kChaos - 1));
+    }
     if (run.versus) mask &= ~(1u << (survival_buffs::kHandCannon - 1));   // never against the necro players
     return mask;
 }
 // Drops fall in a running wave (every mode; Versus only with [Buffs] Versus=1) and stay through
 // the break; the host or a solo director only.
 // [Curses] Drought (survival_curses.h): no drops in a cursed wave.
-bool Dropping() { return cfg.buffs.enabled && run.state == State::Wave && (!run.versus || cfg.buffs.versus) && NetRole() != 2; }
-bool Holding() { return cfg.buffs.enabled && (run.state == State::Wave || run.state == State::Intermission) && (!run.versus || cfg.buffs.versus) && NetRole() != 2; }
+// 0.1.3.271 ([Buffs] Campaign=1): in a story level (no run) the host's or a solo director drops too
+bool CampaignDrops() { return cfg.buffs.enabled && cfg.buffs.campaign && campaignLevel && run.state == State::Off && NetRole() != 2; }
+bool Dropping() { return (cfg.buffs.enabled && run.state == State::Wave && (!run.versus || cfg.buffs.versus) && NetRole() != 2) || CampaignDrops(); }
+bool Holding() { return (cfg.buffs.enabled && (run.state == State::Wave || run.state == State::Intermission) && (!run.versus || cfg.buffs.versus) && NetRole() != 2) || CampaignDrops(); }
 volatile LONG notMelee = 0, meleeBoosted = 0;
 void OnKill(const Tracked& t, uint32_t now) {
     if (!Dropping() || !t.havePos) return;
@@ -4258,6 +4269,34 @@ void OnKill(const Tracked& t, uint32_t now) {
     lastDropAt = now ? now : 1;
     InterlockedIncrement(&dropped);
     Event("buff drop #%u %s where the %s fell (%.1f %.1f %.1f), wave %u", d.id, survival_buffs::Name(b), t.family.c_str(), d.pos[0], d.pos[1], d.pos[2], run.wave);
+}
+// 0.1.3.271: a death in the campaign (from the co-op plugin): the drop roll OnKill makes, without the
+// curses and the melee bonus (who killed it is not known here)
+void CampaignKill(const float* pos, uint32_t now) {
+    InterlockedIncrement(&campaignDeathsSeen);
+    if (survival_buffs::PowerNodeDue(cfg.buffs, rng.Unit() * 100.0f, static_cast<unsigned>(drops.size()))) {
+        static const uint32_t kPowerNodeItem[4] = {0x37C7B444u, 0x8607BF9Du, 0x4E59414Du, 0x36445241u};
+        if (DropOne(kPowerNodeItem, {pos[0], pos[1], pos[2]}, "power node")) {
+            InterlockedIncrement(&dropped);
+            Event("campaign: power node dropped where an enemy fell (%.1f %.1f %.1f)", pos[0], pos[1], pos[2]);
+        }
+        return;
+    }
+    if (!survival_buffs::DropDue(cfg.buffs, rng.Unit() * 100.0f, now, lastDropAt, static_cast<unsigned>(drops.size()))) return;
+    const survival_buffs::Buff b = survival_buffs::Pick(cfg.buffs, static_cast<unsigned>(rng.Unit() * 1000000.0f), Allowed());
+    if (b == survival_buffs::kNone) return;
+    survival_buffs::Drop d;
+    d.id = nextId++;
+    d.buff = b;
+    d.pos[0] = pos[0];
+    d.pos[1] = pos[1];
+    d.pos[2] = pos[2];
+    d.bornAt = now;
+    drops.push_back(d);
+    lastDropAt = now ? now : 1;
+    InterlockedIncrement(&dropped);
+    InterlockedIncrement(&campaignDrops);
+    Event("campaign: buff drop #%u %s where an enemy fell (%.1f %.1f %.1f)", d.id, survival_buffs::Name(b), d.pos[0], d.pos[1], d.pos[2]);
 }
 // Every enemy of the run dies, heavies and bosses excepted; the kills count as kills.
 void Nuke(uint32_t now) {
@@ -4340,7 +4379,19 @@ void Tick(uint32_t now, const Viewer* viewers, unsigned viewerCount, uint32_t lo
             DropAmmo(viewers[0]);
         }
     }
-    if (run.state == State::Off || run.state == State::Dead) host.Clear();
+    // 0.1.3.271: the campaign's deaths (asked only with [Buffs] Campaign=1)
+    if (cfg.buffs.campaign && campaignDeathsFn && run.state == State::Off) {
+        float xyz[32 * 3];
+        const int n = campaignDeathsFn(xyz, 32);
+        const bool was = campaignLevel;
+        campaignLevel = n >= 0;
+        if (campaignLevel != was) Event("campaign: %s", campaignLevel ? "a story level runs: kills may drop power-ups ([Buffs] Campaign=1)" : "no story level: campaign drops off");
+        if (live && CampaignDrops())
+            for (int i = 0; i < n; ++i) CampaignKill(xyz + i * 3, now);
+    } else {
+        campaignLevel = false;
+    }
+    if ((run.state == State::Off && !CampaignDrops()) || run.state == State::Dead) host.Clear();
     if (!live || !Holding()) {
         if (!drops.empty()) drops.clear();
         if (shown) { Publish(); shown = false; }

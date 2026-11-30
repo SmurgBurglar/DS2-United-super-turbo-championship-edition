@@ -87,7 +87,8 @@ void Tick(DWORD now) {
             if (dhc && Read(dhc + mpmap::kDhcEnergy, &energy, 4) && std::isfinite(energy)) InterlockedExchange(&stasisEnergyNow, static_cast<LONG>(energy * 10.0f));
         }
     }
-    const bool waveRuns = InterlockedCompareExchange(&survmusic::state, 0, 0) == 2;
+    // 0.1.3.271: the campaign curse MIASMA acts outside the waves too
+    const bool waveRuns = InterlockedCompareExchange(&survmusic::state, 0, 0) == 2 || (Miasma() && escalation::campaigncurse::Active());
     if (!PercentNow() || !waveRuns) { count = 0; exposed = false; lastAt = now; return; }
     if (now - scanAt >= 250) { scanAt = now; Scan(); }
     const DWORD dt = now - lastAt;   // game time: 0 in the pause, no damage then

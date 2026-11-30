@@ -1475,6 +1475,7 @@ void ReadSettings(const std::string& file) {
     ownNameMs = static_cast<unsigned>(GetPrivateProfileIntA("Buffs", "AirTimerNameSeconds", 5, file.c_str())) * 1000u;
     if (ownNameMs > 60000u) ownNameMs = 5000u;
     if (ownTextScale < 20 || ownTextScale > 200) ownTextScale = 100;
+    escalation::campaigncurse::ReadSettings(file);   // 0.1.3.271: [Curses] Campaign...
     {   // [Curses] PhantomNearPercent: Phantom close to Isaac (runtime_coop_phasing.inc)
         const int pct = static_cast<int>(GetPrivateProfileIntA("Curses", "PhantomNearPercent", 40, file.c_str()));
         phasing::nearPercent = static_cast<unsigned>(pct < 0 ? 0 : pct > 100 ? 100 : pct);
@@ -6802,8 +6803,83 @@ void Tick(DWORD now) {
     }
 }
 }  // namespace rider
+// 0.1.3.271 (the user: "add option to let buffs drop in campaign"): the director tracks only its own
+// spawns, so in the campaign it learns the deaths here: four times a second every living enemy of
+// the SimManager's table is noted with where it stands; one seen alive that is now at health 0
+// counts as a death there, once. Gone without dying (streamed out) counts nothing. The director
+// takes them with DS2Coop_CampaignDeaths (-1: not in the campaign). Only while a story level runs.
+namespace campaigndeaths {
+struct Seen { uint32_t entity; float pos[3]; bool alive; DWORD at; };
+Seen seen[160]{};
+float ring[64][3]{};
+unsigned ringHead = 0, ringTail = 0;
+SRWLOCK lock = SRWLOCK_INIT;
+volatile LONG deaths = 0, scans = 0, droughtKept = 0;
+volatile LONG campaignNow = 0;
+void Note(uint32_t object, const float* p, bool alive, DWORD now) {
+    Seen* free = nullptr;
+    for (Seen& s : seen) {
+        if (s.entity == object) {
+            if (s.alive && !alive && escalation::Picked(object, survival_curses::kDrought)) {   // the campaign curse DROUGHT: no power-up
+                InterlockedIncrement(&droughtKept);
+            } else if (s.alive && !alive) {
+                AcquireSRWLockExclusive(&lock);
+                if (ringHead - ringTail < 64) { std::memcpy(ring[ringHead % 64], s.pos, sizeof(s.pos)); ++ringHead; }
+                ReleaseSRWLockExclusive(&lock);
+                InterlockedIncrement(&deaths);
+            }
+            s.alive = alive;
+            if (alive) std::memcpy(s.pos, p, sizeof(s.pos));
+            s.at = now;
+            return;
+        }
+        if (!free && (!s.entity || now - s.at > 5000)) free = &s;
+    }
+    if (free && alive) { *free = Seen{object, {p[0], p[1], p[2]}, true, now}; }
+}
+void Tick(DWORD now) {
+    static DWORD at = 0;
+    const bool story = play::StoryCoop() && !debugmenu::InMainMenu();
+    InterlockedExchange(&campaignNow, story ? 1 : 0);
+    InterlockedExchange(&escalation::campaigncurse::storyNow, story ? 1 : 0);   // the campaign curse runs there too
+    if (!story) { for (Seen& s : seen) s = Seen{}; return; }
+    if (now - at < 250) return;
+    at = now;
+    InterlockedIncrement(&scans);
+    uint32_t sim = 0;
+    if (!Read(base + phasing::kSimRva, &sim, 4) || !sim) return;
+    for (uint32_t b = 0; b < 4096; ++b) {
+        uint32_t node = 0;
+        if (!Read(sim + 0x70 + b * 4, &node, 4)) break;
+        for (unsigned guard = 0; node && guard < 64; ++guard) {
+            uint32_t object = 0, vt = 0;
+            float p[3]{};
+            if (Read(node + 0x40, &object, 4) && object && Read(object, &vt, 4) && bot_sense::KindOf(vt) != coop_bot::EnemyKind::Unknown && !IsPlayerOrNecroEntity(object) &&
+                !phantom::Is(object) && Read(object + 0xC0, p, 12) && std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2])) {
+                const uint32_t hc = hits::FindHealthComponent(object);
+                float h = 0.0f;
+                if (hc && Read(hc + hits::kHealthCurrent, &h, 4)) Note(object, p, h > 0.0f, now);
+            }
+            if (!Read(node + 0x34, &node, 4)) break;
+        }
+    }
+}
+// the deaths since the last call (xyz triples), -1 when no story level runs
+int Take(float* xyz, int max) {
+    if (!InterlockedCompareExchange(&campaignNow, 0, 0)) return -1;
+    int n = 0;
+    AcquireSRWLockExclusive(&lock);
+    while (ringTail != ringHead && n < max) { std::memcpy(xyz + n * 3, ring[ringTail % 64], 12); ++ringTail; ++n; }
+    ReleaseSRWLockExclusive(&lock);
+    return n;
+}
+void SafeTick(DWORD now) {
+    __try { Tick(now); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+}  // namespace campaigndeaths
 void Tick(DWORD now) {
     PauseTick(now);
+    campaigndeaths::SafeTick(now);   // 0.1.3.271
     SuperStasisTick(now);
     limbglow::Tick(now);
     rider::Tick(now);

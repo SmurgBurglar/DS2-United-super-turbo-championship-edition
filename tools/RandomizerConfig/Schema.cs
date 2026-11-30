@@ -163,7 +163,7 @@ namespace DS2CoopConfig
                 .Warn(WhenOff(M("InfectedArrivals"), "Off makes it tamer: infected corpses always become their original enemy.")));
             add(B(Enemies, Main, "Twitchers", 1, "Severed enemies",
                 "Twitchers (fast, dodging slashers) and the Severed pregnant can show up in the campaign. The two chances below say how often."));
-            add(I(Enemies, Main, "TwitcherChance", 15, 0, 100, "Twitcher chance (%)",
+            add(I(Enemies, Main, "TwitcherChance", 10, 0, 100, "Twitcher chance (%)",
                 "Share of campaign slashers that become a twitcher when they are not replaced otherwise.")
                 .Warn(m => m.Int(M("TwitcherChance")) > 0 && !m.On(M("Twitchers")) ? "Does nothing while Severed enemies is off." : null));
             add(I(Enemies, Main, "SeveredPregnantChance", 15, 0, 100, "Severed pregnant chance (%)",
@@ -233,7 +233,7 @@ namespace DS2CoopConfig
                 ? "off in the release." : null);
 
             // ---- More Enemies
-            add(B(More, Main, "MoreEnemies", 0, "More enemies",
+            add(B(More, Main, "MoreEnemies", 1, "More enemies",
                 "Spawns more than one enemy per spawn point by repeating an arrival that already worked. How many is set per kind in the table below.")
                 .Note("Works on its own too: with Replacement chance 0 you still get more enemies."));
             var counts = new TableInfo
@@ -293,19 +293,19 @@ namespace DS2CoopConfig
                 .Warn(WhenOff(M("MoreEnemiesSkipScripted"), "Off: copies of story scene enemies roam the level, and scenes can wait for them.")));
             add(B(More, Main, "MoreEnemiesCrossFamily", 1, "Multiply replaced enemies",
                 "When an enemy was replaced by another kind: on uses the smaller of the two kinds' counts, off does not multiply such a replacement at all. Swarmer spawn points are never multiplied."));
-            add(I(More, Main, "SwarmHorde", 6, 1, 12, "Swarmer horde size",
+            add(I(More, Main, "SwarmHorde", 1, 1, 12, "Swarmer horde size",
                 "A Swarmer that replaces another kind of enemy arrives as a horde of this many. 1 = no horde. Works with or without More enemies."));
-            add(I(More, Main, "PackHorde", 4, 1, 12, "Pack horde size",
+            add(I(More, Main, "PackHorde", 1, 1, 12, "Pack horde size",
                 "A Pack enemy that replaces another kind of enemy arrives as a group of this many. 1 = no horde. Works with or without More enemies."));
-            add(B(More, Main, "ExtraSpawns", 1, "Hand-placed extra spawns",
+            add(B(More, Main, "ExtraSpawns", 0, "Hand-placed extra spawns",
                 "Reads plugins\\DS2ExtraSpawns.tsv: extra enemies (Guardians, Tripods ...) placed with the Spawner Editor. Rows bound to a spawner also need Spawner rules on; area rows do not."));
 
 
             // ---- Loot
-            add(I(Loot, "Loot", "AmmoPercent", 100, 25, 500, "Ammo in pickups (%)",
+            add(I(Loot, "Loot", "AmmoPercent", 180, 25, 500, "Ammo in pickups (%)",
                 "Ammo in every ammo pickup, in percent of what the level placed. 100 = unchanged.")
                 .Note("Affects every ammo pickup in the game."));
-            add(I(Loot, "Loot", "CreditsPercent", 100, 25, 500, "Credits in pickups (%)",
+            add(I(Loot, "Loot", "CreditsPercent", 120, 25, 500, "Credits in pickups (%)",
                 "Credits in every credit pickup, in percent of what the level placed. 100 = unchanged.")
                 .Note("Affects every credit pickup in the game."));
 
@@ -313,7 +313,7 @@ namespace DS2CoopConfig
             // 0.1.3.268 (the user: "move dlc like engineering to player stats"): [Suits] DlcLikeEngineering had no row
             add(B(Stats, "Suits", "DlcLikeEngineering", 1, "DLC suits like the Engineering Suit",
                 "The DLC and bonus suits (Arctic Security, Riot Security, Soldier, Patrol, Zealot, Shockpoint, Bloody Vintage, Forged Engineering, EarthGov Security, Heavy Duty Vintage, Hazard, Agility Advanced, Triage, Hacker) get the campaign Engineering Suit's armour and inventory size, in every mode. The campaign suits keep theirs. Works without \"Change weapon and suit stats\"."));
-            add(B(Stats, "PlayerStats", "Enabled", 0, "Change weapon and suit stats",
+            add(B(Stats, "PlayerStats", "Enabled", 1, "Change weapon and suit stats",
                 "Applies the percents below to your guns and your suit, four times a second, so an upgrade, a weapon switch or a new suit keeps its effect. Restart the game after saving.")
                 .Note("Back up your saves: if the game keeps a raised maximum in a save, a save made with a stat raised can start from the raised value. The log (plugins\\DS2Randomizer.log) shows what each gun held and every suit change.")
                 .Warn(m => m.On("PlayerStats.Enabled") && StatKeys.All(k => m.Int("PlayerStats." + k) == 100) &&

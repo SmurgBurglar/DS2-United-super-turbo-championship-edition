@@ -612,6 +612,11 @@ extern "C" __declspec(dllexport) void __cdecl DS2Coop_SurvivalMarks(const float*
 // Power-ups ([Buffs], runtime_coop_buffs.inc). The host's or a solo director: the drops standing
 // now, count x {x, y, z} and their buff (survival_buffs::Buff), every tick; drawn as beacons here
 // and sent to the partners. Any thread.
+// 0.1.3.271: the enemies that died in the campaign since the last call (xyz triples); -1 outside a
+// story level. The director's [Buffs] Campaign drops.
+extern "C" __declspec(dllexport) int __cdecl DS2Coop_CampaignDeaths(float* xyz, int max) {
+    return xyz && max > 0 ? coop::buffs::campaigndeaths::Take(xyz, max) : -1;
+}
 extern "C" __declspec(dllexport) void __cdecl DS2Coop_SurvivalBuffMarks(const float* xyz, const int* kinds, int count) {
     coop::buffs::SetLocalMarks(xyz, kinds, count);
 }

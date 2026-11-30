@@ -107,6 +107,7 @@ struct Config {
     float superKinesis = 8.0f;     // Super Kinesis: kinesis damage times this
     float powerNodePercent = 0.5f; // per enemy death: a Power Node (no cooldown; the drops on the map still count)
     bool versus = false;           // drops in Versus too
+    bool campaign = true;          // 0.1.3.271: drops in the campaign too ([Buffs] Campaign, on by default)
     bool meleeOnly = false;        // only melee kills (a punch, a stomp, the gun's swing) drop
 };
 

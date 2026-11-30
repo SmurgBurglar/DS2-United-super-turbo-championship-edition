@@ -1034,6 +1034,7 @@ namespace statsync { void OnHost(const void* data, size_t size); }   // runtime_
 namespace lobby { bool StrangerAllowed(uint32_t ip); }   // runtime_coop_lobby.inc: a published host takes ticketed addresses only
 namespace shop { extern bool open; extern volatile LONG dbPageActionAt; bool DbPageOpen(); void DbPagesForget(); bool RigOpen(); }
 namespace gate { void Event(const char* format, ...); }   // runtime_coop_gate.inc (0.218: survnet's break store line)
+namespace escalation { namespace campaigncurse { void OnPacket(const char* text, size_t size); } }   // 0.1.3.271: runtime_coop_escalation.inc
 namespace cursepick { void OnPacket(const char* text, size_t size); }   // runtime_coop_cursepick.inc   // runtime_coop_shop.inc: the store panel, the RIG's store page
 namespace survnet {
 constexpr uint32_t kMagic = 0x544E5653;   // 'SVNT'
@@ -1477,6 +1478,7 @@ bool OnPacket(const Packet& p) {
     if (seenToken != p.token) { seen = {}; seenToken = p.token; }
     if (!seen.Fresh(p.seq)) { InterlockedIncrement(&duplicates); return true; }
     if (p.kind == 32) { cursepick::OnPacket(p.text, sizeof(p.text)); return true; }   // 0.192: the host's cursed enemies
+    if (p.kind == 33) { escalation::campaigncurse::OnPacket(p.text, sizeof(p.text)); return true; }   // 0.1.3.271: the campaign curse
     if (p.kind == 3) {
         uint32_t value = 0, run = 0;
         std::memcpy(&run, p.text, 4);

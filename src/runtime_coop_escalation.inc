@@ -69,6 +69,144 @@ EscalationFn curseSharesFn = nullptr;
 volatile LONG curseShare[16]{};
 volatile LONG curseLootRefused = 0;
 extern volatile LONG wave;   // below
+// 0.1.3.271 (the user: "curses randomly cycle" in the campaign, "dont let them be permanent unless
+// enabled"): [Curses] Campaign=1: while a story level runs, one random curse at a time acts on
+// CampaignPercent of the enemies, a new one every CampaignMinutes (the usual card). Only the curses
+// that work on enemies already there: Frail, Thick Skin, Drought, Poverty, Stasis Jam, Phantom,
+// Miasma, Regeneration (their [Curses] weights; Horde, Twitchy, Play Time!, POP!, Hunted need the
+// director's waves). With CampaignPermanent=1 a curse that came PermanentFromLevel times stays on
+// (PermanentStartPercent, +PermanentStepPercent each time again, at most PermanentCapPercent);
+// otherwise never. The host (or a solo game) picks; it tells its partners once a second (survnet
+// kind 33, cursepick::Tick), so everybody has the same curse and, through cursepick, the same enemies.
+namespace campaigncurse {
+bool enabled = true, permanent = false;
+unsigned minutes = 5, percent = 25, permFrom = 5, permStart = 5, permStep = 5, permCap = 50;
+unsigned weights[14]{};
+LONG frail = 200, thick = 50, jam = 25;
+volatile LONG storyNow = 0;   // buffs::campaigndeaths::Tick: a story level runs (not the main menu)
+// the state: [c] curse c's share now, [14] the curse of this turn, [15] the turn's number (the picks' seed)
+LONG chosen[16]{};            // the host's or solo machine's own, kept while a load runs
+volatile LONG share[16]{};    // what acts here (chosen, or the host's); all 0 outside a story level
+SRWLOCK lock = SRWLOCK_INIT;
+unsigned times[14]{};
+DWORD switchAt = 0, receivedAt = 0;
+LONG fromHost[16]{};
+LONG shownTurn = 0;
+uint32_t rng = 0;
+volatile LONG turns = 0, packets = 0;
+bool Fits(int c) {
+    using namespace survival_curses;
+    return c == kFrail || c == kThickSkin || c == kDrought || c == kPoverty || c == kStasisJam || c == kPhantom || c == kMiasma || c == kRegeneration;
+}
+bool Active() { return InterlockedCompareExchange(&share[14], 0, 0) > 0; }
+LONG Seed() { return Active() ? InterlockedCompareExchange(&share[15], 0, 0) : 0; }
+void ReadSettings(const std::string& file) {
+    const char* f = file.c_str();
+    auto num = [&](const char* key, int def, int lo, int hi) {
+        const int v = static_cast<int>(GetPrivateProfileIntA("Curses", key, def, f));
+        return static_cast<unsigned>(v < lo ? lo : v > hi ? hi : v);
+    };
+    enabled = num("Campaign", 1, 0, 1) != 0;
+    minutes = num("CampaignMinutes", 5, 1, 120);
+    percent = num("CampaignPercent", 25, 1, 100);
+    permanent = num("CampaignPermanent", 0, 0, 1) != 0;
+    permFrom = num("PermanentFromLevel", 5, 2, 100);
+    permStart = num("PermanentStartPercent", 5, 1, 100);
+    permStep = num("PermanentStepPercent", 5, 0, 100);
+    permCap = num("PermanentCapPercent", 50, 1, 100);
+    static const char* const kKeys[14] = {"", "Frail", "ThickSkin", "Drought", "Poverty", "StasisJam", "Horde", "Phantom", "Twitchy", "PlayTime", "Pop", "Hunted", "Miasma", "Regeneration"};
+    for (int c = 1; c < 14; ++c) weights[c] = Fits(c) ? num(kKeys[c], c == survival_curses::kMiasma ? 0 : 1, 0, 100) : 0;
+    frail = static_cast<LONG>(num("FrailDamage", 200, 100, 1000));
+    thick = static_cast<LONG>(num("ThickSkinDamage", 50, 5, 100));
+    jam = static_cast<LONG>(num("StasisJamPercent", 25, 0, 100));
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        gate::Event("campaign curse: %s, a new one every %u min on %u%% of the enemies, permanent %s", enabled ? "on" : "off ([Curses] Campaign=0)", minutes, percent,
+                    permanent ? "on (CampaignPermanent=1)" : "off");
+    }
+}
+// From the receive thread on a partner: the host's state.
+void OnPacket(const char* text, size_t size) {
+    if (size < sizeof(fromHost)) return;
+    AcquireSRWLockExclusive(&lock);
+    std::memcpy(fromHost, text, sizeof(fromHost));
+    receivedAt = GetTickCount() | 1;
+    ReleaseSRWLockExclusive(&lock);
+    InterlockedIncrement(&packets);
+}
+// For cursepick::HostTick: the state to send (false: no story level runs here).
+bool StateToSend(LONG* out) {
+    if (!enabled || !InterlockedCompareExchange(&storyNow, 0, 0)) return false;
+    for (int i = 0; i < 16; ++i) out[i] = InterlockedCompareExchange(&share[i], 0, 0);
+    return true;
+}
+void Publish(const LONG* s) { for (int i = 0; i < 16; ++i) InterlockedExchange(&share[i], s[i]); }
+void Card(const LONG* s) {
+    const int c = static_cast<int>(s[14]);
+    if (!survival_curses::Valid(c)) return;
+    char title[64], perm[200] = "";
+    std::snprintf(title, sizeof(title), "%s %ld%%", survival_curses::Name(c), s[c]);
+    buffs::QueueBox(title, survival_curses::Line(c), "CURSE", 4000);
+    size_t used = 0;
+    for (int i = 1; i < 14 && used < sizeof(perm); ++i)
+        if (i != c && s[i] > 0) used += static_cast<size_t>(std::snprintf(perm + used, sizeof(perm) - used, "%s%s %ld%%", used ? ", " : "", survival_curses::Name(i), s[i]));
+    if (perm[0]) buffs::QueueBox("PERMANENT CURSES", "THEY STAY ON", perm, 4000);
+    const int list[1] = {c};
+    buffs::curseicons::ShowOnCard(list, 1, 4300);
+    gate::Event("campaign curse: turn %ld: %s on %ld%% of the enemies (%s)%s%s", s[15], survival_curses::Name(c), s[c], survival_curses::Line(c), perm[0] ? "; permanent: " : "", perm);
+}
+// Game thread, from escalation::Tick (every 500 ms).
+void Tick(DWORD now) {
+    static const LONG kNone[16]{};
+    const bool story = enabled && InterlockedCompareExchange(&storyNow, 0, 0) != 0;
+    if (!story) { Publish(kNone); return; }
+    if (network && !IsHost()) {   // a partner: the host's, while it keeps coming
+        LONG s[16]{};
+        AcquireSRWLockShared(&lock);
+        const bool fresh = receivedAt && now - receivedAt < 5000;
+        if (fresh) std::memcpy(s, fromHost, sizeof(s));
+        ReleaseSRWLockShared(&lock);
+        Publish(s);
+        if (fresh && s[15] && s[15] != shownTurn) { shownTurn = s[15]; Card(s); }
+        return;
+    }
+    if (!switchAt || now - switchAt >= minutes * 60000u) {
+        switchAt = now | 1;
+        if (!rng) rng = (GetTickCount() * 2654435761u) | 1;
+        // another curse than the last one, if another one has a weight
+        unsigned others = 0, all = 0;
+        for (int c = 1; c < 14; ++c) { all += weights[c]; if (c != chosen[14]) others += weights[c]; }
+        const bool skipLast = others > 0;
+        const unsigned total = skipLast ? others : all;
+        int pick = 0;
+        if (total) {
+            rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+            unsigned r = rng % total;
+            for (int c = 1; c < 14 && !pick; ++c) {
+                if ((skipLast && c == chosen[14]) || !weights[c]) continue;
+                if (r < weights[c]) pick = c; else r -= weights[c];
+            }
+        }
+        if (pick) {
+            ++times[pick];
+            LONG s[16]{};
+            for (int c = 1; c < 14; ++c)
+                if (permanent && times[c] >= permFrom) s[c] = static_cast<LONG>(std::min(permCap, permStart + permStep * (times[c] - permFrom)));
+            s[pick] = std::max<LONG>(s[pick], static_cast<LONG>(percent));
+            s[14] = pick;
+            s[15] = chosen[15] + 1;
+            std::memcpy(chosen, s, sizeof(chosen));
+            InterlockedIncrement(&turns);
+        } else if (!total) {
+            static bool told = false;
+            if (!told) { told = true; gate::Event("campaign curse: no curse that fits the campaign has a weight in [Curses]: none"); }
+        }
+    }
+    Publish(chosen);
+    if (chosen[15] && chosen[15] != shownTurn) { shownTurn = chosen[15]; Card(chosen); }
+}
+}  // namespace campaigncurse
 LONG Share(int c) { return c > 0 && c < 14 ? InterlockedCompareExchange(&curseShare[c], 0, 0) : 0; }
 bool Picked(uint32_t entity, int c) {
     const LONG pct = Share(c);
@@ -78,7 +216,9 @@ bool Picked(uint32_t entity, int c) {
         const int host = cursepick::ClientPicked(entity, c);
         if (host >= 0) return host != 0;
     }
-    return survival_curses::Picked(entity, c, static_cast<unsigned>(InterlockedCompareExchange(&wave, 0, 0)), static_cast<unsigned>(pct));
+    const LONG turn = campaigncurse::Seed();   // 0.1.3.271: the campaign curse's turn (no wave there)
+    const unsigned seed = turn > 0 ? 0x40000000u + static_cast<unsigned>(turn) : static_cast<unsigned>(InterlockedCompareExchange(&wave, 0, 0));
+    return survival_curses::Picked(entity, c, seed, static_cast<unsigned>(pct));
 }
 // An enemy from a damage's attacker SafePtr (+0x80; the entity or its +0x10).
 uint32_t AttackerEnemy(const void* damage) {
@@ -135,6 +275,15 @@ void Tick(DWORD now) {
     int shares[20]{};   // [16..19]: the wave's own curses (0.193: several)
     if (curseSharesFn && w > 0 && waveRuns) curseSharesFn(static_cast<int>(w), shares, 20);
     else if (!curseSharesFn && survival_curses::Valid(c[0])) shares[c[0]] = 100;   // an older director: the whole wave
+    // 0.1.3.271: outside a survival wave, in a story level: the campaign curse
+    campaigncurse::Tick(now);
+    if (!(w > 0 && waveRuns) && campaigncurse::Active()) {
+        for (int i = 0; i < 14; ++i) shares[i] = static_cast<int>(InterlockedCompareExchange(&campaigncurse::share[i], 0, 0));
+        shares[14] = shares[15] = 0;
+        c[1] = static_cast<int>(campaigncurse::frail);
+        c[2] = static_cast<int>(campaigncurse::thick);
+        c[4] = static_cast<int>(campaigncurse::jam);
+    }
     for (int i = 0; i < 16; ++i) InterlockedExchange(&curseShare[i], shares[i]);
     // the strengths always (0.191): who they act on is the pick
     InterlockedExchange(&frailPercent, c[1] > 0 ? c[1] : 100);

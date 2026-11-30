@@ -418,7 +418,7 @@ namespace DS2CoopConfig
                 SuitColor));
             add(B(Extras, "Visuals", "KinesisThrowTrail", 0, "Kinesis colour on thrown objects",
                 "Also colours the trail of objects you throw. Enemy blades share that trail and take the colour too."));
-            add(B(Extras, "Visuals", "RigHealthDarken", 1, "RIG health: darker, not yellow/red",
+            add(B(Extras, "Visuals", "RigHealthDarken", 0, "RIG health: darker, not yellow/red",
                 "The RIG's health bar keeps its colour and grows darker as your health goes, instead of turning yellow and red."));
             add(B(Extras, "Visuals", "RgbCycle", 0, "Rainbow holograms",
                 "The RIG menu, tutorial boxes, air timer, store message, ammo counter, laser and stasis cycle through the rainbow."));
@@ -697,13 +697,13 @@ namespace DS2CoopConfig
                 "The first wave starts this long after you arrive. 0: only with the start key."));
             add(Key(Survival, "Survival", "StartKey", 0, "Start key",
                 "Starts the first wave at once or skips a break.", v => v < 0 ? 0 : v > 255 ? 255 : v));
-            add(C(Survival, "Survival", "MaxAlive", 15, 1, 30, "Enemies alive at once",
+            add(C(Survival, "Survival", "MaxAlive", 7, 1, 30, "Enemies alive at once",
                 "For one player. A campaign arena or a wave with a lower limit of its own only lowers it. Capped at 10 while the larger pathfinding memory is off.")
                 .Warn(m => m.Int("Survival.MaxAlive") > 10 && m.Int("DS2Randomizer.NavPowerPoolKiB") <= 576
                     ? "Capped at 10: Pathfinding memory (Loading page) is at the retail 576 KiB or less. Set it to 4608." : null));
-            add(C(Survival, "Escalation", "MaxAlivePerPlayer", 3, 0, 30, "More per further player",
+            add(C(Survival, "Escalation", "MaxAlivePerPlayer", 4, 0, 30, "More per further player",
                 "Every further human player adds this many to Enemies alive at once."));
-            add(C(Survival, "Escalation", "MaxAlivePerBot", 3, 0, 30, "More per bot",
+            add(C(Survival, "Escalation", "MaxAlivePerBot", 4, 0, 30, "More per bot",
                 "Every companion bot adds this many to Enemies alive at once. 0: bots do not count."));
             add(C(Survival, "Escalation", "MaxAliveCap", 23, 1, 30, "Never more than",
                 "The most enemies alive at once, however many players and bots there are. Enemies alive at once itself is never lowered by it."));
@@ -841,6 +841,11 @@ namespace DS2CoopConfig
             add(C(Curses, "Curses", "PermanentStepPercent", 5, 0, 100, "Permanent: each time again (+%)", "How much more each time it comes again."));
             add(C(Curses, "Curses", "PermanentCapPercent", 50, 1, 100, "Permanent: at most (%)", "The highest share a permanent curse reaches."));
             add(C(Curses, "Curses", "HuntersCap", 6, 1, 20, "Hunted: Ubermorphs at most", "Hunted brings one Ubermorph per level, at most this many."));
+            add(B(Curses, "Curses", "Campaign", 1, "Curses in the campaign", "In story levels one random curse at a time acts on a share of the enemies, a new one every few minutes (the host picks, everyone has the same). Only Frail, Thick Skin, Drought, Poverty, Stasis Jam, Phantom, Miasma and Regeneration."));
+            add(C(Curses, "Curses", "CampaignMinutes", 5, 1, 120, "Campaign: minutes per curse", "How long each campaign curse lasts before the next one."));
+            add(C(Curses, "Curses", "CampaignPercent", 25, 1, 100, "Campaign: share of enemies (%)", "The share of the enemies the campaign curse acts on."));
+            add(B(Curses, "Curses", "CampaignPermanent", 0, "Campaign: curses can become permanent", "On: a campaign curse that came often enough stays on, as in survival. Off: never permanent."));
+            add(B(Curses, "Buffs", "Campaign", 1, "Power-ups drop in the campaign", "An enemy that dies in a story level may leave a power-up, by the same chances as in a survival wave."));
             add(C(Curses, "Curses", "Frail", 1, 0, 100, "Frail (weight)", "How often this curse comes against the others. 0 = never. The players take more damage."));
             add(C(Curses, "Curses", "ThickSkin", 1, 0, 100, "Thick Skin (weight)", "How often this curse comes against the others. 0 = never. The enemies take less damage."));
             add(C(Curses, "Curses", "Drought", 1, 0, 100, "Drought (weight)", "How often this curse comes against the others. 0 = never. No power-ups drop."));

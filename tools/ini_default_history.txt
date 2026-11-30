@@ -88,3 +88,41 @@ Polyp = 1
 SlamDragTentacle = 1
 SlugTentacle = 1
 StabTentacle = 1
+
+; 0.1.3.271: the user's own settings became the defaults
+[DS2Randomizer]
+MoreEnemies = 0
+
+[Loot]
+AmmoPercent = 134
+CreditsPercent = 100
+
+[PlayerStats]
+Enabled = 0
+
+[WeaponDamage]
+RivetGun = -1
+
+[MoreEnemies]
+Default = 3
+Zombie = 3
+TubeBeetle = 3
+Leaper = 3
+Lurker = 3
+Puker = 3
+Exploder = 3
+Pregnant = 3
+Infector = 3
+Stalker = 3
+Brute = 3
+PackEnemy = 3
+
+[Visuals]
+RigHealthDarken = 1
+
+[Survival]
+MaxAlive = 11
+
+[Escalation]
+MaxAlivePerPlayer = 3
+MaxAlivePerBot = 3
