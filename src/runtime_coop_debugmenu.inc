@@ -324,19 +324,6 @@ void UseCheat(int row, uint32_t player) {
     case coop_debug::kModelScale:
         modelscale::Use(player);
         return;
-    case coop_debug::kCrawlerRider: {
-        // 28.11.: a crawler spawned and pinned, frozen, to a limb of the enemy in the aim (runtime_coop_buffs.inc rider)
-        if (NetRole() == 2) { SetStatus(coop_shop::kStatusBad, "Only the host spawns (the host's director)"); return; }
-        int family = -1;
-        for (int i = 0; i < familyCount && family < 0; ++i)
-            if (std::strstr(familyNames[i], "TubeBeetle") || std::strstr(familyNames[i], "Crawler") || std::strstr(familyNames[i], "crawler")) family = i;
-        if (family < 0) { SetStatus(coop_shop::kStatusBad, "No crawler in the director's list (%d families)", familyCount); return; }
-        char line[96];
-        buffs::rider::Toggle(family, line, sizeof(line));
-        SetStatus(coop_shop::kStatusGood, "%s", line);
-        Line("crawler rider: %s (family %d %s)", line, family, familyNames[family]);
-        return;
-    }
     case coop_debug::kSuperKinesisZone: {
         // 27.11. (10): each press the next damage zone, then Super Kinesis's own pick again; with a zone
         // set, a press at any enemy rips that zone (and nothing else) and the torn piece goes into the
@@ -1370,7 +1357,7 @@ void MarkerUse(uint32_t player) {
     SetStatus(coop_shop::kStatusInfo, "Loading %s for the Marker...", markerStream.c_str());
 }
 // Rows: SCAN, MENU MARKER, SPAWN ALL ALWAYS, SPAWN ALL, EFFECT TEST, EFFECT COLOUR, then one per type.
-constexpr int kFixedRows = 16;   // 0.1.3.252: + voice, tutorial box, icon and limb glow tests (moved from CHEATS: the user)   // 0.1.3.251: + limb bombs (moved from CHEATS: the user, tests go here)   // 0.1.3.240: + the cyst mine on an enemy   // 0.195: + the curse icon test; 0.203: + the store's; 0.204: + the texture dump   // 0.186: + the effect test; 0.187: + its colour; 0.190: + the partner air timer test
+constexpr int kFixedRows = 17;   // 0.1.3.253: + the crawler rider (moved from CHEATS)   // 0.1.3.252: + voice, tutorial box, icon and limb glow tests (moved from CHEATS: the user)   // 0.1.3.251: + limb bombs (moved from CHEATS: the user, tests go here)   // 0.1.3.240: + the cyst mine on an enemy   // 0.195: + the curse icon test; 0.203: + the store's; 0.204: + the texture dump   // 0.186: + the effect test; 0.187: + its colour; 0.190: + the partner air timer test
 int Rows() { return kFixedRows + typeCount; }
 void QueueAll(bool alwaysOnly) {
     queueHead = queueTail = 0;
@@ -1416,6 +1403,13 @@ void RowText(int row, uint32_t player, coop_shop::Row& r, char* detail, size_t d
         else std::snprintf(r.right, sizeof(r.right), "%s", "START");
         if (!player) r.style = coop_shop::kRowUnavailable;
         std::snprintf(detail, detailSize, "%s", "Each press: the next effect on every enemy limb, Isaac and every Marker; the last press: off");
+        return;
+    }
+    if (row == 16) {
+        std::snprintf(r.label, sizeof(r.label), "%s", "Crawler riders");
+        std::snprintf(r.right, sizeof(r.right), "%s", NetRole() == 2 ? "HOST ONLY" : buffs::rider::on ? "ON" : "OFF");
+        if (!player || NetRole() == 2) r.style = coop_shop::kRowUnavailable;
+        std::snprintf(detail, detailSize, "%s", "Every enemy gets a crawler frozen on a limb, not colliding with it (spawned by the host); shoot the crawlers");
         return;
     }
     if (row == 12) {
@@ -1529,6 +1523,17 @@ void Use(int row, uint32_t player) {
         return;
     }
     if (NetRole() == 2) { SetStatus(coop_shop::kStatusBad, "Only the host spawns"); return; }
+    if (row == 16) {   // 28.11.: crawlers pinned, frozen, to a limb of every enemy (runtime_coop_buffs.inc rider); 0.1.3.253: from CHEATS
+        int family = -1;
+        for (int i = 0; i < familyCount && family < 0; ++i)
+            if (std::strstr(familyNames[i], "TubeBeetle") || std::strstr(familyNames[i], "Crawler") || std::strstr(familyNames[i], "crawler")) family = i;
+        if (family < 0) { SetStatus(coop_shop::kStatusBad, "No crawler in the director's list (%d families)", familyCount); return; }
+        char line[96];
+        buffs::rider::Toggle(family, line, sizeof(line));
+        SetStatus(coop_shop::kStatusGood, "%s", line);
+        Line("crawler rider: %s (family %d %s)", line, family, familyNames[family]);
+        return;
+    }
     if (TitleScreen() && row == 0) { Scan(); DumpTitleObjects(); return; }   // the Marker hunt: every title-screen object listed
     if (TitleScreen()) { SetStatus(coop_shop::kStatusBad, "Not on the title screen: load a map first"); return; }
     if (row == 0) { Scan(); SetStatus(coop_shop::kStatusGood, "%d object type(s) loaded, %d always", typeCount, Alwayses()); return; }
@@ -1658,7 +1663,6 @@ void RowText(int tab, int row, uint32_t player, DWORD now, coop_shop::Row& r, ch
         else if (row == coop_debug::kTwitchyEnemies) std::snprintf(r.right, sizeof(r.right), "%s", NetRole() == 2 ? "HOST ONLY" : twitchyCheat ? "ON" : "OFF");
         else if (row == coop_debug::kForceCurse) std::snprintf(r.right, sizeof(r.right), "%s", NetRole() == 2 ? "HOST ONLY" : curseCheat ? survival_curses::Name(curseCheat) : "SCHEDULE");
         else if (row == coop_debug::kModelScale) std::snprintf(r.right, sizeof(r.right), "NEXT %d%%", modelscale::kSizes[modelscale::next % 5]);
-        else if (row == coop_debug::kCrawlerRider) std::snprintf(r.right, sizeof(r.right), "%s", NetRole() == 2 ? "HOST ONLY" : buffs::rider::on ? "ON" : "OFF");
         else if (row == coop_debug::kSuperKinesisZone) {
             if (buffs::superk::zoneCheat < 0) std::snprintf(r.right, sizeof(r.right), "%s", "AUTO");
             else std::snprintf(r.right, sizeof(r.right), "ZONE %d", buffs::superk::zoneCheat);
@@ -1677,7 +1681,6 @@ void RowText(int tab, int row, uint32_t player, DWORD now, coop_shop::Row& r, ch
                                               : row == coop_debug::kPhasingEnemies ? "The enemies flicker in and out of sight (the curse PHANTOM), on this machine"
                                               : row == coop_debug::kTwitchyEnemies ? "The run's enemies lunge in sudden bursts of speed (the curse TWITCHY), every wave"
                                               : row == coop_debug::kForceCurse ? "Each press: the next curse for every wave (its enemies from the next wave), then the schedule's again"
-                                              : row == coop_debug::kCrawlerRider ? "On: every enemy gets a crawler frozen on its limb (spawned by the host); shoot the crawlers"
                                               : row == coop_debug::kSuperKinesisZone ? "Each press: the next zone (0 head, 1-4 limbs, 5 tail, 6 sac, 7-9 other, 10 torso) Super Kinesis rips, then AUTO"
                                               : row == coop_debug::kPowerMaxAmmo ? "Ammo for every gun each player carries, at his feet"
                                               : row == coop_debug::kPowerNuke ? "Every enemy frozen in stasis for 20 s, no spawns, the store opens"

@@ -6273,7 +6273,14 @@ void Tick(DWORD now) {
 // tick (its position +0xC0 and its matrix's +0x100). Shot, it bursts as crawlers do, its blast on the
 // carrier. Logged: how far it had drifted before each placing (whether the game's movement fights it).
 namespace rider {
-struct Ride { uint32_t crawler, host; int joint; float maxDrift; unsigned placed; };
+// 0.1.3.253 (the user: the crawler "didnt show" before, "can it have disabled colission?"): the
+// crawler and its carrier are put on each other's no-collision list, the one [Bot] PlayerCollision=0
+// uses for the players (CharacterMovementComponent +0x248, its own id +0x230; the engine's
+// AddCollisionExcludeUID 0x00F61BE0 / RemoveCollisionExcludeUID 0x00F61C20), checked twice a second
+// (the game drops ids of its own), taken off again when the ride ends. Bullets are not movement
+// collision: the crawler can still be shot. Every 2 s each ride logs where the crawler is against
+// the limb, and whether the lists still hold.
+struct Ride { uint32_t crawler, host; int joint; float maxDrift; unsigned placed; uint32_t crawlerCmc, hostCmc, crawlerId, hostId; DWORD apartAt, logAt; bool apartSaid; };
 Ride rides[48]{};
 int riders = 0;
 bool on = false;
@@ -6298,8 +6305,52 @@ template <typename F> void EachEnemy(F f) {
     }
 }
 constexpr float kHold = 0.0001f, kBack = 1.0f;
+volatile LONG apartAdds = 0, apartReadds = 0, apartNone = 0, apartLines = 0, whereLines = 0;
+// both on each other's no-collision list; false: one of them has no movement component (logged once)
+bool KeepApart(Ride& r) {
+    if (!r.crawlerCmc) r.crawlerCmc = necro::FindCmc(r.crawler);
+    if (!r.hostCmc) r.hostCmc = necro::FindCmc(r.host);
+    if (!r.crawlerCmc || !r.hostCmc) {
+        if (!r.apartSaid) {
+            r.apartSaid = true;
+            InterlockedIncrement(&apartNone);
+            if (InterlockedIncrement(&apartLines) <= 40)
+                gate::Event("crawler rider: %08X / %08X: no movement component on the %s (cmc %08X / %08X): collision left as it is", r.crawler, r.host,
+                            !r.crawlerCmc && !r.hostCmc ? "both" : !r.crawlerCmc ? "crawler" : "carrier", r.crawlerCmc, r.hostCmc);
+        }
+        return false;
+    }
+    Read(r.crawlerCmc + bot::kCmcOwnId, &r.crawlerId, 4);
+    Read(r.hostCmc + bot::kCmcOwnId, &r.hostId, 4);
+    if (!r.crawlerId || !r.hostId) return false;
+    uint32_t nc = 0, nh = 0;
+    const bool a = bot::Excludes(r.crawlerCmc, r.hostId, &nc), b = bot::Excludes(r.hostCmc, r.crawlerId, &nh);
+    bool added = false;
+    if (!a && nc < bot::kCmcExcludeMax) added |= bot::CallExclude(bot::kAddExcludeRva, r.crawlerCmc, r.hostId);
+    if (!b && nh < bot::kCmcExcludeMax) added |= bot::CallExclude(bot::kAddExcludeRva, r.hostCmc, r.crawlerId);
+    if (added) {
+        const bool again = r.apartSaid;
+        InterlockedIncrement(again ? &apartReadds : &apartAdds);
+        if (InterlockedIncrement(&apartLines) <= 40)
+            gate::Event("crawler rider: %08X and %08X %s: cmc %08X / %08X, ids %08X / %08X, lists %u / %u before", r.crawler, r.host,
+                        again ? "put apart AGAIN (the game had taken an id off)" : "no longer collide", r.crawlerCmc, r.hostCmc, r.crawlerId, r.hostId, nc, nh);
+        r.apartSaid = true;
+    } else if ((!a && nc >= bot::kCmcExcludeMax) || (!b && nh >= bot::kCmcExcludeMax)) {
+        if (!r.apartSaid && InterlockedIncrement(&apartLines) <= 40) gate::Event("crawler rider: %08X / %08X: a no-collision list is full (%u / %u)", r.crawler, r.host, nc, nh);
+        r.apartSaid = true;
+    }
+    return true;
+}
+void Rejoin(Ride& r) {
+    uint32_t vt = 0;
+    if (r.crawlerCmc && r.hostId && Read(r.crawlerCmc, &vt, 4) && vt == base + bot::kCmcVtableRva && bot::Excludes(r.crawlerCmc, r.hostId))
+        bot::CallExclude(bot::kRemoveExcludeRva, r.crawlerCmc, r.hostId);
+    if (r.hostCmc && r.crawlerId && Read(r.hostCmc, &vt, 4) && vt == base + bot::kCmcVtableRva && bot::Excludes(r.hostCmc, r.crawlerId))
+        bot::CallExclude(bot::kRemoveExcludeRva, r.hostCmc, r.crawlerId);
+}
 void Free(Ride& r, const char* why) {
     uint32_t vt = 0;
+    Rejoin(r);   // 0.1.3.253
     if (Read(r.crawler, &vt, 4) && bot_sense::KindOf(vt) == coop_bot::EnemyKind::TubeBeetle) WriteBytes(r.crawler + gadgets::kTimeMultiplier, &kBack, 4);
     gate::Event("crawler rider: %08X off %08X: %s after %u placings (largest drift %.2f m)", r.crawler, r.host, why, r.placed, r.maxDrift);
     r = Ride{};
@@ -6402,6 +6453,17 @@ void Tick(DWORD now) {
             continue;
         }
         if (!r.placed) gate::Event("crawler rider: %08X placed on %08X joint %d at (%.1f %.1f %.1f)", r.crawler, r.host, r.joint, at.x, at.y, at.z);
+        if (now - r.apartAt >= 500) { r.apartAt = now; KeepApart(r); }   // 0.1.3.253
+        if (now - r.logAt >= 2000 && InterlockedIncrement(&whereLines) <= 60) {   // 0.1.3.253: where it is against the limb
+            r.logAt = now;
+            coop_bot::Vec3 c{};
+            float tm = 0.0f;
+            const bool hc = bot_sense::Pos(r.crawler, c);
+            Read(r.crawler + gadgets::kTimeMultiplier, &tm, 4);
+            gate::Event("crawler rider: %08X on %08X: crawler at (%.1f %.1f %.1f), limb at (%.1f %.1f %.1f), %.2f m apart, time %.4f, apart %s, placings %u", r.crawler, r.host,
+                        c.x, c.y, c.z, at.x, at.y, at.z, hc ? coop_bot::Distance(c, at) : -1.0f, tm,
+                        r.crawlerId && bot::Excludes(r.crawlerCmc, r.hostId) && bot::Excludes(r.hostCmc, r.crawlerId) ? "yes" : "no", r.placed);
+        }
         ++r.placed;
         InterlockedIncrement(&pins);
     }
@@ -6426,7 +6488,8 @@ void Tick(DWORD now) {
         if (best == hostCount) return;
         for (Ride& r : rides)
             if (!r.crawler) {
-                r = Ride{e, hosts[best], -1, 0.0f, 0};
+                r = Ride{e, hosts[best], -1, 0.0f, 0, 0, 0, 0, 0, 0, 0, false};
+                KeepApart(r);   // 0.1.3.253: before the first placing
                 ++riders;
                 if (InterlockedIncrement(&asked) <= 200) gate::Event("crawler rider: crawler %08X rides %08X (%.1f m away)", e, hosts[best], bestD);
                 hosts[best] = 0;
