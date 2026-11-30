@@ -924,7 +924,8 @@ namespace DS2CoopConfig
             add(C(Curses, "Buffs", "BerserkKillSeconds", 2, 0, 30, "Berserk: seconds per melee kill", "Each melee kill under Berserk adds this many seconds. 0 = none."));
             add(C(Curses, "Buffs", "SuperKinesisGrabDelayMs", 300, 0, 5000, "Super Kinesis: grab delay (ms)", "How long after Super Kinesis kills an enemy or tears off a part the grab takes the body or the part. 300 = 0.3 s."));
             add(C(Curses, "Buffs", "SuperKinesisDamage", 8, 1, 20, "Super Kinesis: damage (x)", "How many times the damage of a kinesis throw under Super Kinesis."));
-            add(C(Curses, "Buffs", "PreferBlades", 1, 0, 1, "Kinesis: blades first", "1 = kinesis grabs blades and spikes before boxes and canisters in the same aim. 0 = the game's own choice."));
+            add(C(Curses, "Buffs", "PreferBlades", 1, 0, 1, "Kinesis: blades first", "1 = kinesis grabs blades, spikes and loose exploder sacs before boxes in the same aim, on every grab (not only with Super Kinesis). 0 = the game's own choice."));
+            add(C(Curses, "Buffs", "PreferCanisters", 1, 0, 1, "Kinesis: canisters first", "1 = kinesis grabs explosive and stasis canisters before boxes in the same aim, as blades, on every grab. 0 = the game's own choice."));
             add(C(Curses, "Buffs", "PreferBladeDamage", 40, 1, 500, "Kinesis: blade threshold", "An object counts as a blade when its kinesis launch damage is at least this much."));
             add(B(Curses, "Buffs", "SuperKinesisGrabLiving", 1, "Super Kinesis: grab crawlers, packs and exploders", "Under Super Kinesis, kinesis kills crawlers, pack members and exploders and pulls the body in: a crawler or exploder is a bomb to throw."));
             add(C(Curses, "Buffs", "MeleeDropBoost", 3, 1, 20, "Melee kill drop boost (x)", "A melee kill drops a power-up this many times as often (not a berserker's)."));

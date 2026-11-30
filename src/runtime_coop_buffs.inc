@@ -3943,11 +3943,13 @@ bool PulledNow(uint32_t victim) { return victim && victim == superk::lastPullVic
 // just killed goes before everything while its regrab runs.
 namespace pick {
 bool on = true;
+bool blades = true;     // 0.1.3.279: [Buffs] PreferBlades (on: `on` is whether the hooks are in)
+bool canisters = true;  // 0.1.3.279 (the user): [Buffs] PreferCanisters: explosive and stasis canisters first too
 float bladeDamage = 40.0f, bladeBonus = 1000.0f;
 safetyhook::InlineHook chooseHook, priorityHook;
 uint32_t choosing = 0;   // this Isaac's machine is choosing (the priority hook's only caller is the chooser)
 bool holding = false;     // 0.1.3.273: this pick is a Super Kinesis press's own: it takes nothing
-volatile LONG picks = 0, blades = 0, bodies = 0, lines = 0;
+volatile LONG picks = 0, bladesPreferred = 0, canistersPreferred = 0, bodies = 0, lines = 0;
 DWORD pickNo = 0;
 uint32_t EntityOfCollidable(uint32_t collidable) {
     signed char rel = 0;
@@ -3975,9 +3977,19 @@ float __cdecl OnPriority(void* collidable, bool* byAim) {
     // the grab after a Super Kinesis kill takes the body, never a cut limb next to it (27.11. (2): the
     // blade bonus made it take limbs: "took something else (class 0175CCB0)")
     const bool regrabbing = superk::regrabStep != 0 && !superk::regrabPart;
-    if (!regrabbing && (vt == base + bot::kDismemberablePropVtableRva || (std::isfinite(damage) && damage >= bladeDamage))) {
+    if (blades && !regrabbing && (vt == base + bot::kDismemberablePropVtableRva || (std::isfinite(damage) && damage >= bladeDamage))) {
         extra = bladeBonus + (std::isfinite(damage) && damage > 0.0f ? (damage < 1000.0f ? damage : 1000.0f) : 0.0f);
-        InterlockedIncrement(&blades);
+        InterlockedIncrement(&bladesPreferred);
+    }
+    // 0.1.3.279 (the user: "prioritize grabbing blades and explosives at all time not just with SK", "and
+    // stasis canisters"): a canister, explosive or stasis (a DamageableProp whose kinesis grab priority is
+    // 50 or more, as the bots tell them, runtime_coop_bot.inc), gets the blades' bonus on every kinesis grab
+    if (canisters && !regrabbing && extra == 0.0f && vt == base + bot_sense::kDamageablePropVtableRva && data) {
+        float grab = 0.0f;
+        if (Read(data + bot::kTkGrabPriority, &grab, 4) && std::isfinite(grab) && grab >= 50.0f) {
+            extra = bladeBonus;
+            InterlockedIncrement(&canistersPreferred);
+        }
     }
     // 27.11. (7): the grab after a cut takes the part that came off at that joint (an exploder's sac,
     // a blade): every candidate then is logged with its distance from the joint
@@ -4012,11 +4024,13 @@ int __fastcall OnChoose(void* sm, void*, void* hits, void* from, void* to) {
     return chosen;
 }
 void Install(FILE* log, const std::string& file) {
-    on = GetPrivateProfileIntA("Buffs", "PreferBlades", 1, file.c_str()) != 0;
+    blades = GetPrivateProfileIntA("Buffs", "PreferBlades", 1, file.c_str()) != 0;
+    canisters = GetPrivateProfileIntA("Buffs", "PreferCanisters", 1, file.c_str()) != 0;
+    on = blades || canisters;
     bladeDamage = static_cast<float>(GetPrivateProfileIntA("Buffs", "PreferBladeDamage", 40, file.c_str()));
     bladeBonus = static_cast<float>(GetPrivateProfileIntA("Buffs", "PreferBladeBonus", 1000, file.c_str()));
     superk::pickcfg::grabLiving = GetPrivateProfileIntA("Buffs", "SuperKinesisGrabLiving", 1, file.c_str()) != 0;   // the press: kill and grab
-    if (!on) { std::fprintf(log, "buffs: kinesis takes what the game prefers ([Buffs] PreferBlades=0)\n"); return; }
+    if (!on) { std::fprintf(log, "buffs: kinesis takes what the game prefers ([Buffs] PreferBlades=0, PreferCanisters=0)\n"); return; }
     // push ebp / mov ebp,esp / and esp,-16 / sub esp,44h / push ebx / mov ebx,[ebp+8] / push esi
     static const unsigned char kChooseHead[] = {0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0, 0x83, 0xEC, 0x44, 0x53, 0x8B, 0x5D, 0x08, 0x56};
     // sub esp,8 / mov eax,[esp+0Ch] / movss xmm0,[...]
@@ -4025,7 +4039,8 @@ void Install(FILE* log, const std::string& file) {
                             reinterpret_cast<void*>(OnPriority), priorityHook) &&
          hook_site::Install(log, "kinesis target chooser (blades first, his own)", base + 0x49BE50, kChooseHead, sizeof(kChooseHead),
                             reinterpret_cast<void*>(OnChoose), chooseHook);
-    std::fprintf(log, "buffs: kinesis prefers impaling objects (launch damage >= %.0f, +%.0f) %s\n", bladeDamage, bladeBonus, on ? "on" : "off (hooks missing)");
+    std::fprintf(log, "buffs: kinesis first takes: blades %s (launch damage >= %.0f), canisters %s (explosive and stasis); +%.0f, on every grab, %s\n", blades ? "yes" : "no", bladeDamage,
+                 canisters ? "yes" : "no", bladeBonus, on ? "on" : "off (hooks missing)");
 }
 }  // namespace pick
 // The power-ups' clocks stop while the game does (26.11.: they ran on in the pause menu): game time
@@ -7032,13 +7047,13 @@ void WriteDiagnostics(FILE* log) {
         AcquireSRWLockShared(&killstats::lock);
         const killstats::accuracy::Count run = killstats::accuracy::run;
         ReleaseSRWLockShared(&killstats::lock);
-        const LONG sum = pick::picks + pick::blades * 3 + pick::bodies * 5 + static_cast<LONG>(run.shots) * 7 + static_cast<LONG>(run.hits) * 11;
+        const LONG sum = pick::picks + pick::bladesPreferred * 3 + pick::canistersPreferred * 13 + pick::bodies * 5 + static_cast<LONG>(run.shots) * 7 + static_cast<LONG>(run.hits) * 11;
         if (sum != last) {
             last = sum;
             char acc[64];
             killstats::accuracy::Text(run, acc, sizeof(acc));
-            std::fprintf(log, "kinesis picks=%ld blades_preferred=%ld bodies_preferred=%ld (%s)  | run %s\n",
-                         pick::picks, pick::blades, pick::bodies, pick::on ? "blades first" : "the game's choice", acc[0] ? acc : "accuracy: no shots yet");
+            std::fprintf(log, "kinesis picks=%ld blades_preferred=%ld canisters_preferred=%ld bodies_preferred=%ld (%s)  | run %s\n",
+                         pick::picks, pick::bladesPreferred, pick::canistersPreferred, pick::bodies, pick::on ? "blades and canisters first" : "the game's choice", acc[0] ? acc : "accuracy: no shots yet");
         }
     }
     WriteAirDiagnostics(log);
