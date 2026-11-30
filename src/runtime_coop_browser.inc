@@ -396,11 +396,23 @@ void AskCode(const std::string& code) {
 }
 // This PC's home-network address for the directory: players behind the same router are sent it
 // (most routers cannot loop a packet to their own public address back inside).
+// 0.1.3.263: when the outbound card is no home card (a VPN's), the home card's own address
+// (upnp::LanCardIp); logged once which one went.
 std::string LanAddress() {
-    char ip[32] = "";
+    char ip[32] = "", via[32] = "";
     uint8_t b[4];
-    if (!upnp::OutboundIp(ip, sizeof(ip)) || !coop_browser::ParseIpv4(ip, b) || !coop_browser::IsLan(b)) return std::string();
-    return ip;
+    const bool outbound = upnp::OutboundIp(via, sizeof(via));
+    std::string found;
+    const char* how = "";
+    if (outbound && coop_browser::ParseIpv4(via, b) && coop_browser::IsLan(b)) { found = via; how = "the outbound card"; }
+    else if (upnp::LanCardIp(ip, sizeof(ip)) && coop_browser::ParseIpv4(ip, b) && coop_browser::IsLan(b)) { found = ip; how = "the home card (the outbound one is not a home address: a VPN?)"; }
+    static std::string said;
+    if (said != found + via) {
+        said = found + via;
+        Line("home address for joiners behind this router: %s (%s; outbound card %s)", found.empty() ? "none" : found.c_str(), found.empty() ? "no private address found" : how,
+             outbound ? via : "?");
+    }
+    return found;
 }
 void Publish() {
     char reason[120];

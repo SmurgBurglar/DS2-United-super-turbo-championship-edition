@@ -50,6 +50,35 @@ bool OutboundIp(char* out, size_t size) {
     std::snprintf(out, size, "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
     return true;
 }
+// 0.1.3.263 (the user could not join the PC's game from the Steam Deck on the same router: the PC
+// runs NordVPN, OutboundIp gave the VPN card's 100.96.x, no home address went to the directory and the
+// Deck was sent the public address, which the router does not loop back): the address of a card that
+// is up, is Ethernet or Wi-Fi, has a gateway, and holds a private IPv4 (10/8, 172.16/12, 192.168/16).
+// VirtualBox's host-only and WSL's cards have no gateway and are passed over.
+bool LanCardIp(char* out, size_t size) {
+    ULONG bytes = 16 * 1024;
+    std::vector<unsigned char> buf(bytes);
+    ULONG r = GetAdaptersAddresses(AF_INET, GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, nullptr,
+                                   reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buf.data()), &bytes);
+    if (r == ERROR_BUFFER_OVERFLOW) {
+        buf.resize(bytes);
+        r = GetAdaptersAddresses(AF_INET, GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, nullptr,
+                                 reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buf.data()), &bytes);
+    }
+    if (r != NO_ERROR) return false;
+    for (auto* a = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buf.data()); a; a = a->Next) {
+        if (a->OperStatus != IfOperStatusUp || (a->IfType != IF_TYPE_ETHERNET_CSMACD && a->IfType != IF_TYPE_IEEE80211) || !a->FirstGatewayAddress) continue;
+        for (auto* u = a->FirstUnicastAddress; u; u = u->Next) {
+            if (!u->Address.lpSockaddr || u->Address.lpSockaddr->sa_family != AF_INET) continue;
+            const uint8_t* b = reinterpret_cast<const uint8_t*>(&reinterpret_cast<sockaddr_in*>(u->Address.lpSockaddr)->sin_addr.s_addr);
+            const bool lan = b[0] == 10 || (b[0] == 172 && (b[1] & 0xF0) == 16) || (b[0] == 192 && b[1] == 168);
+            if (!lan) continue;
+            std::snprintf(out, size, "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
+            return true;
+        }
+    }
+    return false;
+}
 IStaticPortMappingCollection* Collection(IUPnPNAT** natOut) {
     IUPnPNAT* nat = nullptr;
     *natOut = nullptr;

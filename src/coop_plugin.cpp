@@ -25,6 +25,8 @@
 #include <windows.h>
 #include "vr_compat.h"
 #include <winsock2.h>
+#include <iphlpapi.h>   // 0.1.3.263: the home-network card (upnp::LanCardIp)
+#pragma comment(lib, "iphlpapi.lib")
 #include <tlhelp32.h>
 #include "ds2coop_config.h"
 #include "survival_rewards.h"
