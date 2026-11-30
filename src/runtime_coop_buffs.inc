@@ -5599,8 +5599,133 @@ void Compare(uint32_t copy, uint32_t vt) {
         else gate::Event("cyst mine: diff %s: the copy's is %08X", what, cv - static_cast<uint32_t>(base));
     }
 }
+// 0.1.3.246 (the user: the DS2 Debug Menu 1.1's enemy spawner spawns enemy models "including the
+// projectile"; its DS2_Enemy_Spawner.asi names the cyst's package: LANDMINELAUNCHER [HELPER],
+// char_str\npc\landminelauncher_cct\landminelauncher.str): the TEST row asks for that package by
+// name (as the menu Marker's: 0x0074BDD0 load, 0x0074AC80 lock, 0x0040DAA0 status 3 = in) on any
+// map, logs every object it brings into the SimManager's table ("cyst package: new object ..."),
+// and spawns the pod from the package's own pod (class 0174E0E8) when there is one, so the copy
+// is the package's pod, not the level's placed one, and works where no cyst stands. The package
+// is unlocked again when the level stops (0x0074ACB0).
+const char* const kPodStream = "global_assets\\global_assets\\ds_assets\\char_str\\npc\\landminelauncher_cct\\landminelauncher";
+uint32_t podHandle = 0;
+bool podLocked = false, podWanted = false, podPending = false, havePkg = false;
+DWORD podAskedAt = 0;
+uint32_t pkgGuid[4]{};
+uint32_t before[8192];
+unsigned beforeCount = 0;
+template <typename F> void EachObject(F f) {
+    uint32_t sim = 0;
+    if (!Read(base + phasing::kSimRva, &sim, 4) || !sim) return;
+    for (uint32_t b = 0; b < 4096; ++b) {
+        uint32_t node = 0;
+        if (!Read(sim + 0x70 + b * 4, &node, 4)) break;
+        for (unsigned guard = 0; node && guard < 64; ++guard) {
+            uint32_t object = 0, vt = 0;
+            if (Read(node + 0x40, &object, 4) && object && Read(object, &vt, 4) && vt >= base + gate::kRdataLo && vt < base + 0x1880000) f(object, vt);
+            if (!Read(node + 0x34, &node, 4)) break;
+        }
+    }
+}
+__declspec(noinline) int PodStatus() {
+    const uint32_t m = debugmenu::spawntest::StreamManager();
+    if (!m || !podHandle) return -1;
+    __try {
+        return reinterpret_cast<int(__thiscall*)(void*, uint32_t)>(base + 0xDAA0)(reinterpret_cast<void*>(static_cast<uintptr_t>(m)), podHandle);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+__declspec(noinline) bool PodRequest() {
+    const uint32_t m = debugmenu::spawntest::StreamManager();
+    if (!m) return false;
+    __try {
+        using Load = uint32_t(__thiscall*)(void*, const char*, float, unsigned, const void*, const char*);
+        using Lock = bool(__thiscall*)(void*, uint32_t);
+        podHandle = reinterpret_cast<Load>(base + 0x34BDD0)(reinterpret_cast<void*>(static_cast<uintptr_t>(m)), kPodStream, 0.0f, 2, nullptr, nullptr);
+        if (podHandle) podLocked = reinterpret_cast<Lock>(base + 0x34AC80)(reinterpret_cast<void*>(static_cast<uintptr_t>(m)), podHandle);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+    gate::Event("cyst package: %s asked for: handle %08X, %s", kPodStream, podHandle, podLocked ? "held" : "NOT held");
+    return podHandle != 0;
+}
+__declspec(noinline) bool PodUnlock() {
+    const uint32_t m = debugmenu::spawntest::StreamManager();
+    if (!m || !podHandle || !podLocked) return true;
+    __try {
+        return reinterpret_cast<bool(__thiscall*)(void*, uint32_t)>(base + 0x34ACB0)(reinterpret_cast<void*>(static_cast<uintptr_t>(m)), podHandle);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+void PodRelease(const char* why) {
+    if (!podHandle) return;
+    const bool unlocked = PodUnlock();
+    gate::Event("cyst package: given back (%s): handle %08X %s", why, podHandle, unlocked ? "unlocked" : "NOT unlocked");
+    podHandle = 0;
+    podLocked = podWanted = podPending = havePkg = false;
+}
+void PodBefore() {
+    beforeCount = 0;
+    EachObject([](uint32_t o, uint32_t) { if (beforeCount < std::size(before)) before[beforeCount++] = o; });
+}
+// what the package brought: every object not there before it was asked for
+void PodArrived() {
+    unsigned n = 0;
+    EachObject([&](uint32_t o, uint32_t vt) {
+        for (unsigned i = 0; i < beforeCount; ++i) if (before[i] == o) return;
+        uint32_t g[4]{}, attrs = 0, t[4]{};
+        Read(o + 0x24, g, 16);
+        if (Read(o + 0xC, &attrs, 4) && attrs) Read(attrs + 0xC, t, 16);
+        float p[3]{};
+        const bool hp = PosOf(o, p);
+        if (n++ < 60)
+            gate::Event("cyst package: new object %08X (vtable %08X) guid %08X-%08X-%08X-%08X template %08X-%08X-%08X-%08X %s(%.1f %.1f %.1f)", o, vt - static_cast<uint32_t>(base),
+                        g[0], g[1], g[2], g[3], t[0], t[1], t[2], t[3], hp ? "" : "nopos ", p[0], p[1], p[2]);
+        if (vt == base + kPodVtableRva && o != stuck && !havePkg && (g[0] | g[1] | g[2] | g[3])) {
+            std::memcpy(pkgGuid, g, 16);
+            havePkg = true;
+        }
+    });
+    gate::Event("cyst package: %u new object(s) with it; its pod %s", n, havePkg ? "found" : "NOT among them");
+    if (havePkg) gate::Event("cyst package: the pod copies come from %08X-%08X-%08X-%08X now", pkgGuid[0], pkgGuid[1], pkgGuid[2], pkgGuid[3]);
+}
+const char* Stick(char* out, size_t size);
+void PodTick(DWORD now) {
+    if (podHandle && !LocalCampaignPlayer()) { PodRelease("the level stopped"); return; }
+    if (!podWanted) return;
+    const int status = PodStatus();
+    if (status != 3) {
+        if (now - podAskedAt > 30000) {
+            podWanted = podPending = false;
+            gate::Event("cyst package: status %d after 30 s: given up", status);
+        }
+        return;
+    }
+    podWanted = false;
+    gate::Event("cyst package: in after %lu ms", static_cast<unsigned long>(now - podAskedAt));
+    PodArrived();
+    if (podPending) {
+        podPending = false;
+        char line[96];
+        Stick(line, sizeof(line));
+        gate::Event("cyst mine: after the package came in: %s", line);
+    }
+}
 const char* Stick(char* out, size_t size) {
     if (stuck) { Unstick("pressed again"); std::snprintf(out, size, "Cyst mine copy removed"); return out; }
+    if (!podHandle && !podWanted) {   // 0.1.3.246: the cyst's package first
+        PodBefore();
+        if (PodRequest()) {
+            podWanted = podPending = true;
+            podAskedAt = GetTickCount();
+            std::snprintf(out, size, "Loading the cyst package; the pod follows");
+            return out;
+        }
+        gate::Event("cyst package: could not be asked for: the level's pod is used");
+    }
+    if (podWanted) { std::snprintf(out, size, "The cyst package is still loading"); return out; }
     LoadKinds();
     if (!kindCount) { std::snprintf(out, size, "No cyst mine recorded yet: let a wall cyst throw one first"); return out; }
     const uint32_t me = LocalCampaignPlayer();
@@ -5611,13 +5736,14 @@ const char* Stick(char* out, size_t size) {
     const Kind& k = kinds[0];
     uint32_t made = 0, vt = 0;
     const char* how = "";
-    for (int g = 0; g < 2 && !made; ++g) {
-        const uint32_t* guid = g == 0 ? k.tmpl : k.guid;
-        if (!(guid[0] | guid[1] | guid[2] | guid[3])) continue;
+    for (int g = 0; g < 3 && !made; ++g) {   // 0.1.3.246: the package's pod first
+        const uint32_t* guid = g == 0 ? (havePkg ? pkgGuid : nullptr) : g == 1 ? k.tmpl : k.guid;
+        if (!guid || !(guid[0] | guid[1] | guid[2] | guid[3])) continue;
+        static const char* const names[] = {"the package's pod GUID", "the template GUID", "the own GUID"};
         const uint32_t e = debugmenu::spawntest::SpawnEntityRaw(guid);
-        if (e && Read(e, &vt, 4) && vt == base + k.vtable) { made = e; how = g == 0 ? "its template GUID" : "its own GUID"; }
+        if (e && Read(e, &vt, 4) && vt == base + k.vtable) { made = e; how = names[g]; }
         else {
-            gate::Event("cyst mine: SpawnEntity by %s %08X-%08X gave %08X (vtable %08X, wanted %08X)", g == 0 ? "the template GUID" : "the own GUID", guid[0], guid[3], e,
+            gate::Event("cyst mine: SpawnEntity by %s %08X-%08X gave %08X (vtable %08X, wanted %08X)", names[g], guid[0], guid[3], e,
                         e && Read(e, &vt, 4) ? vt - static_cast<uint32_t>(base) : 0u, k.vtable);
             if (e) debugmenu::spawntest::DeleteRaw(e);
         }
@@ -5646,6 +5772,7 @@ void Tick(DWORD now) {
         __try { Scan(now); } __except (EXCEPTION_EXECUTE_HANDLER) { cystCount = prevCount = 0; }
     }
     __try { Follow(now); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    __try { PodTick(now); } __except (EXCEPTION_EXECUTE_HANDLER) { podWanted = podPending = false; }   // 0.1.3.246
     if (!stuck) return;
     if (!StuckAlive()) {
         gate::Event("cyst mine: the copy %08X is gone by itself after %lu ms (it went off, or the game removed it)", stuck, static_cast<unsigned long>(now - stuckAt));
