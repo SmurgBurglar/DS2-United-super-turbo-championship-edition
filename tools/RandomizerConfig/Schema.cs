@@ -565,6 +565,19 @@ namespace DS2CoopConfig
                 "Sets how fast every kind of enemy is, for the story and for each game mode on its own. Scripted scenes, grabs, spawns and vents keep the game's speed. In co-op the host's tables count.");
             list.Add(speedOn);
             // 0.1.3.276 (the user: "rename Enemy speed ... to Enemy Stats and place the infector gameplay change there"), restored
+            // 0.1.3.277 (the user: "move pregnant brood to Enemy Stats"; it was only on the Expert page)
+            list.Add(I(Curated.Speed, "DS2Randomizer", "PregnantBroodChance", 25, 0, 100, "Pregnant brood chance (%)",
+                "Percent of Pregnants whose swarmers come out as Lurkers, crawlers (the exploding babies) or a pack instead. 0 = always swarmers."));
+            list.Add(I(Curated.Speed, "DS2Randomizer", "PregnantBroodLurkerShare", 40, 0, 100, "Brood: Lurker share (%)",
+                "Of the changed broods, percent that are Lurkers. The rest after the crawler share are a pack."));
+            list.Add(I(Curated.Speed, "DS2Randomizer", "PregnantBroodCrawlerShare", 30, 0, 100, "Brood: crawler share (%)",
+                "Of the changed broods, percent that are crawlers. The rest after the Lurker share are a pack."));
+            list.Add(I(Curated.Speed, "DS2Randomizer", "PregnantBroodLurkers", 2, 1, 6, "Brood: Lurkers",
+                "How many Lurkers a Lurker brood has."));
+            list.Add(I(Curated.Speed, "DS2Randomizer", "PregnantBroodCrawlers", 3, 1, 8, "Brood: crawlers",
+                "How many crawlers a crawler brood has."));
+            list.Add(I(Curated.Speed, "DS2Randomizer", "PregnantBroodPack", 4, 1, 8, "Brood: pack size",
+                "How many pack members a pack brood has."));
             list.Add(B(Curated.Speed, "Gameplay", "InfectorIgnoresPlayer", 0, "Infectors ignore player",
                 "Infectors go for corpses instead of you: they keep infecting human bodies lying within 40 m and making Necromorphs, and only attack you once no corpse is left. The bodies of dead Necromorphs do not count. Off: Infectors behave normally."));
             foreach (var mode in SpeedModes)
