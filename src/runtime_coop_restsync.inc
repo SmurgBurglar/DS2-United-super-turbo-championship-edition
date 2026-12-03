@@ -226,7 +226,7 @@ void Tick(DWORD now) {
         const Settle s = settles[i];
         settles[i] = settles[--settleCount];
         uint32_t count = 0;
-        if (tk::BodyIndex(s.entity, s.body, &count) != tk::kNoIndex) tk::StopBody(s.body);
+        if (!tk::PartnerThrowing(s.body, now) && tk::BodyIndex(s.entity, s.body, &count) != tk::kNoIndex) tk::StopBody(s.body);
     }
     if (!peerTable.Count() || now - lastScan < intervalMs) return;
     lastScan = now;
@@ -275,6 +275,7 @@ void OnPacket(const Packet& p) {
         bool touched = false;
         for (unsigned i = 0; i < head.count; ++i) {
             const unsigned index = head.first + i;
+            if (tk::PartnerThrowing(list[index], now)) continue;
             if (list[index] == held) { InterlockedIncrement(&heldHere); touched = false; break; }
             WireBody w{};
             std::memcpy(&w, bodies + i * sizeof(WireBody), sizeof(w));

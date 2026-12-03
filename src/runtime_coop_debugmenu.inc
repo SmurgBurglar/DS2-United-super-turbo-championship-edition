@@ -1348,7 +1348,8 @@ void MarkerUse(uint32_t player) {
     SetStatus(coop_shop::kStatusInfo, "Loading %s for the Marker...", markerStream.c_str());
 }
 // Rows: SCAN, MENU MARKER, SPAWN ALL ALWAYS, SPAWN ALL, EFFECT TEST, EFFECT COLOUR, then one per type.
-constexpr int kFixedRows = 19;   // 0.1.3.281: + the Hunter test   // 0.1.3.257: + the crawler riders' pose   // 0.1.3.253: + the crawler rider (moved from CHEATS)   // 0.1.3.252: + voice, tutorial box, icon and limb glow tests (moved from CHEATS: the user)   // 0.1.3.251: + limb bombs (moved from CHEATS: the user, tests go here)   // 0.1.3.240: + the cyst mine on an enemy   // 0.195: + the curse icon test; 0.203: + the store's; 0.204: + the texture dump   // 0.186: + the effect test; 0.187: + its colour; 0.190: + the partner air timer test
+constexpr int kLagRow = 19;
+constexpr int kFixedRows = 20;
 int Rows() { return kFixedRows + typeCount; }
 void QueueAll(bool alwaysOnly) {
     queueHead = queueTail = 0;
@@ -1367,6 +1368,13 @@ int Alwayses() {
     return n;
 }
 void RowText(int row, uint32_t player, coop_shop::Row& r, char* detail, size_t detailSize) {
+    if (row == kLagRow) {
+        std::snprintf(r.label, sizeof(r.label), "Co-op packet delay");
+        if (testlag::delayMs) std::snprintf(r.right, sizeof(r.right), "%u MS", testlag::delayMs);
+        else std::snprintf(r.right, sizeof(r.right), "OFF");
+        std::snprintf(detail, detailSize, "Page Up/Down: adjust incoming sync delay by 25 ms (0-1000). Select: toggle 200 ms / off.");
+        return;
+    }
     if (row == 0) {
         std::snprintf(r.label, sizeof(r.label), "%s", TitleScreen() ? "Title screen: list every object (the Marker hunt)" : "Scan the loaded objects");
         std::snprintf(r.right, sizeof(r.right), "%d TYPES", typeCount);
@@ -1497,6 +1505,10 @@ void RowText(int row, uint32_t player, coop_shop::Row& r, char* detail, size_t d
     std::snprintf(detail, detailSize, "GUID %08X-%08X-%08X-%08X", t.guid[0][0], t.guid[0][1], t.guid[0][2], t.guid[0][3]);
 }
 void Use(int row, uint32_t player) {
+    if (row == kLagRow) {
+        testlag::Set(testlag::delayMs ? 0 : 200);
+        return;
+    }
     // 0.1.3.252: the tests moved from CHEATS (any machine, the title screen too; no cheat taint)
     if (row == 12) {
         if (!voices::installed) { SetStatus(coop_shop::kStatusBad, "Voices are off or have no pack (see the log)"); return; }
@@ -1983,6 +1995,11 @@ void TickInner() {
     else if ((f.pageUp || f.pageDown) && tab == coop_debug::kHost && coop_debug::HostRowHasValue(cursor.row[tab]))
         coop_debug::StepHostValue(hostValues, cursor.row[tab], (f.pageDown ? 1 : -1) * ((GetAsyncKeyState(VK_SHIFT) & 0x8000) ? 5 : 1), familyCount);
     else if ((f.pageUp || f.pageDown) && tab == coop_debug::kGameplay && cursor.row[tab] < coop_debug::kCurseRows) StepCurseLevel(cursor.row[tab] + 1, f.pageDown ? 1 : -1);   // 0.1.3.272
+    else if ((f.pageUp || f.pageDown) && tab == coop_debug::kTest && cursor.row[tab] == spawntest::kLagRow) {
+        const int step = static_cast<int>(testlag::kStepMs);
+        const int ms = static_cast<int>(testlag::delayMs) + (f.pageDown ? step : -step);
+        testlag::Set(static_cast<unsigned>(std::clamp(ms, 0, static_cast<int>(testlag::kMaxMs))));
+    }
     else if (f.pageUp || f.pageDown) coop_debug::StepRow(cursor, f.pageDown ? kRowsShown : -kRowsShown, count);
     // The view's rows start at the tab's top row.
     if (f.hoverRow >= 0 && cursor.top[tab] + f.hoverRow < count) cursor.row[tab] = cursor.top[tab] + f.hoverRow;

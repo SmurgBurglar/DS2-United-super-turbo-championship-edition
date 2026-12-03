@@ -51,18 +51,20 @@ bool Valid(const Packet& p) { return p.magic == kMagic && p.version == kVersion 
 //   the index. The copy is steered the way DynamicObjectBehavior::SetMatrix
 //   (0x0138DF80) moves keyframed bodies: hkpKeyFrameUtility::applyHardKeyFrame
 //   (0x014A27E0, cdecl(pos*, quat*, invDt, body*), activates the body) gives
-//   it the velocities that reach the holder's pose one packet ahead, so it
-//   flies, collides and lands under its own physics in between. At rest it
+//   it velocities toward the holder's pose. Throws are corrected every frame
+//   from the latest thrower sample, with at most one packet interval of lead.
+//   Local Havok contacts can still occur between corrections. At rest it
 //   is put on the exact spot and its velocities are cleared (motion vtable
 //   +0x40 setLinearVelocity, +0x44 setAngularVelocity, after activate 0x00484660).
 constexpr uint32_t kPoseMagic = 0x4F504B54;   // 'TKPO'
 constexpr uint32_t kPoseVersion = 2;
 enum : uint32_t { kPhaseHeld = 1, kPhaseFlight = 2, kPhaseRest = 3 };
+constexpr uint32_t kThrowFlight = 1;
 struct PosePacket {
     uint32_t magic, version, token, sequence;
     uint32_t guid[4];
     float pos[4], rot[4], linear[4], angular[4];
-    uint32_t phase, bodyIndex, bodyCount, reserved;
+    uint32_t phase, bodyIndex, bodyCount, flags;
 };
 static_assert(sizeof(PosePacket) == 112, "Unexpected kinesis pose wire layout");
 bool ValidPose(const PosePacket& p) {
@@ -84,6 +86,7 @@ constexpr uint32_t kBodyMotion = 0xE0, kBodyMotionType = 0xE8, kBodyPos = 0x120,
 constexpr unsigned char kMotionKeyframed = 6, kMotionFixed = 7;
 constexpr uint32_t kNoIndex = 0xFFFFFFFF, kMaxBodies = 64;
 constexpr DWORD kPoseIntervalMs = 33, kFlightMaxMs = 8000;
+constexpr DWORD kThrowSampleFreshMs = 100;
 constexpr float kMaxWireLead = 0.5f;
 constexpr float kLeadSeconds = 0.033f, kRestSpeed2 = 0.04f, kRestSpin2 = 0.25f;
 constexpr unsigned kRestSamples = 4, kRestRepeats = 3;
@@ -109,7 +112,8 @@ struct Track {
     float startPos[3]{};
 };
 Track track{};
-DWORD launchedAt = 0;
+bool SendPose(uint32_t phase);
+void TrackHeldBody(uint32_t entity, uint32_t body);
 
 // The body was replaced (necromorph hand-over, restart): its kinesis state
 // machine and anything it held are gone with it.
@@ -140,12 +144,12 @@ uint32_t BodyIndex(uint32_t entity, uint32_t body, uint32_t* count) {
     }
     return kNoIndex;
 }
-uint32_t BodyAt(uint32_t entity, uint32_t index, uint32_t* count) {
+uint32_t BodyAt(uint32_t entity, uint32_t index, uint32_t* count = nullptr) {
     const uint32_t comp = HavokComponent(entity);
     uint32_t bodies = 0, n = 0, body = 0;
-    *count = 0;
+    if (count) *count = 0;
     if (!comp || !Read(comp + kCompBodies, &bodies, 4) || !Read(comp + kCompBodyCount, &n, 4) || !bodies || n > kMaxBodies) return 0;
-    *count = n;
+    if (count) *count = n;
     if (index == kNoIndex && n == 1) index = 0;
     if (index >= n || !Read(bodies + index * 4, &body, 4)) return 0;
     return body;
@@ -246,7 +250,6 @@ void Report(uint32_t sm, uint32_t event) {
     uint32_t handle = 0, entity = 0, vtable = 0, guid[4]{};
     float pos[3]{};
     NoteMachine(sm);
-    if (event == kEventLaunch) launchedAt = GetTickCount();
     if (!Read(sm + kSmTarget, &handle, 4) || !handle) { InterlockedIncrement(&noTarget); return; }
     entity = handle - 0x10;
     if (!Read(entity, &vtable, 4)) { InterlockedIncrement(&noTarget); return; }
@@ -276,10 +279,25 @@ void __fastcall OnGrab(void* sm, void*) {
 void __fastcall OnDrop(void* sm, void*) { Notify(sm, kEventDrop, &drops); dropHook.thiscall<void>(sm); }
 void __fastcall OnLaunch(void* sm, void*) {
     Notify(sm, kEventLaunch, &launches);
-    const bool own = !BotMachine(reinterpret_cast<uint32_t>(sm));
-    if (own) buffs::superk::BeforeLaunch(reinterpret_cast<uint32_t>(sm));   // Super Kinesis: an impaling throw's power
+    const uint32_t machine = reinterpret_cast<uint32_t>(sm);
+    const bool own = !BotMachine(machine);
+    const uint32_t body = own && streamPose && inLevel && levelSettled && peerTable.Count() &&
+                          machine == lastSm ? LocalHeldBody() : 0;
+    uint32_t target = 0;
+    if (body && (track.body != body || track.phase != kPhaseHeld) &&
+        Read(machine + kSmTarget, &target, 4) && target > 0x10) TrackHeldBody(target - 0x10, body);
+    if (own) buffs::superk::BeforeLaunch(machine);   // Super Kinesis: an impaling throw's power
     launchHook.thiscall<void>(sm);
     if (own) buffs::superk::AfterLaunch();
+    if (!body || track.body != body || track.phase != kPhaseHeld || track.index == kNoIndex ||
+        mirror::ObjectByGuid(track.guid) != track.entity || BodyAt(track.entity, track.index) != track.body) return;
+    track.launched = true;
+    if (LocalHeldBody() == track.body) return;   // Detach is deferred for some launches.
+    track.phase = kPhaseFlight;
+    track.releasedAt = track.lastSend = GetTickCount();
+    track.quiet = 0;
+    InterlockedIncrement(&flights);
+    SendPose(kPhaseFlight);
 }
 void* __fastcall OnCtor(void* sm, void*, uint32_t a, uint32_t b) {
     void* result = ctorHook.thiscall<void*>(sm, a, b);
@@ -306,7 +324,8 @@ void OnPacket(const Packet& p) {
 }
 
 bool SendPose(uint32_t phase) {
-    PosePacket p{kPoseMagic, kPoseVersion, peerReadiness.token, ++poseSequence, {}, {}, {}, {}, {}, phase, track.index, track.count, 0};
+    PosePacket p{kPoseMagic, kPoseVersion, peerReadiness.token, ++poseSequence, {}, {}, {}, {}, {},
+                 phase, track.index, track.count, phase == kPhaseFlight && track.launched ? kThrowFlight : 0u};
     std::memcpy(p.guid, track.guid, 16);
     if (!Read(track.body + kBodyPos, p.pos, 16) || !Read(track.body + kBodyRot, p.rot, 16) ||
         !Read(track.body + kBodyLinear, p.linear, 16) || !Read(track.body + kBodyAngular, p.angular, 16)) return false;
@@ -329,6 +348,34 @@ void FinishTrack(const char* why) {
     track.restLeft = kRestRepeats;
 }
 
+void TrackHeldBody(uint32_t heldEntity, uint32_t held) {
+    if (held != track.body) {
+        uint32_t oldCount = 0;
+        if (track.body && track.phase != kPhaseRest && mirror::ObjectByGuid(track.guid) == track.entity &&
+            BodyAt(track.entity, track.index, &oldCount) == track.body) {
+            FinishTrack("a new grab");
+            SendPose(kPhaseRest);
+        }
+    }
+    track = Track{};
+    track.entity = heldEntity;
+    track.body = held;
+    track.phase = kPhaseHeld;
+    Read(heldEntity + 0x24, track.guid, 16);
+    track.index = BodyIndex(heldEntity, held, &track.count);
+    Read(held + kBodyPos, track.startPos, 12);
+    InterlockedIncrement(&holds);
+    if (track.index == kNoIndex) InterlockedIncrement(&noIndex);
+    uint32_t vtable = 0;
+    unsigned char motion = 0;
+    Read(heldEntity, &vtable, 4);
+    Read(held + kBodyMotionType, &motion, 1);
+    if (InterlockedIncrement(&eventLines) <= 200)
+        gate::Event("coop_tk holding %08X (vtable %08X) guid=%08X-%08X-%08X-%08X body %08X index %d of %u, motion type %u",
+                    heldEntity, vtable, track.guid[0], track.guid[1], track.guid[2], track.guid[3], held,
+                    track.index == kNoIndex ? -1 : static_cast<int>(track.index), track.count, motion);
+}
+
 // Game thread, from Poll: what the local Isaac holds, or has let go of, goes out.
 void ReceiverTick(DWORD now);
 void Tick(DWORD now) {
@@ -339,41 +386,20 @@ void Tick(DWORD now) {
     if (now - track.lastSend < kPoseIntervalMs) return;
     const uint32_t held = LocalHeldBody();
     uint32_t handle = 0;
-    const uint32_t heldEntity = held && Read(lastSm + kSmTarget, &handle, 4) && handle ? handle - 0x10 : 0;
-    if (held && heldEntity && held != track.body) {
-        uint32_t oldCount = 0;
-        if (track.body && track.phase != kPhaseRest && mirror::ObjectByGuid(track.guid) == track.entity &&
-            BodyAt(track.entity, track.index, &oldCount) == track.body) {
-            FinishTrack("a new grab");
-            SendPose(kPhaseRest);
-        }
-        track = Track{};
-        track.entity = heldEntity;
-        track.body = held;
-        track.phase = kPhaseHeld;
-        Read(heldEntity + 0x24, track.guid, 16);
-        track.index = BodyIndex(heldEntity, held, &track.count);
-        Read(held + kBodyPos, track.startPos, 12);
-        InterlockedIncrement(&holds);
-        if (track.index == kNoIndex) InterlockedIncrement(&noIndex);
-        uint32_t vtable = 0;
-        unsigned char motion = 0;
-        Read(heldEntity, &vtable, 4);
-        Read(held + kBodyMotionType, &motion, 1);
-        if (InterlockedIncrement(&eventLines) <= 200)
-            gate::Event("coop_tk holding %08X (vtable %08X) guid=%08X-%08X-%08X-%08X body %08X index %d of %u, motion type %u",
-                        heldEntity, vtable, track.guid[0], track.guid[1], track.guid[2], track.guid[3], held,
-                        track.index == kNoIndex ? -1 : static_cast<int>(track.index), track.count, motion);
-    }
+    const uint32_t heldEntity = held && Read(lastSm + kSmTarget, &handle, 4) && handle > 0x10 ? handle - 0x10 : 0;
+    if (heldEntity && held != track.body) TrackHeldBody(heldEntity, held);
     if (!track.body) return;
     if (!(track.guid[0] | track.guid[1] | track.guid[2] | track.guid[3])) { track = Track{}; return; }
     track.lastSend = now;
-    if (track.phase != kPhaseHeld && held == track.body) track.phase = kPhaseHeld;   // caught again mid-flight
+    if (track.phase != kPhaseHeld && held == track.body) {
+        track.phase = kPhaseHeld;   // caught again mid-flight
+        track.launched = false;
+        track.quiet = 0;
+    }
     if (track.phase == kPhaseHeld && held != track.body) {
         // Let go: thrown or dropped, it is followed until it lies still.
         track.phase = kPhaseFlight;
         track.releasedAt = now;
-        track.launched = launchedAt && now - launchedAt < 500;
         InterlockedIncrement(&flights);
     }
     if (track.phase != kPhaseHeld) {
@@ -411,6 +437,9 @@ struct Driven {
     uint32_t token = 0, sequence = 0, entity = 0, body = 0, guid[4]{}, phase = 0;
     DWORD lastAt = 0, settleAt = 0;
     bool logged = false;
+    bool throwFlight = false;
+    uint32_t index = kNoIndex;
+    float pos[3]{}, rot[4]{}, linear[3]{};
 };
 Driven driven[coop_peers::kMaxPeers]{};
 
@@ -443,6 +472,23 @@ float SimStep() {
     return Read(base + kSimFrameTime, &step, 4) && step > 0.001f && step < 0.2f ? step : 1.0f / 60.0f;
 }
 
+bool DriveThrow(const Driven& d, DWORD age) {
+    const float step = SimStep();
+    const float lead = std::min(static_cast<float>(age) / 1000.0f + step, kLeadSeconds);
+    const float target[3] = {d.pos[0] + d.linear[0] * lead, d.pos[1] + d.linear[1] * lead,
+                             d.pos[2] + d.linear[2] * lead};
+    return HardKeyFrame(d.body, target, d.rot, 1.0f / step);
+}
+
+bool PartnerThrowing(uint32_t body, DWORD now) {
+    for (unsigned slot = 0; slot < coop_peers::kMaxPeers; ++slot) {
+        const Driven& d = driven[slot];
+        if (d.body == body && d.phase == kPhaseFlight && d.throwFlight && d.lastAt &&
+            now - d.lastAt < kThrowSampleFreshMs && d.token == peerTable.peers[slot].token) return true;
+    }
+    return false;
+}
+
 // Game thread (the receive loop runs in Poll): the partner's held object, steered to where he has it.
 void OnPose(const PosePacket& p, unsigned slot) {
     if (!installed || !enabled || !streamPose || !inLevel || !levelSettled || slot >= coop_peers::kMaxPeers) return;
@@ -455,6 +501,8 @@ void OnPose(const PosePacket& p, unsigned slot) {
     d.lastAt = 0;
     d.settleAt = 0;
     d.phase = 0;
+    const bool wasThrow = d.throwFlight;
+    d.throwFlight = false;
     const uint32_t object = mirror::ObjectByGuid(p.guid);
     if (!object) { InterlockedIncrement(&posesNotFound); return; }
     if (guidfix::IsGhostEntity(object)) { InterlockedIncrement(&posesGhost); return; }   // TNL moves ghosts, not this module
@@ -473,6 +521,7 @@ void OnPose(const PosePacket& p, unsigned slot) {
     if (body == LocalHeldBody()) { InterlockedIncrement(&posesOwnHold); return; }   // both hold it: each keeps his own
     d.lastAt = Stamp(GetTickCount());
     d.phase = p.phase;
+    d.index = p.bodyIndex;
     if (d.body != body) {
         d.entity = object;
         d.body = body;
@@ -489,15 +538,18 @@ void OnPose(const PosePacket& p, unsigned slot) {
         // Onto the spot within one step, then still (Tick clears the velocities).
         ok = HardKeyFrame(body, p.pos, p.rot, 1.0f / SimStep());
         if (ok) d.settleAt = Stamp(GetTickCount());
+    } else if (p.phase == kPhaseFlight && (p.flags & kThrowFlight)) {
+        d.throwFlight = true;
+        std::memcpy(d.pos, p.pos, sizeof(d.pos));
+        std::memcpy(d.rot, p.rot, sizeof(d.rot));
+        std::memcpy(d.linear, p.linear, sizeof(d.linear));
+        if (!wasThrow && InterlockedIncrement(&eventLines) <= 200)
+            gate::Event("coop_tk following throw body=%08X slot=%u speed=%.1f", body, slot, std::sqrt(Length2(p.linear)));
+        ok = DriveThrow(d, 0);
     } else {
-        // Where the partner's body will be a packet from now. In flight the
-        // path is ballistic, so it is also carried over the time the packet
-        // spent on the wire; a held body follows his aim and is not.
         float lead = kLeadSeconds;
-        if (p.phase == kPhaseFlight) {
-            const float wire = static_cast<float>(netclock::OneWay()) / 1000.0f;
-            lead += wire > kMaxWireLead ? kMaxWireLead : wire;
-        }
+        if (p.phase == kPhaseFlight)
+            lead += std::min(static_cast<float>(netclock::OneWay()) / 1000.0f, kMaxWireLead);
         const float ahead[3] = {p.pos[0] + p.linear[0] * lead, p.pos[1] + p.linear[1] * lead, p.pos[2] + p.linear[2] * lead};
         ok = HardKeyFrame(body, ahead, p.rot, 1.0f / kLeadSeconds);
         d.settleAt = 0;
@@ -539,6 +591,12 @@ void ReceiverTick(DWORD now) {
     for (unsigned slot = 0; slot < coop_peers::kMaxPeers; ++slot) {
         Driven& d = driven[slot];
         if (!inLevel || !levelSettled || d.token != peerTable.peers[slot].token) { d = Driven{}; continue; }
+        if (d.throwFlight && d.lastAt && now - d.lastAt < kThrowSampleFreshMs &&
+            mirror::ObjectByGuid(d.guid) == d.entity && BodyAt(d.entity, d.index) == d.body &&
+            d.body != LocalHeldBody()) {
+            unsigned char motion = 0;
+            if (Read(d.body + kBodyMotionType, &motion, 1) && motion != kMotionFixed) DriveThrow(d, now - d.lastAt);
+        }
         if (!d.settleAt || now - d.settleAt < 40) continue;
         d.settleAt = 0;
         // The object may be gone by now; only a body its entity still has is touched.

@@ -32,6 +32,7 @@
 #include "survival_rewards.h"
 #include "survival_capsules.h"
 #include <array>
+#include <deque>
 #include <cmath>
 #include <cstdarg>
 #include <cstdint>

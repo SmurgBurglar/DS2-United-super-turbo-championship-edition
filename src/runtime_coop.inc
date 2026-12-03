@@ -2539,24 +2539,74 @@ constexpr bool PacketSizesDistinct() {
 }
 static_assert(PacketSizesDistinct(), "Two co-op packets share a size");
 volatile LONG receiveBacklogs = 0;
+namespace testlag {
+constexpr unsigned kStepMs = 25, kMaxMs = 1000;
+constexpr size_t kCapacity = 4096;
+struct Datagram {
+    sockaddr_in from{};
+    DWORD receivedAt = 0;
+    int size = 0;
+    unsigned char bytes[512]{};
+};
+std::deque<Datagram> pending;
+unsigned delayMs = 0;
+unsigned dropped = 0;
+
+void Set(unsigned ms) {
+    if (ms == delayMs) return;
+    gate::Event("coop_testlag receive_ms=%u previous_ms=%u queued=%u overflow=%u", ms, delayMs,
+                static_cast<unsigned>(pending.size()), dropped);
+    delayMs = ms;
+}
+
+int ReadSocket(Datagram& packet) {
+    int fromLen = sizeof(packet.from);
+    packet.size = ::recvfrom(dataSock, reinterpret_cast<char*>(packet.bytes), sizeof(packet.bytes), 0,
+                             reinterpret_cast<sockaddr*>(&packet.from), &fromLen);
+    return packet.size;
+}
+
+bool SkipSocketError(int result) {
+    const int error = result < 0 ? WSAGetLastError() : 0;
+    return error == WSAECONNRESET || error == WSAEMSGSIZE;
+}
+
+void Capture(DWORD now) {
+    for (unsigned i = 0; i < 48; ++i) {
+        Datagram packet;
+        if (ReadSocket(packet) <= 0) {
+            if (SkipSocketError(packet.size)) continue;
+            break;
+        }
+        if (pending.size() == kCapacity) { ++dropped; continue; }
+        packet.receivedAt = now;
+        pending.push_back(packet);
+    }
+}
+}  // namespace testlag
+
 void ExchangePlayerState() {
     if (dataSock == INVALID_SOCKET) return;
     const uint32_t player = LocalCampaignPlayer();
     const DWORD now = GetTickCount();
     // Receive first, so the host learns the partner address before replying.
-    sockaddr_in from{};
+    if (testlag::delayMs) testlag::Capture(now);
     unsigned drained = 0;
     for (; drained < 48; ++drained) {
-        unsigned char buffer[512]{};   // the Versus roster is 272 bytes, the level announcement 168; a larger datagram fails as WSAEMSGSIZE
-        int fromLen = sizeof(from);
-        const int got = ::recvfrom(dataSock, reinterpret_cast<char*>(buffer), sizeof(buffer), 0, reinterpret_cast<sockaddr*>(&from), &fromLen);
-        if (got <= 0) {
-            // An ICMP "port unreachable" for an earlier send (a partner not up yet) and an
-            // oversized datagram each fail one call; the datagrams behind them are still queued.
-            const int error = got < 0 ? WSAGetLastError() : 0;
-            if (error == WSAECONNRESET || error == WSAEMSGSIZE) continue;
+        testlag::Datagram datagram;
+        if (!testlag::pending.empty()) {
+            if (now - testlag::pending.front().receivedAt < testlag::delayMs) break;
+            datagram = testlag::pending.front();
+            testlag::pending.pop_front();
+        } else if (testlag::delayMs) {
+            break;
+        } else if (testlag::ReadSocket(datagram) <= 0) {
+            if (testlag::SkipSocketError(datagram.size)) continue;
             break;
         }
+        auto& from = datagram.from;
+        auto& buffer = datagram.bytes;
+        const int got = datagram.size;
         // A machine that was given a peer address only ever talks to peers it
         // was told about; one that was not (the host) learns them from their
         // first packet.
@@ -3685,6 +3735,7 @@ void ResetPartners() {
     peerIp = peerPort = 0;
     peerImpl.address.address = {0, 0};
     partnerAddrKnown = false;
+    testlag::pending.clear();
     mesh::OnPartnersReset();
 }
 // Every machine dials every other one (as DS2_Coop_4P_Local.cmd does): TNL does
