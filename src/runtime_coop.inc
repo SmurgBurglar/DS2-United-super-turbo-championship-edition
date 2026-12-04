@@ -6,6 +6,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <intrin.h>
+#include <atomic>
 #include <cmath>
 #include "coop_peer_readiness.h"
 #include "coop_local_lifecycle.h"
@@ -3556,6 +3557,7 @@ bool OnBytes(const void* data, int size, unsigned slot, DWORD now) {
 #include "runtime_coop_bot_aim.inc"
 namespace shop { bool HoldsKey(int vk, coop_shop::Guard who); }   // runtime_coop_shop.inc: the open shop owns the numpad
 namespace versus { void CreditBotKill(unsigned bot, uint64_t ref, uint16_t flags, DWORD ageMs); }   // runtime_coop_versus.inc
+namespace buffs { namespace pick { bool BeginProbe(void* sm); void EndProbe(); } }
 #include "runtime_coop_bot.inc"
 
 // --- the host's bots for the partners ([Bot] GhostToClients) ---

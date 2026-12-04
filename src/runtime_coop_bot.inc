@@ -5038,6 +5038,11 @@ bool (*humanTkRedirect)(void* sm, Vec3& to) = nullptr;
 bool tkAttackInstalled = false;
 uint32_t __fastcall OnTkAttack(void* sm, void*) {
     Unit* unit = RedirectFor(sm);
+    if (!unit && buffs::pick::BeginProbe(sm)) {
+        const uint32_t result = tkAttackHook.thiscall<uint32_t>(sm);
+        buffs::pick::EndProbe();
+        return result;
+    }
     Vec3 to{};
     if (!unit && humanTkRedirect && humanTkRedirect(sm, to)) {
         CenterPointSwap swap(to);

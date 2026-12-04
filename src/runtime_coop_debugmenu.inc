@@ -200,6 +200,7 @@ namespace rigcolor { extern volatile bool dumpOn; extern volatile LONG dumpCount
 namespace buffs { namespace curseicons { extern bool running, wanted, storeTest; const char* Start(char* out, size_t size); const char* StoreToggle(char* out, size_t size); } }
 namespace buffs { namespace ghostair { extern bool running; const char* Start(char* out, size_t size); } }
 namespace buffs { namespace limbbomb { extern bool on; const char* Toggle(char* out, size_t size); } }
+namespace buffs { namespace pick { bool ProbeReady(); bool ProbeActive(); bool ToggleProbe(); } }
 namespace buffs { namespace rider { extern int pose; const char* PoseName(int p); const char* NextPose(char* out, size_t size); } }   // runtime_coop_buffs.inc: the riders' pose (0.1.3.257)   // runtime_coop_buffs.inc: limb bombs (0.1.3.248)
 namespace buffs { namespace cystmine { bool Ready(); bool Running(); const char* Stick(char* out, size_t size); } }   // runtime_coop_buffs.inc: the cyst mine test (0.1.3.240)
 namespace buffs { namespace fxtest { extern int pick; int Count(); const char* Next(char* out, size_t size); const char* NextColour(char* out, size_t size); const char* ColourName(); } }   // runtime_coop_buffs.inc: the effect test
@@ -1349,7 +1350,8 @@ void MarkerUse(uint32_t player) {
 }
 // Rows: SCAN, MENU MARKER, SPAWN ALL ALWAYS, SPAWN ALL, EFFECT TEST, EFFECT COLOUR, then one per type.
 constexpr int kLagRow = 19;
-constexpr int kFixedRows = 20;
+constexpr int kLiveKinesisRow = 20;
+constexpr int kFixedRows = 21;
 int Rows() { return kFixedRows + typeCount; }
 void QueueAll(bool alwaysOnly) {
     queueHead = queueTail = 0;
@@ -1368,6 +1370,14 @@ int Alwayses() {
     return n;
 }
 void RowText(int row, uint32_t player, coop_shop::Row& r, char* detail, size_t detailSize) {
+    if (row == kLiveKinesisRow) {
+        const bool ready = buffs::pick::ProbeReady();
+        std::snprintf(r.label, sizeof(r.label), "Live Kinesis grab probe");
+        std::snprintf(r.right, sizeof(r.right), "%s", !ready ? "UNAVAILABLE" : buffs::pick::ProbeActive() ? "ARMED" : "ARM");
+        if (!ready || !player) r.style = coop_shop::kRowUnavailable;
+        std::snprintf(detail, detailSize, "Arm for 30 s, close Debug, then aim and grab a living Pack member or Crawler. Check DS2United.log for 'kinesis live probe'.");
+        return;
+    }
     if (row == kLagRow) {
         std::snprintf(r.label, sizeof(r.label), "Co-op packet delay");
         if (testlag::delayMs) std::snprintf(r.right, sizeof(r.right), "%u MS", testlag::delayMs);
@@ -1505,6 +1515,15 @@ void RowText(int row, uint32_t player, coop_shop::Row& r, char* detail, size_t d
     std::snprintf(detail, detailSize, "GUID %08X-%08X-%08X-%08X", t.guid[0][0], t.guid[0][1], t.guid[0][2], t.guid[0][3]);
 }
 void Use(int row, uint32_t player) {
+    if (row == kLiveKinesisRow) {
+        if (!player || TitleScreen() || !buffs::pick::ProbeReady()) {
+            SetStatus(coop_shop::kStatusBad, "Live Kinesis probe requires a loaded game and working Kinesis hooks");
+            return;
+        }
+        const bool armed = buffs::pick::ToggleProbe();
+        SetStatus(coop_shop::kStatusGood, armed ? "Armed for 30 s. Aim and grab a living enemy." : "Live Kinesis probe off");
+        return;
+    }
     if (row == kLagRow) {
         testlag::Set(testlag::delayMs ? 0 : 200);
         return;

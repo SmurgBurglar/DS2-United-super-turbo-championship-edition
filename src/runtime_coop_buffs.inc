@@ -1711,7 +1711,7 @@ namespace superk { void Install(const std::string& file); }   // below: Super Ki
 namespace repel { void Install(const std::string& file); }    // below: Repellant (0.222)
 namespace fxprobe { void Install(FILE* log, const std::string& ini); void Tick(DWORD now); }
 namespace skcolor { void Install(FILE* log, const std::string& file); void Reread(const std::string& file); }   // below: red kinesis under Super Kinesis (0.1.3.238)   // below: the effect probe (0.1.3.234)
-namespace pick { void Install(FILE* log, const std::string& file); }   // below: what kinesis takes
+namespace pick { void Install(FILE* log, const std::string& file); bool ProbeActive(); }   // below: what kinesis takes
 namespace cystmine { void Install(const std::string& ini); void Tick(DWORD now); }   // below: the cyst mine probe (0.1.3.240)
 namespace hide { void InstallLocalPlayer(FILE* log); }   // below: See No Evil keeps Isaac the local player
 bool chaosBrawl = true;   // [Buffs] ChaosBrawl (ChaosBrawlTick, below)
@@ -3479,7 +3479,7 @@ void Tick() {
         if (kinesis) return;
         waitRelease = false;
     }
-    if (!pressed || !me || !On(survival_buffs::kSuperKinesis) || (!pull && !killSmall)) return;
+    if (!pressed || !me || pick::ProbeActive() || !On(survival_buffs::kSuperKinesis) || (!pull && !killSmall)) return;
     InterlockedIncrement(&presses);
     coop_bot::EnemyKind kind = coop_bot::EnemyKind::Unknown;
     float distance = 0.0f;
@@ -3947,6 +3947,31 @@ bool blades = true;     // 0.1.3.279: [Buffs] PreferBlades (on: `on` is whether 
 bool canisters = true;  // 0.1.3.279 (the user): [Buffs] PreferCanisters: explosive and stasis canisters first too
 float bladeDamage = 40.0f, bladeBonus = 1000.0f;
 safetyhook::InlineHook chooseHook, priorityHook;
+safetyhook::InlineHook eligibilityHook;
+bool probeReady = false;
+std::atomic<DWORD> probeUntil{0};
+std::atomic<unsigned> probeCasts{0};
+bool ProbeActive() {
+    const DWORD until = probeUntil.load();
+    return until && static_cast<LONG>(GetTickCount() - until) < 0;
+}
+bool ProbeReady() { return probeReady && bot::tkAttackInstalled; }
+bool ToggleProbe() {
+    if (ProbeActive()) { probeUntil.store(0); return false; }
+    probeCasts.store(0);
+    const DWORD until = GetTickCount() + 30000;
+    probeUntil.store(until ? until : 1);
+    gate::Event("kinesis live probe: ready for 30 seconds; Super Kinesis pulls suppressed");
+    return true;
+}
+struct LiveProbe {
+    unsigned cast = 0;
+    uint32_t target = 0;
+    unsigned hits = 0, matches = 0, checks = 0, targetChecks = 0, accepted = 0;
+    unsigned chooserCalls = 0;
+    bool Matches(uint32_t entity) const { return entity && target && (entity == target || entity + 0x10 == target); }
+};
+thread_local LiveProbe liveProbe;
 uint32_t choosing = 0;   // this Isaac's machine is choosing (the priority hook's only caller is the chooser)
 bool holding = false;     // 0.1.3.273: this pick is a Super Kinesis press's own: it takes nothing
 volatile LONG picks = 0, bladesPreferred = 0, canistersPreferred = 0, bodies = 0, lines = 0;
@@ -3957,8 +3982,57 @@ uint32_t EntityOfCollidable(uint32_t collidable) {
     const uint32_t body = collidable + static_cast<int32_t>(rel);
     return body >= 0x10000 ? bot::EntityOfBody(body) : 0;
 }
+uint32_t ProbeTkComponent(uint32_t entity) {
+    unsigned char type = 0;
+    return entity && Read(base + bot::kTkTypeRva, &type, 1) && type ? bot::TkComponentOf(entity, type) : 0;
+}
+bool BeginProbe(void* sm) {
+    if (!ProbeActive() || liveProbe.cast || superk::regrabStep || probeCasts.load() >= 8) return false;
+    const uint32_t machine = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(sm));
+    const uint32_t me = LocalCampaignPlayer();
+    uint32_t owner = 0;
+    if (!me || tk::BotMachine(machine) || !Read(machine + tk::kSmOwner, &owner, 4) ||
+        (owner != me && owner != LocalSlotZeroEntity())) return false;
+    liveProbe = {};
+    liveProbe.cast = probeCasts.fetch_add(1) + 1;
+    coop_bot::EnemyKind kind = coop_bot::EnemyKind::Unknown;
+    float distance = 0.0f;
+    liveProbe.target = superk::Target(me, kind, distance);
+    const int role = NetRole();
+    gate::Event("kinesis live probe %u: role=%s aimed=%s entity=%08X tk=%08X distance=%.1f",
+                liveProbe.cast, role == 1 ? "host" : role == 2 ? "client" : "solo", superk::KindName(kind), liveProbe.target,
+                ProbeTkComponent(liveProbe.target), distance);
+    return true;
+}
+void EndProbe() {
+    const LiveProbe& probe = liveProbe;
+    gate::Event("kinesis live probe %u: choosers=%u hits=%u aimed_hits=%u aimed_checks=%u aimed_allowed=%u",
+                probe.cast, probe.chooserCalls, probe.hits, probe.matches, probe.targetChecks, probe.accepted);
+    liveProbe.cast = 0;
+}
+bool __cdecl OnEligibility(uint32_t body, bool multiplayer, uint32_t actor) {
+    const bool allowed = eligibilityHook.ccall<bool>(body, multiplayer, actor);
+    if (LiveProbe& probe = liveProbe; probe.cast) {
+        const uint32_t entity = body >= 0x10000 ? EntityOfCollidable(body + 0x10) : 0;
+        const bool match = probe.Matches(entity);
+        if (match) { ++probe.targetChecks; if (allowed) ++probe.accepted; }
+        if (++probe.checks <= 12 || match)
+            gate::Event("kinesis live probe %u: eligibility body=%08X entity=%08X aimed=%d tk=%08X native_mp=%d allowed=%d",
+                        probe.cast, body, entity, match, ProbeTkComponent(entity), multiplayer, allowed);
+    }
+    return allowed;
+}
 float __cdecl OnPriority(void* collidable, bool* byAim) {
     float p = priorityHook.ccall<float>(collidable, byAim);
+    if (LiveProbe& probe = liveProbe; probe.cast) {
+        const uint32_t hit = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(collidable));
+        const uint32_t entity = EntityOfCollidable(hit);
+        const bool match = probe.Matches(entity);
+        if (match) ++probe.matches;
+        if (++probe.hits <= 12 || match)
+            gate::Event("kinesis live probe %u: cast collidable=%08X entity=%08X aimed=%d tk=%08X priority=%.2f",
+                        probe.cast, hit, entity, match, ProbeTkComponent(entity), p);
+    }
     if (!choosing) return p;
     if (holding) return -1.0f;   // 0.1.3.273: superk::PressWillAct
     const uint32_t entity = EntityOfCollidable(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(collidable)));
@@ -4015,7 +4089,15 @@ int __fastcall OnChoose(void* sm, void*, void* hits, void* from, void* to) {
     const uint32_t machine = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(sm));
     uint32_t owner = 0;
     const uint32_t me = LocalCampaignPlayer();
-    const bool mine = on && me && !tk::BotMachine(machine) && Read(machine + tk::kSmOwner, &owner, 4) && (owner == me || owner == LocalSlotZeroEntity());
+    const bool diagnosing = ProbeActive();
+    const bool mine = on && !diagnosing && me && !tk::BotMachine(machine) && Read(machine + tk::kSmOwner, &owner, 4) &&
+                      (owner == me || owner == LocalSlotZeroEntity());
+    if (liveProbe.cast) {
+        ++liveProbe.chooserCalls;
+        int hitCount = -1;
+        if (hits) Read(reinterpret_cast<uintptr_t>(hits) + 0x14, &hitCount, sizeof(hitCount));
+        gate::Event("kinesis live probe %u: chooser=%u native_hits=%d", liveProbe.cast, liveProbe.chooserCalls, hitCount);
+    }
     if (mine) { choosing = machine; ++pickNo; InterlockedIncrement(&picks); }
     holding = mine && superk::PressWillAct(me);
     const int chosen = chooseHook.thiscall<int>(sm, hits, from, to);
@@ -4030,17 +4112,21 @@ void Install(FILE* log, const std::string& file) {
     bladeDamage = static_cast<float>(GetPrivateProfileIntA("Buffs", "PreferBladeDamage", 40, file.c_str()));
     bladeBonus = static_cast<float>(GetPrivateProfileIntA("Buffs", "PreferBladeBonus", 1000, file.c_str()));
     superk::pickcfg::grabLiving = GetPrivateProfileIntA("Buffs", "SuperKinesisGrabLiving", 1, file.c_str()) != 0;   // the press: kill and grab
-    if (!on) { std::fprintf(log, "buffs: kinesis takes what the game prefers ([Buffs] PreferBlades=0, PreferCanisters=0)\n"); return; }
     // push ebp / mov ebp,esp / and esp,-16 / sub esp,44h / push ebx / mov ebx,[ebp+8] / push esi
     static const unsigned char kChooseHead[] = {0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0, 0x83, 0xEC, 0x44, 0x53, 0x8B, 0x5D, 0x08, 0x56};
     // sub esp,8 / mov eax,[esp+0Ch] / movss xmm0,[...]
     static const unsigned char kPriorityHead[] = {0x83, 0xEC, 0x08, 0x8B, 0x44, 0x24, 0x0C, 0xF3, 0x0F, 0x10, 0x05};
-    on = hook_site::Install(log, "kinesis target priority (blades first)", base + 0x48AAB0, kPriorityHead, sizeof(kPriorityHead),
-                            reinterpret_cast<void*>(OnPriority), priorityHook) &&
-         hook_site::Install(log, "kinesis target chooser (blades first, his own)", base + 0x49BE50, kChooseHead, sizeof(kChooseHead),
-                            reinterpret_cast<void*>(OnChoose), chooseHook);
+    // The chooser calls this with its physics body, native multiplayer flag, and owner.
+    static const unsigned char kEligibilityHead[] = {0x83, 0xEC, 0x08, 0x53, 0x55, 0x56, 0x8B, 0x74, 0x24, 0x18, 0x83, 0xC6, 0x10, 0x57};
+    const bool pickerReady = hook_site::Install(log, "kinesis target priority", base + 0x48AAB0, kPriorityHead, sizeof(kPriorityHead),
+                                               reinterpret_cast<void*>(OnPriority), priorityHook) &&
+                             hook_site::Install(log, "kinesis target chooser", base + 0x49BE50, kChooseHead, sizeof(kChooseHead),
+                                                reinterpret_cast<void*>(OnChoose), chooseHook);
+    probeReady = pickerReady && hook_site::Install(log, "kinesis target eligibility", base + 0x48B390, kEligibilityHead, sizeof(kEligibilityHead),
+                                                   reinterpret_cast<void*>(OnEligibility), eligibilityHook);
+    on = on && pickerReady;
     std::fprintf(log, "buffs: kinesis first takes: blades %s (launch damage >= %.0f), canisters %s (explosive and stasis); +%.0f, on every grab, %s\n", blades ? "yes" : "no", bladeDamage,
-                 canisters ? "yes" : "no", bladeBonus, on ? "on" : "off (hooks missing)");
+                 canisters ? "yes" : "no", bladeBonus, on ? "on" : pickerReady ? "off by config" : "off (hooks missing)");
 }
 }  // namespace pick
 // The power-ups' clocks stop while the game does (26.11.: they ran on in the pause menu): game time
