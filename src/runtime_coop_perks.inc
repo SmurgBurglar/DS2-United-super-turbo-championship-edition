@@ -1,3 +1,4 @@
+// Dead Space 2 United by Richard Hafer.
 namespace progress { bool VictimCounts(uint32_t component, uint32_t* entity); }
 namespace perks {
 using coop_shop::Kind;
