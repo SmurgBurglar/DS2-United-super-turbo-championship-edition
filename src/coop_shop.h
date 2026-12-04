@@ -12,10 +12,10 @@
 namespace coop_shop {
 
 // --- tabs, keys ---
-enum class Tab : uint8_t { Supplies, Weapons, Upgrades, Suits, Gadgets };
-constexpr int kTabs = 5;
+enum class Tab : uint8_t { Supplies, Weapons, Upgrades, Suits, Gadgets, Perks };
+constexpr int kTabs = 6;
 inline const char* TabName(int t) {
-    static const char* const kNames[kTabs] = {"SUPPLIES", "WEAPONS", "UPGRADES", "SUITS", "GADGETS"};
+    static const char* const kNames[kTabs] = {"SUPPLIES", "WEAPONS", "UPGRADES", "SUITS", "GADGETS", "PERKS"};
     return t >= 0 && t < kTabs ? kNames[t] : "?";
 }
 
@@ -164,7 +164,7 @@ constexpr uint32_t kRigTree = NameHash("RIG");                   // Player::Calc
 constexpr uint32_t kMpHumanTree = NameHash("MP_Human");          // the same with the multiplayer flag
 constexpr uint32_t kStasisTree = NameHash("StasisModule");
 
-enum class Kind : uint8_t { Ammo, MedSmall, MedMedium, MedLarge, StasisPack, SupplyDrop, Gun, UpgradeGun, UpgradeRig, UpgradeStasis, Suit, TurretRefill, MineRecharge, FieldRecharge };
+enum class Kind : uint8_t { Ammo, MedSmall, MedMedium, MedLarge, StasisPack, SupplyDrop, Gun, UpgradeGun, UpgradeRig, UpgradeStasis, Suit, TurretRefill, MineRecharge, FieldRecharge, TeamPlayer, ButterFingers };
 inline const char* KindName(Kind k) {
     switch (k) {
     case Kind::Ammo: return "ammo";
@@ -181,6 +181,8 @@ inline const char* KindName(Kind k) {
     case Kind::TurretRefill: return "turret_refill";
     case Kind::MineRecharge: return "mine_recharge";
     case Kind::FieldRecharge: return "field_recharge";
+    case Kind::TeamPlayer: return "team_player";
+    case Kind::ButterFingers: return "butter_fingers";
     }
     return "?";
 }

@@ -755,6 +755,16 @@ struct PlayerState {
     uint32_t flags, tick;
 };
 constexpr uint32_t kStateFlagHelmetOpen = 1;
+constexpr uint32_t kStateFlagButterFingers = 2;
+namespace perks {
+constexpr uint32_t kPackMagic = 0x4B505444;  // DTPK
+struct Pack { uint32_t magic, token, sequence, map; float health, stasis; };
+bool Owned(coop_shop::Kind kind);
+void OnPack(const Pack& packet);
+void OnKill(const void* damage, uint32_t component);
+void OnReportedKill(uint32_t token, uint32_t component);
+void Reset();
+}
 static_assert(sizeof(PlayerState) == 52, "Unexpected player state wire layout");
 constexpr uint32_t kStateMagic = 0x32504B44;  // "DKP2"
 
@@ -764,6 +774,7 @@ struct PeerRuntime {
     float yaw = 0.0f;
     uint32_t flags = 0, appliedFlags = 0xFFFFFFFFu, lastTick = 0, lastSequence = 0, stateToken = 0;
     uint32_t reordered = 0;
+    uint32_t packToken = 0, packSequence = 0;
     DWORD lastState = 0;
     coop_ping::Monitor link;
     // Readiness is per partner. One shared coop_peer::State locks extra
@@ -2621,7 +2632,8 @@ void ExchangePlayerState() {
         const bool fromHostEndpoint = !IsHost() && peerPort &&
             source->Is(peerIp, htons(static_cast<u_short>(peerPort + kDataPortOffset)));
         bool accepted = false;
-        uint32_t statsMagic = 0, chatMagic = 0;
+        uint32_t statsMagic = 0, chatMagic = 0, packMagic = 0;
+        if (got == sizeof(perks::Pack)) std::memcpy(&packMagic, buffer, 4);
         if (got == static_cast<int>(sizeof(coop_killstats::StatsPacket))) std::memcpy(&statsMagic, buffer, 4);
         if (got == static_cast<int>(sizeof(coop_chat::Packet))) std::memcpy(&chatMagic, buffer, 4);
         uint32_t rewardMagic = 0, capsuleMagic = 0, leadMagic = 0, worldMagic = 0, poolMagic = 0, aimMagic = 0, survMagic = 0, voiceMagic = 0, voiceEventMagic = 0;
@@ -2638,6 +2650,17 @@ void ExchangePlayerState() {
             accepted = true;
         } else if (got == mesh::kPacketBytes && fromHostEndpoint && mesh::OnBytes(buffer, got, slot, now)) {
             accepted = true;   // the host's session table and seed (told apart by the magic)
+        } else if (packMagic == perks::kPackMagic) {
+            perks::Pack packet{};
+            std::memcpy(&packet, buffer, sizeof(packet));
+            accepted = packet.token && packet.token != peerReadiness.token &&
+                       (packet.token == source->token || (fromHostEndpoint && KnownPeerToken(packet.token))) &&
+                       packet.sequence && packet.map && std::isfinite(packet.health) && std::isfinite(packet.stasis) &&
+                       packet.health >= 0.0f && packet.health <= 5000.0f && packet.stasis >= 0.0f && packet.stasis <= 5000.0f;
+            if (accepted) {
+                RelayToOthers(buffer, got, slot);
+                perks::OnPack(packet);
+            }
         } else if (rewardMagic == survival::kRewardMagic) {
             survival::RewardWire reward{};
             std::memcpy(&reward, buffer, sizeof(reward));
@@ -3164,6 +3187,7 @@ void ExchangePlayerState() {
             state.forward[0] = forward[0]; state.forward[1] = forward[1]; state.forward[2] = forward[2];
             state.tick = now;
             state.flags = (player && helmet::LocalOpen(player)) ? kStateFlagHelmetOpen : 0;
+            if (player && perks::Owned(coop_shop::Kind::ButterFingers)) state.flags |= kStateFlagButterFingers;
             if (SendToPeers(&state, sizeof(state))) InterlockedIncrement(&statePacketsSent);
         }
     }
@@ -3656,6 +3680,7 @@ bool OnBotSuitBytes(const void* data, int size) {
 #include "runtime_coop_gadgets.inc"
 namespace laserdiag { void OwnerStates(uint32_t actor, char* out, size_t size); }   // runtime_coop_laserdiag.inc, for the campaign fall guard
 #include "runtime_coop_mpmap.inc"
+#include "runtime_coop_perks.inc"
 #include "runtime_coop_shop.inc"
 #include "runtime_coop_hud.inc"
 #include "runtime_coop_nameplate.inc"
@@ -3736,6 +3761,7 @@ void ResetPartners() {
     peerImpl.address.address = {0, 0};
     partnerAddrKnown = false;
     testlag::pending.clear();
+    perks::Reset();
     mesh::OnPartnersReset();
 }
 // Every machine dials every other one (as DS2_Coop_4P_Local.cmd does): TNL does
@@ -4156,6 +4182,7 @@ void Poll() {
     buffs::LiveReload(GetTickCount());
     mpmap::Tick(GetTickCount());   // a multiplayer map in single player, on the double key press
     shop::Tick(GetTickCount());    // the supply terminal: keys, purchases, the panel's View
+    perks::Tick(GetTickCount());
     zone::Tick(GetTickCount());    // Hold the Zone: ring, locator line, the partners' copy
     marks::Tick(GetTickCount());   // the zone and the capsules as waypoints on the screen
     npcwatch::Tick(GetTickCount());   // a line for every enemy that appears, tripods followed
@@ -4989,6 +5016,7 @@ bool Install(FILE* log, const std::string& ini) {
     restsync::Install(log, ini);
     regen::Install(log, ini);
     drops::Install(log, ini);
+    perks::Install(log);
     helmet::Install(log, ini);
     authority::Install(log, ini);
     ghost_probe::Install(log, ini);

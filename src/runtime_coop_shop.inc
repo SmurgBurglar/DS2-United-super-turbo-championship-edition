@@ -526,6 +526,20 @@ void BuildGadgets() {
         else std::snprintf(it->detail, sizeof(it->detail), "Ready again in %d s without it", g.charge->SecondsLeft());
     }
 }
+void BuildPerks() {
+    struct Offer { Kind kind; const char* name; uint32_t price; const char* detail; };
+    const Offer offers[] = {
+        {Kind::TeamPlayer, "Team Player", 5000, "Packs share half your recovery with teammates"},
+        {Kind::ButterFingers, "Butter Fingers", 4000, "Your kills drop their loot immediately"},
+    };
+    for (const auto& offer : offers) {
+        Item* it = Add(offer.kind, -1, offer.name, offer.price);
+        if (!it) continue;
+        std::snprintf(it->detail, sizeof(it->detail), "%s", offer.detail);
+        if (perks::Owned(offer.kind)) coop_shop::Refuse(*it, "OWNED");
+        else if (!perks::Available(offer.kind)) coop_shop::Refuse(*it, "UNAVAILABLE");
+    }
+}
 void Rebuild(uint32_t player) {
     itemCount = 0;
     if (player) {
@@ -535,6 +549,7 @@ void Rebuild(uint32_t player) {
         case coop_shop::Tab::Upgrades: BuildUpgrades(player); break;
         case coop_shop::Tab::Suits: BuildSuits(player); break;
         case coop_shop::Tab::Gadgets: BuildGadgets(); break;
+        case coop_shop::Tab::Perks: BuildPerks(); break;
         }
     }
     // the survival escalation's prices
@@ -940,6 +955,19 @@ void Buy(uint32_t player) {
     case Kind::UpgradeGun: case Kind::UpgradeRig: case Kind::UpgradeStasis: BuyUpgrade(it, player, before); break;
     case Kind::Suit: BuySuit(it, player, before); break;
     case Kind::TurretRefill: case Kind::MineRecharge: case Kind::FieldRecharge: BuyGadget(it, player, before); break;
+    case Kind::TeamPlayer: case Kind::ButterFingers: {
+        int32_t after = before;
+        const bool charged = Charge(player, it.price, after);
+        if (charged) {
+            perks::Grant(it.kind);
+            Paid(it.price);
+            SetStatus(coop_shop::kStatusGood, "%s purchased", it.label);
+        } else {
+            SetStatus(coop_shop::kStatusBad, "Could not charge for %s", it.label);
+        }
+        LogBuy(it, it.price, before, after, charged ? "perk purchased" : "charge failed");
+        break;
+    }
     }
     dirty = true;
 }

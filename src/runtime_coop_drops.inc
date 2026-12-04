@@ -63,7 +63,23 @@ uint32_t ComponentOf(uint32_t entity, uint32_t typeRva) {
     if (!Read(types + type + 0xC, &index, 1) || !Read(list + index * 4u, &component, 4) || !component) return 0;
     return Read(component + 0x10, &owner, 4) && owner == entity ? component : 0;
 }
+void DropOnPerkKill(uint32_t npc) {
+    if (!dropHook || escalation::PovertyRefuses(npc) || phantom::Is(npc)) return;
+    const uint32_t component = ComponentOf(npc, 0x1CAC71A);
+    uint32_t flags = 0;
+    // The game's DropItem(true) claims its own dropped bit. Native death
+    // drops and subsequent corpse stomps use the same bit.
+    if (!component || !Read(component + 0x20, &flags, 4) || (flags & 0x80000000u)) return;
+    __try {
+        dropHook.thiscall<int>(reinterpret_cast<void*>(component), 1);
+        if (Read(component + 0x20, &flags, 4) && (flags & 0x80000000u))
+            gate::Event("coop_perks Butter Fingers dropped loot for npc=%08X", npc);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        gate::Event("coop_perks Butter Fingers drop fault npc=%08X", npc);
+    }
+}
 int __fastcall OnDropItem(void* self, void*, int arg) {
+    if (!enabled) return dropHook.thiscall<int>(self, arg);
     InterlockedIncrement(&calls);
     {   // 0.191: Poverty: its share of the enemies leave no loot (no credits, no ammo)
         uint32_t owner = 0;
@@ -117,13 +133,13 @@ bool Install(FILE* log, const std::string& ini) {
               (GetPrivateProfileIntA("Bot", "Enabled", 0, ini.c_str()) != 0 && GetPrivateProfileIntA("Bot", "KeepCorpseLoot", 0, ini.c_str()) != 0);
     keepBotLoot = GetPrivateProfileIntA("Bot", "Enabled", 0, ini.c_str()) != 0 && GetPrivateProfileIntA("Bot", "KeepCorpseLoot", 0, ini.c_str()) != 0;
     std::fprintf(log, "coop_drops keep_corpse_loot=%d (a bot's hit on a corpse does not pop its loot; the player's stomp does)\n", keepBotLoot ? 1 : 0);
-    if (!enabled) return false;
     // push ebp / mov ebp,esp / and esp,-16 / sub esp,0xD4 / push ebx / push esi / mov esi,ecx / mov eax,[esi+0x20]
     static const unsigned char kDrop[] = {0x55,0x8B,0xEC,0x83,0xE4,0xF0,0x81,0xEC,0xD4,0x00,0x00,0x00,0x53,0x56,0x8B,0xF1,0x8B,0x46,0x20};
     static const unsigned char kPlaced[] = {0x8B,0xCF,0xE8};   // mov ecx,edi / call
     if (!hook_site::Install(log, "coop_drops DropItem", base + kDropItemRva, kDrop, sizeof(kDrop),
                             reinterpret_cast<void*>(OnDropItem), dropHook))
         return false;
+    if (!enabled) return false;   // Butter Fingers can use the guarded trampoline without the drop observer.
     unsigned char actual[3]{};
     if (!Read(base + kPlacedRva, actual, 3) || std::memcmp(actual, kPlaced, 3) != 0) {
         std::fprintf(log, "coop_drops placement signature mismatch at %08X\n", static_cast<unsigned>(base + kPlacedRva));

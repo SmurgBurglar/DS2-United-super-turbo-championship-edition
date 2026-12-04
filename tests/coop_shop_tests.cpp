@@ -51,7 +51,8 @@ void Catalogue() {
     assert(kMpHumanTree == 0x6D7ACF11u && kMpHumanTree == kRigTree + 0x34EECD61u);
     assert(kStasisTree == 0xC9B05EA9u && kMpHumanTree == kStasisTree + 0xA3CA7068u);   // the stasis read, 0x00879C4B
     assert(NameHash("HP") == 0x681A08u);
-    assert(std::strcmp(TabName(0), "SUPPLIES") == 0 && std::strcmp(TabName(4), "GADGETS") == 0 && std::strcmp(TabName(5), "?") == 0);
+    assert(std::strcmp(TabName(0), "SUPPLIES") == 0 && std::strcmp(TabName(4), "GADGETS") == 0);
+    assert(std::strcmp(TabName(5), "PERKS") == 0 && std::strcmp(TabName(6), "?") == 0);
     Item it;
     SetItem(it, Kind::Gun, 1, "Pulse Rifle", 4000);
     assert(Check(it, 4000) == Verdict::Ok && Check(it, 3999) == Verdict::TooPoor && Check(it, -1) == Verdict::TooPoor);

@@ -281,7 +281,7 @@ __declspec(noinline) bool CallSetHealth(uint32_t component, float value) {
 // keepBotFloor: a bot that cannot die keeps a quarter of its health, as its own HandleDamage
 // floor does (runtime_coop_bot.inc OnHealthApply).
 volatile LONG botHitsFloored = 0, botHitsRefused = 0, botHitLines = 0;
-void ApplyDamage(uint32_t entity, float amount, bool keepBotFloor = false) {
+void ApplyDamage(uint32_t entity, float amount, bool keepBotFloor = false, uint32_t killerToken = 0) {
     if (!(amount > 0.0f) || amount > kMaxSingleHit) { InterlockedIncrement(&applyRefused); return; }
     const uint32_t component = FindHealthComponent(entity);
     if (!component) { InterlockedIncrement(&applyNoComponent); return; }
@@ -301,8 +301,12 @@ void ApplyDamage(uint32_t entity, float amount, bool keepBotFloor = false) {
         if (target < keep) { target = keep; InterlockedIncrement(&botHitsFloored); }
         if (!(target < current)) return;
     }
-    if (CallSetHealth(component, target)) InterlockedIncrement(&applied);
-    else InterlockedIncrement(&applyFaults);
+    if (CallSetHealth(component, target)) {
+        InterlockedIncrement(&applied);
+        float after = 0.0f;
+        if (killerToken && target == 0.0f && Read(component + kHealthCurrent, &after, 4) && after <= 0.0f)
+            perks::OnReportedKill(killerToken, component);
+    } else InterlockedIncrement(&applyFaults);
 }
 
 // Called from ExchangePlayerState when a hit report arrives. Host side.
@@ -355,7 +359,7 @@ void OnReport(const coop_hit::Packet& packet) {
         ApplyDamage(entity, packet.amount, !mortal);
         return;
     }
-    ApplyDamage(entity, packet.amount);
+    ApplyDamage(entity, packet.amount, false, packet.token);
 }
 
 // A partner's hit on his Nicole, applied to ours the way her own modifier
@@ -686,6 +690,7 @@ void AfterHits() {
         if (now == h.before) continue;
         InterlockedIncrement(&laterChanged);
         __try {
+            if (h.before > 0.0f && now <= 0.0f) perks::OnKill(h.damage, h.component);
             buffs::NoteLoss(h.component, h.before - now);            // the wave stats: damage taken
             progress::OnHit(h.damage, h.component, h.before, now);   // weapon kill credit
             voices::OnHit(h.damage, h.component, h.before, now);     // three kills in a row

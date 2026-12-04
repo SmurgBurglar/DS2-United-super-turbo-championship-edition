@@ -246,6 +246,7 @@ bool ItemIcon(const Item& it, uint32_t player, DWORD now, uint32_t* out) {
     case Kind::MedLarge: return IconOf(coop_shop::kMedLarge, out, now, true);
     case Kind::StasisPack: case Kind::UpgradeStasis: return IconOf(coop_shop::kStasisPack, out, now, true);
     case Kind::SupplyDrop: return IconOf(coop_shop::kMedMedium, out, now, true);
+    case Kind::TeamPlayer: return IconOf(coop_shop::kMedSmall, out, now, true);
     case Kind::Gun: case Kind::UpgradeGun:
         return it.ref >= 0 && it.ref < coop_shop::kGunCount && (CarriedGunIcon(player, it.ref, out) || IconOf(coop_shop::kGuns[it.ref].proxy, out, now));
     case Kind::Suit: {
