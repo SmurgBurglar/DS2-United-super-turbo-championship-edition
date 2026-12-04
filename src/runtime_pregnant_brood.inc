@@ -33,11 +33,14 @@ bool Current(const Actor& actor) {
 struct Brood {
     Actor mother, emerging;
     Actor swarmers[16]{};
-    ds2_brood::Kind kind = ds2_brood::Kind::Undecided;
-    float joint[3]{}, exit[3]{};
+    ds2_brood::Plan plan;
+    ds2_brood::Kind emergingKind = ds2_brood::Kind::Undecided;
+    float joint[3]{}, feet[3]{}, forward[3]{}, clear[3]{};
+    float start[3]{}, exit[3]{};
+    bool haveClear = false;
     uint32_t lastBurst = 0;
     uint32_t nextChild = 0, emergeAt = 0, moveAt = 0;
-    unsigned swarmerCount = 0, wanted = 0, made = 0, attempts = 0;
+    unsigned swarmerCount = 0, next = 0, made = 0, attempts = 0;
 };
 Brood broods[ds2_brood::kMaxMothers]{};
 volatile LONG bursts = 0, broodsReplaced = 0, replacementsMade = 0, swarmersKilled = 0, swarmersSkipped = 0;
@@ -84,15 +87,16 @@ void OnNativeBurst(SafetyHookContext& ctx) {
     brood = {};
     brood.mother = mother;
     brood.lastBurst = now;
-    const unsigned chanceRoll = rng.Percent(), familyRoll = rng.Percent();
-    brood.kind = ds2_brood::Decide(cfg, chanceRoll, familyRoll);
-    brood.wanted = ds2_brood::CountFor(cfg, brood.kind);
+    brood.plan = ds2_brood::MakePlan(cfg, rng);
     std::memcpy(brood.joint, joint, sizeof(joint));
-    ds2_brood::ExitPoint(joint, feet, forward, clear, haveClear, brood.exit);
+    std::memcpy(brood.feet, feet, sizeof(feet));
+    std::memcpy(brood.forward, forward, sizeof(forward));
+    std::memcpy(brood.clear, clear, sizeof(clear));
+    brood.haveClear = haveClear;
     brood.nextChild = now;
     InterlockedIncrement(&bursts);
-    Line("brood: native burst %08X chance=%u%% kind=%s count=%u joint=(%.2f %.2f %.2f) %s", mother.entity, cfg.chance,
-         ds2_brood::KindName(brood.kind), brood.wanted, joint[0], joint[1], joint[2], haveJoint ? "native" : "estimated");
+    Line("brood: native burst %08X chance=%u%% mixed_count=%u joint=(%.2f %.2f %.2f) %s", mother.entity, cfg.chance,
+         brood.plan.count, joint[0], joint[1], joint[2], haveJoint ? "native" : "estimated");
 }
 
 void OnNativeChild(SafetyHookContext& ctx) {
@@ -102,7 +106,7 @@ void OnNativeChild(SafetyHookContext& ctx) {
     Actor mother;
     if (!Identify(ctx.esi, mother)) return;
     for (auto& brood : broods) {
-        if (!Same(brood.mother, mother) || !ds2_brood::Replaces(brood.kind)) continue;
+        if (!Same(brood.mother, mother) || !brood.plan.count || (!brood.made && brood.next == brood.plan.count)) continue;
         if (brood.swarmerCount < std::size(brood.swarmers)) brood.swarmers[brood.swarmerCount++] = child;
         return;
     }
@@ -123,16 +127,33 @@ void PlaceEmerging(Brood& brood, uint32_t now) {
     ds2::ExtraSpawnRule rule;
     rule.hasPosition = true;
     const uint32_t elapsed = now - brood.emergeAt;
-    ds2_brood::EmergePoint(brood.joint, brood.exit, elapsed, rule.position);
-    if (!ApplyPlacement(brood.emerging.entity, rule) || elapsed >= ds2_brood::kEmergeMs) brood.emerging = {};
+    ds2_brood::EmergePoint(brood.emergingKind, brood.start, brood.exit, elapsed, rule.position);
+    if (!ApplyPlacement(brood.emerging.entity, rule) || elapsed >= ds2_brood::EmergeMs(brood.emergingKind)) brood.emerging = {};
+}
+
+// Use the mother’s floor and require a nearby navigable endpoint when the mesh answers.
+// Native swarmers can use elevated clear points that are unsuitable for the larger children.
+bool FindExit(Brood& brood) {
+    ds2_brood::ExitPoint(brood.joint, brood.feet, brood.forward, brood.clear, brood.haveClear, brood.next, brood.exit);
+    const uint32_t space = survival_rt::LevelSpace();
+    if (!space) return false;
+    float points[survival_rt::kMaxWaypoints][3]{};
+    const int count = survival_rt::PathRaw(space, brood.feet, brood.exit, points, survival_rt::kMaxWaypoints);
+    if (count < 1 || !ds2_brood::ValidPoint(points[0]) || ds2_brood::Dist2(points[0], brood.feet) > 0.56f) return false;
+    const float* end = points[count - 1];
+    if (ds2_brood::ValidPoint(end) && ds2_brood::Dist2(end, brood.exit) <= 0.56f && std::abs(end[1] - points[0][1]) <= 0.4f)
+        std::memcpy(brood.exit, end, sizeof(brood.exit));
+    else
+        std::memcpy(brood.exit, points[0], sizeof(brood.exit));
+    return true;
 }
 
 // A null result means that a replacement was created.
-const char* SpawnChild(Brood& brood, uint32_t now) {
+const char* SpawnChild(Brood& brood, ds2_brood::Kind kind, uint32_t now) {
     size_t donor = SIZE_MAX;
     const char* family = nullptr;
     for (int attempt = 0; donor == SIZE_MAX; ++attempt) {
-        family = ds2_brood::DonorKind(brood.kind, attempt);
+        family = ds2_brood::DonorKind(kind, attempt);
         if (!family) break;
         donor = DonorForKind(family);
     }
@@ -143,34 +164,42 @@ const char* SpawnChild(Brood& brood, uint32_t now) {
     rule.kind = family;
     rule.count = 1;
     rule.hasPosition = true;
-    std::memcpy(rule.position, brood.joint, sizeof(rule.position));
+    const bool navigable = FindExit(brood);
+    ds2_brood::StartPoint(kind, brood.joint, brood.exit, brood.start);
+    std::memcpy(rule.position, brood.start, sizeof(rule.position));
     rule.arrival = ds2::ExtraArrival::Direct;
     if (!DriveForcedSpawn(spawner, rule, donor)) return "spawner rejected donor";
     Identify(lastCreatedActor, brood.emerging);
+    brood.emergingKind = kind;
     brood.emergeAt = brood.moveAt = now;
     if (++brood.made == 1) InterlockedIncrement(&broodsReplaced);
     InterlockedIncrement(&replacementsMade);
-    Line("brood: Pregnant %08X emerging %s %u/%u actor=%08X", brood.mother.entity, family, brood.made, brood.wanted, lastCreatedActor);
+    Line("brood: Pregnant %08X emerging %s %u/%u actor=%08X class=%08X start=(%.2f %.2f %.2f) floor=(%.2f %.2f %.2f) nav=%d",
+         brood.mother.entity, family, brood.next + 1, brood.plan.count, lastCreatedActor,
+         brood.emerging.vtable ? static_cast<uint32_t>(brood.emerging.vtable - base) : 0u,
+         brood.start[0], brood.start[1], brood.start[2], brood.exit[0], brood.exit[1], brood.exit[2], navigable);
     return nullptr;
 }
 void TickInner() {
     const uint32_t now = survival_rt::SimMs();
     for (auto& brood : broods) {
-        if (!brood.mother.entity || !ds2_brood::Replaces(brood.kind) || now - brood.lastBurst > kSlotMs) continue;
+        if (!brood.mother.entity || !brood.plan.count || now - brood.lastBurst > kSlotMs) continue;
         PlaceEmerging(brood, now);
-        if (brood.made < brood.wanted && static_cast<int32_t>(now - brood.nextChild) >= 0) {
-            if (const char* failure = SpawnChild(brood, now); !failure) {
+        if (brood.next < brood.plan.count && static_cast<int32_t>(now - brood.nextChild) >= 0) {
+            const auto kind = brood.plan.children[brood.next];
+            if (const char* failure = SpawnChild(brood, kind, now); !failure) {
+                ++brood.next;
                 brood.attempts = 0;
                 brood.nextChild = now + ds2_brood::kBetweenChildrenMs;
             } else if (++brood.attempts < kMaxSpawnAttempts) {
                 brood.nextChild = now + 250;
             } else {
                 InterlockedIncrement(&spawnMisses);
-                Line("brood: Pregnant %08X spawn failed after %u attempts (%s %u/%u, %s); remaining native swarmers %s",
-                     brood.mother.entity, brood.attempts, ds2_brood::KindName(brood.kind), brood.made, brood.wanted, failure,
-                     brood.made ? "suppressed" : "retained");
-                if (!brood.made) brood.kind = ds2_brood::Kind::Swarm;
-                brood.wanted = brood.made;
+                Line("brood: Pregnant %08X child %u/%u %s failed after %u attempts (%s); moving to next child",
+                     brood.mother.entity, brood.next + 1, brood.plan.count, ds2_brood::KindName(kind), brood.attempts, failure);
+                ++brood.next;
+                brood.attempts = 0;
+                brood.nextChild = now + 250;
             }
         }
         if (brood.made && brood.swarmerCount) {
@@ -205,8 +234,9 @@ void Install(FILE* log) {
                 hook_site::InstallMid(log, "pregnant native child", base + kAfterSpawn, kAfter, sizeof(kAfter), OnNativeChild, afterHook) &&
                 hook_site::InstallMid(log, "pregnant native burst", base + kBeforeSpawn, kBefore, sizeof(kBefore), OnNativeBurst, beforeHook);
     rng.Seed(GetTickCount() ^ 0xB5007u);
-    std::fprintf(log, "pregnant brood %s: native burst, chance=%u%% lurker_share=%u%% crawler_share=%u%% pack_share=%u%% lurkers=%u crawlers=%u pack=%u%s\n",
-                 installed ? "on" : "off", cfg.chance, cfg.lurkerShare, cfg.crawlerShare, 100u - cfg.lurkerShare - cfg.crawlerShare,
+    std::fprintf(log, "pregnant brood %s: native mixed burst, chance=%u%% children=%u-%u swarm_share=%u%% non_swarm_shares=%u/%u/%u caps=%u/%u/%u%s\n",
+                 installed ? "on" : "off", cfg.chance, ds2_brood::kMinChildren, ds2_brood::kMaxChildren, ds2_brood::kSwarmShare,
+                 cfg.lurkerShare, cfg.crawlerShare, 100u - cfg.lurkerShare - cfg.crawlerShare,
                  cfg.lurkers, cfg.crawlers, cfg.pack, installed && !extraSpawnsEnabled ? " (independent of ExtraSpawns=0)" : "");
 }
 void WriteDiagnostics(FILE* log) {

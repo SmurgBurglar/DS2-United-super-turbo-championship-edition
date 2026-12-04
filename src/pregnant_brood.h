@@ -7,15 +7,16 @@
 namespace ds2_brood {
 
 constexpr unsigned kMaxMothers = 32;
+constexpr unsigned kMinChildren = 2, kMaxChildren = 5, kSwarmShare = 25;
 constexpr uint32_t kEmergeMs = 400, kBetweenChildrenMs = 850;
 
 struct Settings {
     unsigned chance = 25;       // percent of the Pregnants whose brood is replaced; 0 = off
     unsigned lurkerShare = 40;  // of those, percent that become Lurkers
     unsigned crawlerShare = 30; // and percent that become crawlers (the rest a pack)
-    unsigned lurkers = 2;       // Lurkers per replaced brood
-    unsigned crawlers = 3;      // crawlers per replaced brood
-    unsigned pack = 4;          // pack enemies per replaced brood
+    unsigned lurkers = 2;       // per-family caps for a mixed brood
+    unsigned crawlers = 3;
+    unsigned pack = 4;
 };
 inline unsigned Clamp(int v, unsigned lo, unsigned hi) {
     return v < static_cast<int>(lo) ? lo : static_cast<unsigned>(v) > hi ? hi : static_cast<unsigned>(v);
@@ -35,7 +36,7 @@ inline Settings Make(int chance, int lurkerShare, int lurkers, int pack, int cra
 enum class Kind : uint8_t { Undecided, Swarm, Lurker, Pack, Crawler };
 inline const char* KindName(Kind k) {
     switch (k) {
-    case Kind::Swarm: return "swarmers";
+    case Kind::Swarm: return "Swarmer";
     case Kind::Lurker: return "Lurker";
     case Kind::Pack: return "PackEnemy";
     case Kind::Crawler: return "crawler";
@@ -44,19 +45,9 @@ inline const char* KindName(Kind k) {
 }
 // The pool donors to try for a kind, by global package name first, then by family.
 inline const char* DonorKind(Kind k, int attempt) {
+    if (k == Kind::Swarm) return attempt == 0 ? "swarm" : attempt == 1 ? "SwarmEnemy" : nullptr;
     if (k == Kind::Crawler) return attempt == 0 ? "crawler" : attempt == 1 ? "TubeBeetle" : nullptr;
     return attempt == 0 ? KindName(k) : nullptr;
-}
-inline bool Replaces(Kind k) { return k == Kind::Lurker || k == Kind::Pack || k == Kind::Crawler; }
-// Two rolls in 0..99.
-inline Kind Decide(const Settings& s, unsigned rollChance, unsigned rollShare) {
-    if (rollChance >= s.chance) return Kind::Swarm;
-    if (rollShare < s.lurkerShare) return Kind::Lurker;
-    if (rollShare < s.lurkerShare + s.crawlerShare) return Kind::Crawler;
-    return Kind::Pack;
-}
-inline unsigned CountFor(const Settings& s, Kind k) {
-    return k == Kind::Lurker ? s.lurkers : k == Kind::Pack ? s.pack : k == Kind::Crawler ? s.crawlers : 0;
 }
 
 inline float Dist2(const float a[3], const float b[3]) {
@@ -66,37 +57,78 @@ inline float Dist2(const float a[3], const float b[3]) {
 inline bool ValidPoint(const float point[3]) {
     return std::isfinite(point[0]) && std::isfinite(point[1]) && std::isfinite(point[2]);
 }
-inline void ExitPoint(const float joint[3], const float feet[3], const float forward[3], const float clear[3], bool haveClear, float out[3]) {
-    const float d2 = haveClear ? Dist2(joint, clear) : 0.0f;
-    if (d2 >= 0.16f && d2 <= 4.0f) {
-        for (unsigned i = 0; i < 3; ++i) out[i] = clear[i];
-        return;
-    }
+inline void ExitPoint(const float joint[3], const float feet[3], const float forward[3], const float clear[3], bool haveClear,
+                      unsigned child, float out[3]) {
+    const float cx = clear[0] - feet[0], cz = clear[2] - feet[2];
+    const float clearDist2 = cx * cx + cz * cz;
+    const bool clearDirection = haveClear && clearDist2 > 0.16f && clearDist2 <= 4.0f;
     const float dx = joint[0] - feet[0], dz = joint[2] - feet[2];
     const bool bellyDirection = dx * dx + dz * dz > 0.04f;
-    const float x = bellyDirection ? dx : forward[0], z = bellyDirection ? dz : forward[2];
+    const float x = clearDirection ? cx : bellyDirection ? dx : forward[0];
+    const float z = clearDirection ? cz : bellyDirection ? dz : forward[2];
     const float length = std::sqrt(x * x + z * z);
-    out[0] = joint[0] + (length > 0.01f ? 0.85f * x / length : 0.0f);
+    const float ux = length > 0.01f ? x / length : 0.0f, uz = length > 0.01f ? z / length : 0.0f;
+    constexpr float spread[kMaxChildren] = {0.0f, 0.24f, -0.24f, 0.42f, -0.42f};
+    const float side = spread[child % kMaxChildren];
+    out[0] = feet[0] + 0.9f * ux - side * uz;
     out[1] = feet[1];
-    out[2] = joint[2] + (length > 0.01f ? 0.85f * z / length : 0.0f);
+    out[2] = feet[2] + 0.9f * uz + side * ux;
 }
-inline void EmergePoint(const float joint[3], const float exit[3], uint32_t elapsed, float out[3]) {
-    const float t = elapsed >= kEmergeMs ? 1.0f : static_cast<float>(elapsed) / kEmergeMs;
+inline void StartPoint(Kind kind, const float joint[3], const float exit[3], float out[3]) {
+    const float maxRise = kind == Kind::Pack || kind == Kind::Lurker ? 0.10f : 0.38f;
+    out[0] = joint[0] * 0.75f + exit[0] * 0.25f;
+    out[1] = joint[1] < exit[1] ? exit[1] : joint[1] > exit[1] + maxRise ? exit[1] + maxRise : joint[1];
+    out[2] = joint[2] * 0.75f + exit[2] * 0.25f;
+}
+inline uint32_t EmergeMs(Kind kind) { return kind == Kind::Crawler ? 280u : kEmergeMs; }
+inline void EmergePoint(Kind kind, const float start[3], const float exit[3], uint32_t elapsed, float out[3]) {
+    const uint32_t duration = EmergeMs(kind);
+    const float t = elapsed >= duration ? 1.0f : static_cast<float>(elapsed) / duration;
     const float ease = t * t * (3.0f - 2.0f * t);
-    for (unsigned i = 0; i < 3; ++i) out[i] = joint[i] + ease * (exit[i] - joint[i]);
-    out[1] += 0.18f * 4.0f * t * (1.0f - t);
+    for (unsigned i = 0; i < 3; ++i) out[i] = start[i] + ease * (exit[i] - start[i]);
 }
 
 // A small deterministic generator for the rolls (xorshift32).
 struct Rng {
     uint32_t s = 0x9E3779B9u;
     void Seed(uint32_t v) { s = v ? v : 0x9E3779B9u; }
-    unsigned Percent() {
+    unsigned Below(unsigned bound) {
         s ^= s << 13;
         s ^= s >> 17;
         s ^= s << 5;
-        return s % 100u;
+        return s % bound;
     }
 };
+
+struct Plan {
+    Kind children[kMaxChildren]{};
+    unsigned count = 0;
+};
+inline Plan MakePlan(const Settings& settings, Rng& rng) {
+    if (rng.Below(100) >= settings.chance) return {};
+    constexpr Kind kinds[] = {Kind::Swarm, Kind::Lurker, Kind::Crawler, Kind::Pack};
+    constexpr unsigned nonSwarmShare = 100 - kSwarmShare;
+    const unsigned weights[] = {kSwarmShare * 100, nonSwarmShare * settings.lurkerShare, nonSwarmShare * settings.crawlerShare,
+                                nonSwarmShare * (100 - settings.lurkerShare - settings.crawlerShare)};
+    const unsigned caps[] = {kMaxChildren, settings.lurkers, settings.crawlers, settings.pack};
+    unsigned used[4]{}, first = 0;
+    Plan plan;
+    plan.count = kMinChildren + rng.Below(kMaxChildren - kMinChildren + 1);
+    for (unsigned child = 0; child < plan.count; ++child) {
+        unsigned active[4]{}, total = 0;
+        for (unsigned i = 0; i < 4; ++i) {
+            if (used[i] >= caps[i] || (child == 1 && i == first)) continue;
+            active[i] = weights[i];
+            total += active[i];
+        }
+        unsigned roll = rng.Below(total);
+        unsigned chosen = 0;
+        while (roll >= active[chosen]) roll -= active[chosen++];
+        if (child == 0) first = chosen;
+        ++used[chosen];
+        plan.children[child] = kinds[chosen];
+    }
+    return plan;
+}
 
 }  // namespace ds2_brood

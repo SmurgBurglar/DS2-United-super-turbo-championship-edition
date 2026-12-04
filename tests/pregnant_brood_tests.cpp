@@ -21,66 +21,69 @@ static void Settings_() {
     std::printf("settings ok\n");
 }
 
-static void Decisions() {
-    const Settings s = Make(25, 40, 2, 4, 30, 3);
-    assert(Decide(s, 0, 0) == Kind::Lurker);
-    assert(Decide(s, 24, 39) == Kind::Lurker);
-    assert(Decide(s, 24, 40) == Kind::Crawler);
-    assert(Decide(s, 24, 69) == Kind::Crawler);
-    assert(Decide(s, 24, 70) == Kind::Pack);
-    assert(Decide(s, 24, 99) == Kind::Pack);
-    assert(Decide(s, 25, 0) == Kind::Swarm);
-    assert(Decide(s, 99, 0) == Kind::Swarm);
-    assert(Decide(Make(0, 40, 2, 4), 0, 0) == Kind::Swarm);                   // off
-    assert(Decide(Make(100, 0, 2, 4, 0, 3), 99, 0) == Kind::Pack);            // always, packs only
-    assert(Decide(Make(100, 0, 2, 4, 100, 3), 99, 99) == Kind::Crawler);      // always, crawlers only
-    assert(Decide(Make(100, 100, 2, 4, 100, 3), 99, 99) == Kind::Lurker);     // always Lurkers
-    assert(CountFor(s, Kind::Lurker) == 2 && CountFor(s, Kind::Crawler) == 3 && CountFor(s, Kind::Pack) == 4 && CountFor(s, Kind::Swarm) == 0);
-    assert(Replaces(Kind::Lurker) && Replaces(Kind::Crawler) && Replaces(Kind::Pack) && !Replaces(Kind::Swarm) && !Replaces(Kind::Undecided));
-    // the crawler is found by its global package, then by its family
-    assert(std::string(DonorKind(Kind::Crawler, 0)) == "crawler" && std::string(DonorKind(Kind::Crawler, 1)) == "TubeBeetle" && !DonorKind(Kind::Crawler, 2));
-    assert(std::string(DonorKind(Kind::Lurker, 0)) == "Lurker" && !DonorKind(Kind::Lurker, 1));
-    // the generator's shares come out near the setting over many Pregnants
+static void MixedBroods() {
     Rng rng;
     rng.Seed(12345);
-    unsigned replaced = 0, lurkers = 0, crawlers = 0;
-    for (int i = 0; i < 20000; ++i) {
-        const Kind k = Decide(s, rng.Percent(), rng.Percent());
-        if (k != Kind::Swarm) ++replaced;
-        if (k == Kind::Lurker) ++lurkers;
-        if (k == Kind::Crawler) ++crawlers;
+    assert(MakePlan(Make(0, 40, 2, 4), rng).count == 0);
+    unsigned sizes[kMaxChildren + 1]{}, totals[5]{}, replacements = 0;
+    const Settings settings = Make(100, 40, 2, 4, 30, 3);
+    for (unsigned run = 0; run < 1000; ++run) {
+        const Plan plan = MakePlan(settings, rng);
+        assert(plan.count >= kMinChildren && plan.count <= kMaxChildren);
+        assert(plan.children[0] != plan.children[1]);
+        ++sizes[plan.count];
+        unsigned local[5]{};
+        for (unsigned i = 0; i < plan.count; ++i) {
+            const auto index = static_cast<unsigned>(plan.children[i]);
+            assert(index >= 1 && index <= 4);
+            ++local[index];
+            ++totals[index];
+        }
+        assert(local[static_cast<unsigned>(Kind::Lurker)] <= settings.lurkers);
+        assert(local[static_cast<unsigned>(Kind::Pack)] <= settings.pack);
+        assert(local[static_cast<unsigned>(Kind::Crawler)] <= settings.crawlers);
+        replacements += MakePlan(Make(25, 40, 2, 4), rng).count != 0;
     }
-    assert(replaced > 4500 && replaced < 5500);
-    assert(lurkers > replaced * 35 / 100 && lurkers < replaced * 45 / 100);
-    assert(crawlers > replaced * 25 / 100 && crawlers < replaced * 35 / 100);
-    std::printf("decisions ok (%u of 20000 replaced: %u Lurker, %u crawler, %u pack broods)\n", replaced, lurkers, crawlers, replaced - lurkers - crawlers);
+    for (unsigned i = kMinChildren; i <= kMaxChildren; ++i) assert(sizes[i]);
+    for (unsigned i = 1; i <= 4; ++i) assert(totals[i]);
+    assert(replacements > 180 && replacements < 320);
+    const Plan lurkers = MakePlan(Make(100, 100, 1, 1), rng);
+    assert(lurkers.children[0] != lurkers.children[1]);
+    for (unsigned i = 0; i < lurkers.count; ++i)
+        assert(lurkers.children[i] == Kind::Lurker || lurkers.children[i] == Kind::Swarm);
+    assert(std::string(DonorKind(Kind::Swarm, 0)) == "swarm" && std::string(DonorKind(Kind::Swarm, 1)) == "SwarmEnemy");
+    assert(std::string(DonorKind(Kind::Crawler, 0)) == "crawler" && std::string(DonorKind(Kind::Crawler, 1)) == "TubeBeetle" && !DonorKind(Kind::Crawler, 2));
+    std::printf("mixed broods ok\n");
 }
 
 static void Emergence() {
     const float joint[3] = {3, 1, -2};
     const float feet[3] = {3, 0, -2};
     const float forward[3] = {0, 0, 1};
-    const float clear[3] = {3, 0.1f, -0.9f};
-    float exit[3]{}, out[3]{};
-    ExitPoint(joint, feet, forward, clear, true, exit);
-    assert(Dist2(exit, clear) == 0.0f);
-    EmergePoint(joint, exit, 0, out);
-    assert(Dist2(out, joint) == 0.0f);
-    EmergePoint(joint, exit, kEmergeMs / 2, out);
-    assert(out[2] > joint[2] && out[2] < exit[2] && out[1] > 0.55f);
-    EmergePoint(joint, exit, kEmergeMs, out);
-    assert(Dist2(out, exit) < 0.00001f);
-    EmergePoint(joint, exit, kBetweenChildrenMs, out);
-    assert(Dist2(out, exit) < 0.00001f);
-    const float far[3] = {3, 0, 20};
-    ExitPoint(joint, feet, forward, far, true, exit);
-    assert(exit[0] == joint[0] && exit[1] == feet[1] && std::abs(exit[2] - (joint[2] + 0.85f)) < 0.00001f);
-    assert(kBetweenChildrenMs > kEmergeMs);
-    std::printf("emergence ok\n");
+    const float clear[3] = {3, 1.8f, -0.9f};
+    float exit[3]{}, third[3]{}, start[3]{}, out[3]{};
+    ExitPoint(joint, feet, forward, clear, true, 0, exit);
+    ExitPoint(joint, feet, forward, clear, true, 2, third);
+    assert(exit[1] == feet[1] && third[1] == feet[1]);
+    assert(Dist2(exit, third) > 0.05f);
+    for (Kind kind : {Kind::Pack, Kind::Lurker, Kind::Crawler, Kind::Swarm}) {
+        StartPoint(kind, joint, exit, start);
+        const float rise = kind == Kind::Pack || kind == Kind::Lurker ? 0.1f : 0.38f;
+        assert(start[1] >= exit[1] && start[1] <= exit[1] + rise);
+        EmergePoint(kind, start, exit, 0, out);
+        assert(Dist2(out, start) == 0.0f);
+        EmergePoint(kind, start, exit, EmergeMs(kind) / 2, out);
+        assert(out[2] > start[2] && out[2] < exit[2] && out[1] <= start[1]);
+        EmergePoint(kind, start, exit, kBetweenChildrenMs, out);
+        assert(Dist2(out, exit) < 0.00001f);
+        assert(EmergeMs(kind) < kBetweenChildrenMs);
+    }
+    std::printf("grounded emergence ok\n");
 }
+
 int main() {
     Settings_();
-    Decisions();
+    MixedBroods();
     Emergence();
     std::printf("pregnant brood tests passed\n");
     return 0;
