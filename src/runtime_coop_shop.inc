@@ -531,6 +531,7 @@ void BuildPerks() {
     const Offer offers[] = {
         {Kind::TeamPlayer, "Team Player", 5000, "Packs share half your recovery with teammates"},
         {Kind::ButterFingers, "Butter Fingers", 4000, "Your kills drop their loot immediately"},
+        {Kind::DeadEye, "Dead Eye", 6000, "+5% damage per consecutive limb shot"},
     };
     for (const auto& offer : offers) {
         Item* it = Add(offer.kind, -1, offer.name, offer.price);
@@ -955,7 +956,7 @@ void Buy(uint32_t player) {
     case Kind::UpgradeGun: case Kind::UpgradeRig: case Kind::UpgradeStasis: BuyUpgrade(it, player, before); break;
     case Kind::Suit: BuySuit(it, player, before); break;
     case Kind::TurretRefill: case Kind::MineRecharge: case Kind::FieldRecharge: BuyGadget(it, player, before); break;
-    case Kind::TeamPlayer: case Kind::ButterFingers: {
+    case Kind::TeamPlayer: case Kind::ButterFingers: case Kind::DeadEye: {
         int32_t after = before;
         const bool charged = Charge(player, it.price, after);
         if (charged) {

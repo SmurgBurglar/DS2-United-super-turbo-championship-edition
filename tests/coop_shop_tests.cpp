@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include "../src/coop_shop.h"
+#include "../src/coop_deadeye.h"
 
 namespace {
 using namespace coop_shop;
@@ -30,6 +31,31 @@ void Prices() {
     FormatCredits(text, sizeof(text), 1234567); assert(std::strcmp(text, "1,234,567") == 0);
     FormatCredits(text, sizeof(text), -2500); assert(std::strcmp(text, "-2,500") == 0);
     std::printf("prices ok\n");
+}
+
+void DeadEye() {
+    coop_deadeye::Streak streak;
+    streak.Fired(100, 1);
+    assert(streak.Factor() == 1.0f);
+    streak.LimbHit();
+    streak.LimbHit();
+    assert(streak.consecutive == 1 && streak.Factor() == 1.0f);   // One shot, two contacts.
+    streak.Fired(180, 1);
+    assert(streak.Factor() == 1.05f);
+    streak.LimbHit();
+    streak.Fired(260, 1);
+    assert(streak.Factor() == 1.10f);
+    streak.Expire(560);
+    assert(streak.consecutive == 0 && streak.Factor() == 1.0f);
+    streak.Fired(660, 1);
+    streak.LimbHit();
+    streak.Fired(740, 1);
+    streak.Fired(820, 1);   // A new shot also closes an unresolved miss.
+    assert(streak.Factor() == 1.0f);
+    streak.LimbHit();
+    streak.Fired(900, 2);
+    assert(!streak.open && streak.consecutive == 0);
+    std::puts("Dead Eye streak ok");
 }
 
 void Catalogue() {
@@ -302,6 +328,7 @@ void Rows() {
 
 int main() {
     Prices();
+    DeadEye();
     Catalogue();
     Navigation();
     Keys();

@@ -715,14 +715,16 @@ __declspec(noinline) bool HealthDamageThunk(safetyhook::InlineHook& hook, void* 
     // the amount is put back, an explosion hands the same data to the next body)
     float amount = 0.0f;
     bool scaled = false;
+    bool deadEyeLimb = false;
     const bool gameThread = gameThreadId && GetCurrentThreadId() == gameThreadId;
     if (!healthDepth && gameThread) RestoreScaled(reinterpret_cast<uintptr_t>(damage));   // the next body starts from the original
     if (!healthDepth) {
         buffs::ProbeHit(damage, object);   // Berserk's stagger probe (the DamageData dumped)
         // and the local Isaac's gun by its weapon level (runtime_coop_progress.inc)
         // and Berserk: this Isaac's melee hits harder (runtime_coop_buffs.inc)
+        const float deadEye = gameThread ? perks::deadeye::ShotFactor(damage, object, deadEyeLimb) : 1.0f;
         const float factor = escalation::BotHitFactor(damage, object) * progress::HitFactor(damage, object) * buffs::MeleeDamageFactor(damage) *
-                             escalation::CurseHitFactor(damage, object);
+                             escalation::CurseHitFactor(damage, object) * deadEye;
         if (factor != 1.0f && std::isfinite(factor) && Read(reinterpret_cast<uintptr_t>(damage) + 0x50, &amount, 4) && std::isfinite(amount)) {
             const float less = amount * factor;
             scaled = WriteBytes(reinterpret_cast<uintptr_t>(damage) + 0x50, &less, 4);
@@ -733,6 +735,7 @@ __declspec(noinline) bool HealthDamageThunk(safetyhook::InlineHook& hook, void* 
     ++healthDepth;
     const bool handled = hook.thiscall<bool>(component, damage);
     --healthDepth;
+    if (handled && deadEyeLimb) perks::deadeye::LimbHit();
     if (scaled) {
         float less = 0.0f;
         Read(reinterpret_cast<uintptr_t>(damage) + 0x50, &less, 4);

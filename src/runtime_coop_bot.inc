@@ -8306,6 +8306,7 @@ void EmptyHumanMagazineOnReload() {
     if (!Read(gun + kGunClip, &clip, sizeof(clip)) || clip <= 0 || clip > 1000) return;
     const int32_t empty = 0;
     if (WriteBytes(gun + kGunClip, &empty, sizeof(empty))) {
+        perks::deadeye::MagazineDiscarded(gun);
         if (InterlockedIncrement(&reloadMagazinesEmptied) <= 20) gate::Event("player reload penalty: %d round(s) left in the magazine thrown away", clip);
     } else if (InterlockedIncrement(&reloadMagazineWriteFaults) <= 5) {
         gate::Event("player reload penalty: could not empty active magazine at %08X", gun);

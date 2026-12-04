@@ -36,6 +36,7 @@
 #include "coop_mpnative.h"
 #include "coop_versus.h"
 #include "coop_shop.h"
+#include "coop_deadeye.h"
 #include "generated_mpmap_block.h"
 #include "generated_versus_templates.h"
 #include "generated_helmet_guids.h"
@@ -764,6 +765,11 @@ void OnPack(const Pack& packet);
 void OnKill(const void* damage, uint32_t component);
 void OnReportedKill(uint32_t token, uint32_t component);
 void Reset();
+namespace deadeye {
+float ShotFactor(const void* damage, uint32_t component, bool& limb);
+void LimbHit();
+void MagazineDiscarded(uint32_t gun);
+}
 }
 static_assert(sizeof(PlayerState) == 52, "Unexpected player state wire layout");
 constexpr uint32_t kStateMagic = 0x32504B44;  // "DKP2"
@@ -3681,6 +3687,7 @@ bool OnBotSuitBytes(const void* data, int size) {
 namespace laserdiag { void OwnerStates(uint32_t actor, char* out, size_t size); }   // runtime_coop_laserdiag.inc, for the campaign fall guard
 #include "runtime_coop_mpmap.inc"
 #include "runtime_coop_perks.inc"
+#include "runtime_coop_deadeye.inc"
 #include "runtime_coop_shop.inc"
 #include "runtime_coop_hud.inc"
 #include "runtime_coop_nameplate.inc"
@@ -4183,6 +4190,7 @@ void Poll() {
     mpmap::Tick(GetTickCount());   // a multiplayer map in single player, on the double key press
     shop::Tick(GetTickCount());    // the supply terminal: keys, purchases, the panel's View
     perks::Tick(GetTickCount());
+    perks::deadeye::Tick(GetTickCount());
     zone::Tick(GetTickCount());    // Hold the Zone: ring, locator line, the partners' copy
     marks::Tick(GetTickCount());   // the zone and the capsules as waypoints on the screen
     npcwatch::Tick(GetTickCount());   // a line for every enemy that appears, tripods followed

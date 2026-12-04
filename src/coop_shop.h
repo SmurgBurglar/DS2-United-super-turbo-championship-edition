@@ -164,7 +164,7 @@ constexpr uint32_t kRigTree = NameHash("RIG");                   // Player::Calc
 constexpr uint32_t kMpHumanTree = NameHash("MP_Human");          // the same with the multiplayer flag
 constexpr uint32_t kStasisTree = NameHash("StasisModule");
 
-enum class Kind : uint8_t { Ammo, MedSmall, MedMedium, MedLarge, StasisPack, SupplyDrop, Gun, UpgradeGun, UpgradeRig, UpgradeStasis, Suit, TurretRefill, MineRecharge, FieldRecharge, TeamPlayer, ButterFingers };
+enum class Kind : uint8_t { Ammo, MedSmall, MedMedium, MedLarge, StasisPack, SupplyDrop, Gun, UpgradeGun, UpgradeRig, UpgradeStasis, Suit, TurretRefill, MineRecharge, FieldRecharge, TeamPlayer, ButterFingers, DeadEye };
 inline const char* KindName(Kind k) {
     switch (k) {
     case Kind::Ammo: return "ammo";
@@ -183,6 +183,7 @@ inline const char* KindName(Kind k) {
     case Kind::FieldRecharge: return "field_recharge";
     case Kind::TeamPlayer: return "team_player";
     case Kind::ButterFingers: return "butter_fingers";
+    case Kind::DeadEye: return "dead_eye";
     }
     return "?";
 }

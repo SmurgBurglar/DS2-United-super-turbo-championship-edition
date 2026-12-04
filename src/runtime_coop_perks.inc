@@ -2,7 +2,8 @@
 namespace progress { bool VictimCounts(uint32_t component, uint32_t* entity); }
 namespace perks {
 using coop_shop::Kind;
-bool teamPlayer = false, butterFingers = false, energyReady = false;
+bool teamPlayer = false, butterFingers = false, deadEye = false, energyReady = false;
+namespace deadeye { void Reset(); }
 struct Sample {
     uint32_t player = 0;
     int med = 0, stasis = 0;
@@ -17,17 +18,22 @@ uint32_t sequence = 0;
 bool Available(Kind kind) {
     if (play::VersusMode()) return false;
     if (kind == Kind::TeamPlayer) return energyReady;
+    if (kind == Kind::DeadEye) return hits::damageHookHc && hits::damageHookDhc;
     return kind == Kind::ButterFingers && drops::dropHook && hits::damageHookHc && hits::damageHookDhc;
 }
 bool Owned(Kind kind) {
-    return kind == Kind::TeamPlayer ? teamPlayer : kind == Kind::ButterFingers && butterFingers;
+    if (kind == Kind::TeamPlayer) return teamPlayer;
+    if (kind == Kind::ButterFingers) return butterFingers;
+    return kind == Kind::DeadEye && deadEye;
 }
 void Grant(Kind kind) {
     if (kind == Kind::TeamPlayer) teamPlayer = true;
     if (kind == Kind::ButterFingers) butterFingers = true;
+    if (kind == Kind::DeadEye) deadEye = true;
 }
 void Reset() {
-    teamPlayer = butterFingers = false;
+    teamPlayer = butterFingers = deadEye = false;
+    deadeye::Reset();
     previous = {};
     sendsLeft = 0;
 }
@@ -165,7 +171,7 @@ void Install(FILE* log) {
     unsigned char current[sizeof(signature)]{};
     energyReady = Read(base + bot::kAddEnergyRva, current, sizeof(current)) &&
                   std::memcmp(signature, current, sizeof(current)) == 0;
-    std::fprintf(log, "coop_perks Team Player ready=%d Butter Fingers ready=%d\n",
-                 Available(Kind::TeamPlayer), Available(Kind::ButterFingers));
+    std::fprintf(log, "coop_perks Team Player ready=%d Butter Fingers ready=%d Dead Eye ready=%d\n",
+                 Available(Kind::TeamPlayer), Available(Kind::ButterFingers), Available(Kind::DeadEye));
 }
 }  // namespace perks
