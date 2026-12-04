@@ -1,16 +1,20 @@
 <#
 .SYNOPSIS
-Builds and installs DS2 United on this Windows PC and a Steam Deck.
+Builds and installs DS2 United on this Windows PC, with an optional Steam Deck install.
+.EXAMPLE
+.\install_ds2united_pc_and_deck.ps1
 .EXAMPLE
 .\install_ds2united_pc_and_deck.ps1 -DeckHost steamdeck
 .DESCRIPTION
-Uses OpenSSH key or agent authentication. The Deck defaults to the internal
-Steam library. Pass -DeckGamePath for a game installed in another library.
-Close Dead Space 2 on both devices and the configurator on the PC before running.
+Pass a Deck IP address or hostname to -DeckHost to install on both devices.
+The Deck install uses OpenSSH key or agent authentication and defaults to the
+internal Steam library. Pass -DeckGamePath for a game in another Deck library.
+Close Dead Space 2 and the configurator on the PC before running, and close
+Dead Space 2 on the Deck if you are updating it.
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)] [string]$DeckHost,
+    [string]$DeckHost,
     [string]$DeckUser = 'deck',
     [ValidateRange(1, 65535)] [int]$Port = 22,
     [string]$DeckGamePath = '/home/deck/.local/share/Steam/steamapps/common/Dead Space 2',
@@ -18,23 +22,13 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($DeckHost -notmatch '^[a-zA-Z0-9][a-zA-Z0-9.-]*$' -or $DeckUser -notmatch '^[a-zA-Z_][a-zA-Z0-9_.-]*$') {
-    throw 'Use an SSH hostname or IPv4 address and a valid SSH username.'
-}
-if (!$DeckGamePath.StartsWith('/') -or $DeckGamePath -match '[\r\n]') {
-    throw 'DeckGamePath must be an absolute Linux path.'
-}
+$updateDeck = ![string]::IsNullOrWhiteSpace($DeckHost)
 if ($LocalGamePath) {
     $LocalGamePath = (Resolve-Path -LiteralPath $LocalGamePath).ProviderPath
     if (!(Test-Path -LiteralPath (Join-Path $LocalGamePath 'deadspace2.exe') -PathType Leaf)) {
         throw "No deadspace2.exe in '$LocalGamePath'."
     }
 }
-
-$deck = "$DeckUser@$DeckHost"
-$connection = @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10')
-$ssh = (Get-Command ssh.exe).Source
-$scp = (Get-Command scp.exe).Source
 
 function Quote-Shell([string]$value) {
     return "'" + $value.Replace("'", ("'" + '"' + "'" + '"' + "'")) + "'"
@@ -110,7 +104,19 @@ printf 'Steam Deck installed and verified. Backup: %s\n' "$backup"
 if (Get-Process -Name deadspace2, DS2UnitedConfig -ErrorAction SilentlyContinue) {
     throw 'Close Dead Space 2 and DS2UnitedConfig on the PC before running this script.'
 }
-Invoke-Deck $checkDeck @($DeckGamePath)
+if ($updateDeck) {
+    if ($DeckHost -notmatch '^[a-zA-Z0-9][a-zA-Z0-9.-]*$' -or $DeckUser -notmatch '^[a-zA-Z_][a-zA-Z0-9_.-]*$') {
+        throw 'Use an SSH hostname or IPv4 address and a valid SSH username.'
+    }
+    if (!$DeckGamePath.StartsWith('/') -or $DeckGamePath -match '[\r\n]') {
+        throw 'DeckGamePath must be an absolute Linux path.'
+    }
+    $deck = "$DeckUser@$DeckHost"
+    $connection = @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10')
+    $ssh = (Get-Command ssh.exe).Source
+    $scp = (Get-Command scp.exe).Source
+    Invoke-Deck $checkDeck @($DeckGamePath)
+}
 
 $mutex = New-Object System.Threading.Mutex($false, 'Global\DS2UnitedAutoUpdate')
 $locked = $false
@@ -131,6 +137,10 @@ try {
         }
     }
     Write-Host 'Windows install verified.'
+    if (!$updateDeck) {
+        Write-Host 'Steam Deck skipped because no DeckHost was supplied.'
+        return
+    }
 
     $payload = @(
         "$PSScriptRoot\build\DS2United.asi",
