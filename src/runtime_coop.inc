@@ -2497,7 +2497,7 @@ namespace worldcalls { bool ReplayCall(uint32_t callId, const uint32_t* guid, co
 #include "runtime_coop_mirror.inc"
 #include "runtime_coop_lights.inc"
 #include "runtime_coop_worldcalls.inc"
-namespace buffs { namespace superk { void InputFilter(); } }   // runtime_coop_buffs.inc: Super Kinesis's grab after a kill (cutscene's input filter)
+namespace buffs { namespace superk { void InputFilter(); void CancelLiveCarry(); } }
 #include "runtime_coop_cutscene.inc"
 #include "runtime_coop_scenepartner.inc"
 namespace necro { void OnWorldClose(); }   // runtime_coop_necro.inc

@@ -43,6 +43,7 @@ volatile LONG createSkipped = 0, removeSkipped = 0, updateSkipped = 0, closes = 
 
 void __fastcall OnCloseImpl(void* self, void*) {
     InterlockedIncrement(&closes);
+    buffs::superk::CancelLiveCarry();
     necro::OnWorldClose();
     closeHook.thiscall<void>(self);
 }

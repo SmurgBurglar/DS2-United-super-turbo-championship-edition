@@ -968,7 +968,7 @@ void OnWorldReset() {
 
 bool __cdecl OnInputFilter() {
     bot::WritePad();   // the bot's controller, pad 14, before the ControllerManager reads it
-    buffs::superk::InputFilter();   // Super Kinesis: the grab after a kill, on the player's own pad
+    buffs::superk::InputFilter();   // Super Kinesis: carry input and regrabs use the player's own pad
     leadinput::Tick();
     if (blockInput && (Following() || necro::WatchBlocks()) && !leadinput::injecting) { InterlockedIncrement(&inputBlockedFrames); return true; }
     // the curtain after a level start or restart holds the pad too (runtime_coop_streams.inc)
@@ -1016,8 +1016,7 @@ bool Install(FILE* log, const std::string& ini) {
     std::fprintf(log, "coop_cutscene no_damage_to_humans=%d (no hit whose attacker is a bot, its ghost, its gun or an object it threw reaches a human's Isaac)\n",
                  humanGuard && damageHooked ? 1 : 0);
     leadinput::enabled = GetPrivateProfileIntA("Cutscene", "LeaderInputForAll", 0, ini.c_str()) != 0;
-    if (((leaderOnly && (blockInput || leadinput::enabled)) || botWanted) &&
-        !hook_site::Install(log, "coop_cutscene controller filter", base + kInputFilterRva, kFilter, sizeof(kFilter),
+    if (!hook_site::Install(log, "coop controller filter", base + kInputFilterRva, kFilter, sizeof(kFilter),
                             reinterpret_cast<void*>(OnInputFilter), filterHook)) {
         blockInput = false;
         leadinput::enabled = false;

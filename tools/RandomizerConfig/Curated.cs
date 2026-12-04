@@ -927,7 +927,7 @@ namespace DS2CoopConfig
             add(C(Curses, "Buffs", "PreferBlades", 1, 0, 1, "Kinesis: blades first", "1 = kinesis grabs blades, spikes and loose exploder sacs before boxes in the same aim, on every grab (not only with Super Kinesis). 0 = the game's own choice."));
             add(C(Curses, "Buffs", "PreferCanisters", 1, 0, 1, "Kinesis: canisters first", "1 = kinesis grabs explosive and stasis canisters before boxes in the same aim, as blades, on every grab. 0 = the game's own choice."));
             add(C(Curses, "Buffs", "PreferBladeDamage", 40, 1, 500, "Kinesis: blade threshold", "An object counts as a blade when its kinesis launch damage is at least this much."));
-            add(B(Curses, "Buffs", "SuperKinesisGrabLiving", 1, "Super Kinesis: grab crawlers, packs and exploders", "Under Super Kinesis, kinesis kills crawlers, pack members and exploders and pulls the body in: a crawler or exploder is a bomb to throw."));
+            add(B(Curses, "Buffs", "SuperKinesisGrabLiving", 1, "Super Kinesis: carry living Crawlers and Pack", "Available solo and as the co-op host. Aim to hold, fire to throw, or release aim to drop. Living throws leave the enemy alive."));
             add(C(Curses, "Buffs", "MeleeDropBoost", 3, 1, 20, "Melee kill drop boost (x)", "A melee kill drops a power-up this many times as often (not a berserker's)."));
             add(B(Curses, "Buffs", "NameCard", 1, "Power-up name card", "A power-up taken shows its name and what it does on a tutorial card."));
             add(C(Curses, "Buffs", "AirTimerFlashSeconds", 5, 0, 60, "Timer box: flash for the last (s)", "The power-up and break timer box flashes its last seconds, faster toward zero. 0 = no flash."));
