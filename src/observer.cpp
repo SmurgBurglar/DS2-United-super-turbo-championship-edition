@@ -295,14 +295,6 @@ void OnCreated(SafetyHookContext& ctx) {
         if (!saved.applied) saved.bindResult = 102;
     }
     InterlockedIncrement(ctx.eax ? &created : &failed);
-    // A Pregnant's brood: what the spawner built, by the donor's family when it was swapped,
-    // else by the source's (runtime_pregnant_brood.inc).
-    if (ctx.eax && pregnant_brood::installed) {
-        const bool swapped = saved.status == static_cast<unsigned>(ds2::SelectionStatus::PacketReplaced);
-        const Guid& which = swapped ? saved.guid : saved.original;
-        const auto record = std::lower_bound(pool.begin(), pool.end(), which, [](const auto& r, const Guid& guid) { return r.guid < guid; });
-        if (which != Guid{} && record != pool.end() && record->guid == which) pregnant_brood::NoteCreated(static_cast<uint32_t>(ctx.eax), record->family);
-    }
     // What a forced spawn's caller needs to know beyond the actor.
     if (extraSpawnActive) {
         lastCreatedStatus = saved.status;

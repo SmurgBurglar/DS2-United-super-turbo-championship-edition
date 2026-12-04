@@ -1,23 +1,13 @@
 // Dead Space 2 United by Richard Hafer.
 #pragma once
-// A Pregnant's brood ([DS2Randomizer] PregnantBrood*, runtime_pregnant_brood.inc): pure logic,
-// no game memory. With BroodChance percent a Pregnant's swarmers are replaced: the
-// randomizer spawns Lurkers, crawlers (the exploding babies, family TubeBeetle) or a pack
-// where they came out and the swarmers die at once.
-// - A Pregnant is known from its creation (a spawner built it: the post-create observer).
-// - A swarmer is its brood when it first shows up within `radius` of a known Pregnant (alive,
-//   or gone for less than kMotherGraceMs: the burst can come with the death) and no spawner
-//   built it (an authored swarm, a MoreEnemies horde).
-// - The roll is made once per Pregnant, at its first swarmer; every swarmer of the next
-//   `windowMs` follows it. The replacements are spawned once, before any swarmer dies:
-//   when none can be made the swarmers live, so a Pregnant never comes out empty.
+// Pure rules for the Pregnant's native burst and the staged replacement brood.
 #include <cstdint>
-#include <cstring>
+#include <cmath>
 
 namespace ds2_brood {
 
-constexpr uint32_t kMotherGraceMs = 2000;
 constexpr unsigned kMaxMothers = 32;
+constexpr uint32_t kEmergeMs = 400, kBetweenChildrenMs = 850;
 
 struct Settings {
     unsigned chance = 25;       // percent of the Pregnants whose brood is replaced; 0 = off
@@ -26,8 +16,6 @@ struct Settings {
     unsigned lurkers = 2;       // Lurkers per replaced brood
     unsigned crawlers = 3;      // crawlers per replaced brood
     unsigned pack = 4;          // pack enemies per replaced brood
-    float radius = 4.0f;        // a swarmer this close to a Pregnant is its brood
-    uint32_t windowMs = 8000;   // swarmers of one burst arrive within this
 };
 inline unsigned Clamp(int v, unsigned lo, unsigned hi) {
     return v < static_cast<int>(lo) ? lo : static_cast<unsigned>(v) > hi ? hi : static_cast<unsigned>(v);
@@ -71,54 +59,32 @@ inline unsigned CountFor(const Settings& s, Kind k) {
     return k == Kind::Lurker ? s.lurkers : k == Kind::Pack ? s.pack : k == Kind::Crawler ? s.crawlers : 0;
 }
 
-struct Mother {
-    uint32_t entity = 0, vtable = 0;
-    uint32_t guid[4]{};
-    float pos[3]{};
-    bool havePos = false;
-    uint32_t goneAt = 0;        // 0 = still there
-    Kind kind = Kind::Undecided;
-    uint32_t firstAt = 0;       // its first swarmer
-    bool spawned = false;       // the replacements are out
-    unsigned made = 0, killed = 0;
-    bool Used() const { return entity != 0; }
-};
-
 inline float Dist2(const float a[3], const float b[3]) {
     const float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
     return dx * dx + dy * dy + dz * dz;
 }
-// The mother of a new swarmer at `pos`, or -1. A mother past her window or gone for longer
-// than the grace has no more brood.
-inline int MotherOf(const Mother* m, unsigned n, const float pos[3], float radius, uint32_t now, uint32_t windowMs) {
-    int best = -1;
-    float bestD = radius * radius;
-    for (unsigned i = 0; i < n; ++i) {
-        const Mother& x = m[i];
-        if (!x.Used() || !x.havePos) continue;
-        if (x.goneAt && now - x.goneAt > kMotherGraceMs) continue;
-        if (x.firstAt && now - x.firstAt > windowMs) continue;
-        const float d = Dist2(x.pos, pos);
-        if (d <= bestD) { bestD = d; best = static_cast<int>(i); }
+inline bool ValidPoint(const float point[3]) {
+    return std::isfinite(point[0]) && std::isfinite(point[1]) && std::isfinite(point[2]);
+}
+inline void ExitPoint(const float joint[3], const float feet[3], const float forward[3], const float clear[3], bool haveClear, float out[3]) {
+    const float d2 = haveClear ? Dist2(joint, clear) : 0.0f;
+    if (d2 >= 0.16f && d2 <= 4.0f) {
+        for (unsigned i = 0; i < 3; ++i) out[i] = clear[i];
+        return;
     }
-    return best;
+    const float dx = joint[0] - feet[0], dz = joint[2] - feet[2];
+    const bool bellyDirection = dx * dx + dz * dz > 0.04f;
+    const float x = bellyDirection ? dx : forward[0], z = bellyDirection ? dz : forward[2];
+    const float length = std::sqrt(x * x + z * z);
+    out[0] = joint[0] + (length > 0.01f ? 0.85f * x / length : 0.0f);
+    out[1] = feet[1];
+    out[2] = joint[2] + (length > 0.01f ? 0.85f * z / length : 0.0f);
 }
-// May this slot be forgotten?
-inline bool Expired(const Mother& m, uint32_t now, uint32_t windowMs) {
-    if (!m.Used()) return true;
-    if (m.goneAt && now - m.goneAt > kMotherGraceMs && (!m.firstAt || now - m.firstAt > windowMs)) return true;
-    return m.firstAt && now - m.firstAt > windowMs + kMotherGraceMs && m.goneAt != 0;
-}
-// Where replacement n of `count` stands: a ring of 1.2 m around the burst (the first in the middle).
-inline void Spot(const float at[3], unsigned n, unsigned count, float out[3]) {
-    out[0] = at[0];
-    out[1] = at[1];
-    out[2] = at[2];
-    if (n == 0 || count < 2) return;
-    static const float kRing[8][2] = {{1.2f, 0.0f}, {0.0f, 1.2f}, {-1.2f, 0.0f}, {0.0f, -1.2f},
-                                      {0.85f, 0.85f}, {-0.85f, 0.85f}, {-0.85f, -0.85f}, {0.85f, -0.85f}};
-    out[0] += kRing[(n - 1) % 8][0];
-    out[2] += kRing[(n - 1) % 8][1];
+inline void EmergePoint(const float joint[3], const float exit[3], uint32_t elapsed, float out[3]) {
+    const float t = elapsed >= kEmergeMs ? 1.0f : static_cast<float>(elapsed) / kEmergeMs;
+    const float ease = t * t * (3.0f - 2.0f * t);
+    for (unsigned i = 0; i < 3; ++i) out[i] = joint[i] + ease * (exit[i] - joint[i]);
+    out[1] += 0.18f * 4.0f * t * (1.0f - t);
 }
 
 // A small deterministic generator for the rolls (xorshift32).

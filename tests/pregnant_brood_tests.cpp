@@ -56,57 +56,32 @@ static void Decisions() {
     std::printf("decisions ok (%u of 20000 replaced: %u Lurker, %u crawler, %u pack broods)\n", replaced, lurkers, crawlers, replaced - lurkers - crawlers);
 }
 
-static void Mothers() {
-    Mother m[3];
-    m[0].entity = 0x100; m[0].havePos = true; m[0].pos[0] = 0; m[0].pos[1] = 0; m[0].pos[2] = 0;
-    m[1].entity = 0x200; m[1].havePos = true; m[1].pos[0] = 10; m[1].pos[1] = 0; m[1].pos[2] = 0;
-    const float near0[3] = {1, 0.5f, 1}, near1[3] = {11, 0, 0}, between[3] = {5, 0, 0}, far[3] = {50, 0, 0};
-    assert(MotherOf(m, 3, near0, 4.0f, 1000, 8000) == 0);
-    assert(MotherOf(m, 3, near1, 4.0f, 1000, 8000) == 1);
-    assert(MotherOf(m, 3, between, 4.0f, 1000, 8000) == -1);   // a vent swarm in the middle of the room
-    assert(MotherOf(m, 3, far, 4.0f, 1000, 8000) == -1);
-    // the burst with the death: still hers for the grace, not after
-    m[0].goneAt = 1000;
-    assert(MotherOf(m, 3, near0, 4.0f, 1000 + kMotherGraceMs, 8000) == 0);
-    assert(MotherOf(m, 3, near0, 4.0f, 1001 + kMotherGraceMs, 8000) == -1);
-    // past her window: no more brood
-    m[1].firstAt = 2000;
-    assert(MotherOf(m, 3, near1, 4.0f, 2000 + 8000, 8000) == 1);
-    assert(MotherOf(m, 3, near1, 4.0f, 2001 + 8000, 8000) == -1);
-    // forgetting
-    assert(Expired(m[2], 0, 8000));                                   // unused
-    assert(!Expired(m[1], 5000, 8000));                               // alive, in her window
-    assert(Expired(m[0], 1001 + kMotherGraceMs, 8000));               // gone, never burst
-    Mother burst = m[1];
-    burst.goneAt = 3000;
-    assert(!Expired(burst, 4000, 8000));
-    assert(Expired(burst, 2001 + 8000 + kMotherGraceMs, 8000));
-    std::printf("mothers ok\n");
+static void Emergence() {
+    const float joint[3] = {3, 1, -2};
+    const float feet[3] = {3, 0, -2};
+    const float forward[3] = {0, 0, 1};
+    const float clear[3] = {3, 0.1f, -0.9f};
+    float exit[3]{}, out[3]{};
+    ExitPoint(joint, feet, forward, clear, true, exit);
+    assert(Dist2(exit, clear) == 0.0f);
+    EmergePoint(joint, exit, 0, out);
+    assert(Dist2(out, joint) == 0.0f);
+    EmergePoint(joint, exit, kEmergeMs / 2, out);
+    assert(out[2] > joint[2] && out[2] < exit[2] && out[1] > 0.55f);
+    EmergePoint(joint, exit, kEmergeMs, out);
+    assert(Dist2(out, exit) < 0.00001f);
+    EmergePoint(joint, exit, kBetweenChildrenMs, out);
+    assert(Dist2(out, exit) < 0.00001f);
+    const float far[3] = {3, 0, 20};
+    ExitPoint(joint, feet, forward, far, true, exit);
+    assert(exit[0] == joint[0] && exit[1] == feet[1] && std::abs(exit[2] - (joint[2] + 0.85f)) < 0.00001f);
+    assert(kBetweenChildrenMs > kEmergeMs);
+    std::printf("emergence ok\n");
 }
-
-static void Spots() {
-    const float at[3] = {3, 1, -2};
-    float out[3];
-    Spot(at, 0, 4, out);
-    assert(out[0] == 3 && out[1] == 1 && out[2] == -2);
-    for (unsigned n = 1; n < 8; ++n) {
-        Spot(at, n, 8, out);
-        const float d = std::sqrt(Dist2(out, at));
-        assert(out[1] == 1 && d > 1.1f && d < 1.3f);
-        for (unsigned k = 1; k < n; ++k) {
-            float other[3];
-            Spot(at, k, 8, other);
-            assert(Dist2(out, other) > 0.5f);   // no two on one spot
-        }
-    }
-    std::printf("spots ok\n");
-}
-
 int main() {
     Settings_();
     Decisions();
-    Mothers();
-    Spots();
+    Emergence();
     std::printf("pregnant brood tests passed\n");
     return 0;
 }
