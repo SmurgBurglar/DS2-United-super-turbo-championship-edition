@@ -6530,185 +6530,52 @@ const char* Press(char* out, size_t size) {
     return out;
 }
 }  // namespace hunterlook
-// 0.195: the curse icons as the game's own effects (randomizer\ds2coop_curse_icons.str,
-// tools/build_curse_icon_package.py: a flat sprite effect per curse with its picture). The test
-// (the debug menu's TEST tab): the package asked for as the Marker's, then all 13 effects spawned
-// in a row 3 m in front of Isaac, 20 s, each logged (its slot: the effect came up or not).
+// The curse announcements keep their native text boxes. The icons use the
+// overlay atlas so a native VFX slot or an external stream is unnecessary.
 namespace curseicons {
-std::string stream = "randomizer\\ds2coop_curse_icons";
-uint32_t handle = 0;
-bool locked = false, wanted = false, running = false;
-DWORD askedAt = 0, shownAt = 0;
-limbglow::Glow slots[13]{};
-uint32_t Manager() { uint32_t m = 0; return Read(base + 0x1C1C098, &m, 4) ? m : 0; }
-__declspec(noinline) int Status() {
-    const uint32_t m = Manager();
-    if (!m || !handle) return -1;
-    __try { return reinterpret_cast<int(__thiscall*)(void*, uint32_t)>(base + 0xDAA0)(reinterpret_cast<void*>(static_cast<uintptr_t>(m)), handle); }
-    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+bool cardOn = true, storeTest = false, running = false, wasPlaying = false;
+DWORD shownAt = 0;
+constexpr DWORD kPreviewMs = 20000;
+
+void ShowOnCard(const int* curses, int count, DWORD ms) {
+    if (cardOn) overlay::ShowCurseIcons(curses, count, ms, false);
 }
-__declspec(noinline) void Request() {
-    const uint32_t m = Manager();
-    if (!m) return;
-    __try {
-        using Load = uint32_t(__thiscall*)(void*, const char*, float, unsigned, const void*, const char*);
-        using Lock = bool(__thiscall*)(void*, uint32_t);
-        handle = reinterpret_cast<Load>(base + 0x34BDD0)(reinterpret_cast<void*>(static_cast<uintptr_t>(m)), stream.c_str(), 0.0f, 2, nullptr, nullptr);
-        if (handle) locked = reinterpret_cast<Lock>(base + 0x34AC80)(reinterpret_cast<void*>(static_cast<uintptr_t>(m)), handle);
-    } __except (EXCEPTION_EXECUTE_HANDLER) { handle = 0; }
-    gate::Event("curse icons: %s asked for: handle %08X, %s", stream.c_str(), handle, locked ? "held" : "NOT held");
-}
-__declspec(noinline) void Unlock() {
-    const uint32_t m = Manager();
-    if (!m || !handle || !locked) return;
-    __try { reinterpret_cast<bool(__thiscall*)(void*, uint32_t)>(base + 0x34ACB0)(reinterpret_cast<void*>(static_cast<uintptr_t>(m)), handle); }
-    __except (EXCEPTION_EXECUTE_HANDLER) {}
-}
-void ReleaseUi();   // below
-void Clear() { for (auto& g : slots) { if (g.slot) limbglow::Stop(g); g = limbglow::Glow{}; } ReleaseUi(); running = false; }
-void CardRelease();   // below
-void Release(const char* why) {
-    const bool any = handle || running;
-    Clear();
-    CardRelease();
-    if (!any) return;
-    Unlock();
-    handle = 0;
-    locked = false;
-    wanted = false;
-    gate::Event("curse icons: given back (%s)", why);
-}
-// 0.196: as the tutorial box comes up (tbox, 0x00794010: cdecl(isaac, the effect's GUID, &slot,
-// a position in Isaac's own frame, 1, 0, 0)), the way the game puts its RIG holograms up. 0.195
-// spawned them with the world effect call at a bare matrix: every slot came back, nothing showed.
-// A made-up GUID goes up the same way first: its slot says whether a slot proves anything.
-uint32_t uiSlots[15]{};   // the 13, the control, the made-up GUID
-__declspec(noinline) uint32_t SpawnUi(uint32_t isaac, const uint32_t* guid, const float* pos) {
-    uint32_t slot = 0;
-    __try {
-        reinterpret_cast<void(__cdecl*)(uint32_t, const uint32_t*, uint32_t*, const float*, int, int, int)>(base + tbox::kSpawnRva)(isaac, guid, &slot, pos, 1, 0, 0);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return 0;
-    }
-    return slot;
-}
-void ReleaseUi() {
-    for (uint32_t& sl : uiSlots) {
-        if (!sl) continue;
-        __try { reinterpret_cast<void(__thiscall*)(uint32_t*)>(base + tbox::kReleaseRva)(&sl); } __except (EXCEPTION_EXECUTE_HANDLER) {}
-        sl = 0;
-    }
-}
-void Show() {
-    const uint32_t me = LocalCampaignPlayer();
-    if (!me) return;
-    ReleaseUi();
-    static const uint32_t kMadeUp[4] = {0x12345678, 0x12345678, 0x12345678, 0x9ABCDEF0};
-    alignas(16) float probe[4] = {0.0f, 0.4f, 1.3f, 1.0f};
-    uiSlots[14] = SpawnUi(me, kMadeUp, probe);
-    gate::Event("curse icons: a made-up GUID: slot %08X (%s)", uiSlots[14], uiSlots[14] ? "a slot came back even so: a slot proves nothing" : "no slot: a slot means a known effect");
-    unsigned up = 0;
-    // 0.202: the 13 and, last, the control (the game's own alert icon effect, untouched, under an id of ours)
-    for (int i = 0; i < 14; ++i) {
-        // in Isaac's frame, as the tutorial box ({-0.8, 0.9, 1.3}): a row across, at the box's height
-        alignas(16) float pos[4] = {-1.3f + 0.2f * static_cast<float>(i), 0.65f, 1.3f, 1.0f};
-        uint32_t& sl = i < 13 ? uiSlots[i] : uiSlots[13];
-        sl = SpawnUi(me, curse_icons::kEffects[i], pos);
-        up += sl && i < 13 ? 1u : 0u;
-        gate::Event("curse icons: %s effect %08X-%08X: slot %08X", i < 13 ? survival_curses::Name(i + 1) : "CONTROL (the game's alert icon)", curse_icons::kEffects[i][0],
-                    curse_icons::kEffects[i][3], sl);
-    }
-    running = true;
-    shownAt = GetTickCount();
-    debugmenu::SetStatus(up ? coop_shop::kStatusGood : coop_shop::kStatusBad, "Curse icons: %u of 13 up; the control (last, right) %s", up, uiSlots[13] ? "up" : "not up");
-}
+
 const char* Start(char* out, size_t size) {
-    if (running || wanted) { Release("stopped from the menu"); std::snprintf(out, size, "%s", "Curse icon test stopped"); return out; }
-    if (!handle) Request();
-    wanted = handle != 0;
-    askedAt = GetTickCount();
-    std::snprintf(out, size, "%s", handle ? "Loading the curse icons..." : "ds2coop_curse_icons.str could not be asked for (in the randomizer folder?)");
+    if (running) {
+        overlay::ShowCurseIcons(nullptr, 0, 0, true);
+        running = false;
+        std::snprintf(out, size, "Curse icon preview stopped");
+    } else if (!LocalCampaignPlayer() || !overlay::ready) {
+        std::snprintf(out, size, "Curse icon preview needs an active game and the overlay");
+    } else {
+        int curses[curse_icon_atlas::kCount];
+        for (int i = 0; i < curse_icon_atlas::kCount; ++i) curses[i] = i + 1;
+        overlay::ShowCurseIcons(curses, curse_icon_atlas::kCount, kPreviewMs, true);
+        shownAt = GetTickCount();
+        running = true;
+        std::snprintf(out, size, "Showing all 13 curse icons for 20 seconds");
+    }
     return out;
 }
-// 0.200: the wave card's curses with their icons (the user: "in the tutorial box, as the suit icons
-// in the RIG store"): when a cursed wave's card comes up, its curses' icons go up under it with the
-// box's own call (tbox), in a row, as long as the card is up. The package is asked for when needed.
-bool cardOn = true;
-int cardCurses[4]{};
-int cardCount = 0;
-DWORD cardUntil = 0;
-bool cardWanted = false, cardShown = false;
-uint32_t cardSlots[4]{};
-void CardRelease() {
-    for (uint32_t& sl : cardSlots) {
-        if (!sl) continue;
-        __try { reinterpret_cast<void(__thiscall*)(uint32_t*)>(base + tbox::kReleaseRva)(&sl); } __except (EXCEPTION_EXECUTE_HANDLER) {}
-        sl = 0;
-    }
-    cardShown = false;
-}
-void ShowOnCard(const int* curses, int count, DWORD ms) {
-    if (!cardOn || count <= 0) return;
-    CardRelease();
-    cardCount = 0;
-    for (int i = 0; i < count && cardCount < 4; ++i) if (survival_curses::Valid(curses[i])) cardCurses[cardCount++] = curses[i];
-    cardUntil = GetTickCount() + ms;
-    cardWanted = cardCount > 0;
-    if (cardWanted && !handle) { Request(); askedAt = GetTickCount(); }
-}
-void CardTick(DWORD now) {
-    if (cardShown && static_cast<LONG>(now - cardUntil) >= 0) CardRelease();
-    if (!cardWanted) return;
-    if (static_cast<LONG>(now - cardUntil) >= 0) { cardWanted = false; return; }
-    if (Status() != 3) return;
-    cardWanted = false;
-    const uint32_t me = LocalCampaignPlayer();
-    if (!me) return;
-    unsigned up = 0;
-    for (int i = 0; i < cardCount; ++i) {
-        // under the box ({-0.8, 0.9, 1.3} in Isaac's frame), left to right
-        alignas(16) float pos[4] = {-0.8f + 0.16f * static_cast<float>(i), 0.74f, 1.3f, 1.0f};
-        cardSlots[i] = SpawnUi(me, curse_icons::kEffects[cardCurses[i] - 1], pos);
-        up += cardSlots[i] ? 1u : 0u;
-    }
-    cardShown = up > 0;
-    static unsigned logged = 0;
-    if (logged < 10) { ++logged; gate::Event("curse icons: %u of %d icons up under the wave card", up, cardCount); }
-}
-// 0.203: the icons where the game's own icons show, the RIG store (the user): while on, the store's
-// rows show the curse icons (row 1 Frail, 2 Thick Skin, ..., 14 the control, then round again)
-// instead of their items', the page spawning them itself. The control (the game's own alert icon)
-// and the curse icons were both invisible where the mod put them up with the box's call (0.202).
-bool storeTest = false;
+
 const char* StoreToggle(char* out, size_t size) {
     storeTest = !storeTest;
-    if (storeTest && !handle) { Request(); askedAt = GetTickCount(); }
-    std::snprintf(out, size, "%s", storeTest ? "Curse icons in the RIG store: ON (open the store page)" : "Curse icons in the RIG store: OFF");
-    gate::Event("curse icons: in the RIG store %s", storeTest ? "on" : "off");
+    std::snprintf(out, size, "RIG store curse icon preview: %s", storeTest ? "ON (open the store)" : "OFF");
     return out;
 }
-bool StoreIcon(int row, uint32_t* out) {
-    if (!storeTest) return false;
-    if (!handle || Status() != 3) {   // 0.211: said once, the store keeps its own icons
-        static DWORD saidAt = 0;
-        const DWORD now = GetTickCount();
-        if (!saidAt || now - saidAt > 10000) { saidAt = now; gate::Event("curse icons: store test on, the package not in (handle %08X status %d)", handle, Status()); }
-        if (!handle) { Request(); askedAt = now; }
-        return false;
-    }
-    std::memcpy(out, curse_icons::kEffects[row % 14], 16);
-    return true;
-}
+
 void Tick(DWORD now) {
-    const bool levelRuns = mpmap::LmState(nullptr) == coop_mpmap::kRunning;
-    if (!levelRuns || debugmenu::InMainMenu()) { CardRelease(); cardWanted = false; Release(!levelRuns ? "the level stopped running" : "the main menu"); return; }
-    CardTick(now);
-    if (wanted) {
-        const int st = Status();
-        if (st == 3) { wanted = false; Show(); }
-        else if (now - askedAt > 20000) { wanted = false; gate::Event("curse icons: %s status %d after 20 s: not loaded", stream.c_str(), st); debugmenu::SetStatus(coop_shop::kStatusBad, "The curse icons did not load (status %d)", st); }
+    const bool playing = inLevel && mpmap::LmState(nullptr) == coop_mpmap::kRunning && !debugmenu::InMainMenu();
+    InterlockedExchange(&overlay::curseStorePreview, playing && storeTest && (shop::open || (shop::dbMay && shop::DbPageOpen())));
+    if (!playing) {
+        if (running) overlay::ShowCurseIcons(nullptr, 0, 0, true);
+        running = false;
+        if (wasPlaying) overlay::ShowCurseIcons(nullptr, 0, 0, false);
+    } else if (running && now - shownAt >= kPreviewMs) {
+        running = false;
     }
-    if (running && now - shownAt > 20000) Clear();
+    wasPlaying = playing;
 }
 }  // namespace curseicons
 // Crawler rider test (28.11., the user: "a crawler body attached"; (2): "place a crawler on every

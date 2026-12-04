@@ -111,7 +111,7 @@ void* lastDevice = nullptr;
 struct Font {
     void* texture = nullptr;
     void* device = nullptr;
-    int px = 0, texW = 0, texH = 0, cellW = 0, cellH = 0, cols = 0, pad = 0;
+    int px = 0, texW = 0, texH = 0, cellW = 0, cellH = 0, cols = 0, pad = 0, iconsY = 0;
     float whiteU = 0.0f, whiteV = 0.0f;
     coop_shop::Metrics metrics;
     char face[48] = "";
@@ -170,13 +170,17 @@ bool BuildFont(void* device, int px) {
     f.pad = px / 5 < 2 ? 2 : px / 5;
     f.cellW = widest + 2 * f.pad;
     f.cellH = tm.tmHeight + 2;
-    // 95 glyphs and the white cell in the smallest power-of-two square-ish atlas.
+    static_assert(curse_icon_atlas::kCount == survival_curses::kCurseEnd - 1);
+    static_assert(sizeof(curse_icon_atlas::kPixels) == 1 + curse_icon_atlas::kCount * curse_icon_atlas::kSize * curse_icon_atlas::kSize);
+    constexpr int iconRows = (curse_icon_atlas::kCount + curse_icon_atlas::kColumns - 1) / curse_icon_atlas::kColumns;
+    // Reserve room below the glyphs and white cell for the full-color icons.
     for (f.texW = 256; f.texW <= 4096; f.texW *= 2) {
         f.cols = f.texW / f.cellW;
         if (f.cols < 1) continue;
         const int rows = (96 + f.cols - 1) / f.cols;
+        f.iconsY = rows * f.cellH;
         f.texH = 64;
-        while (f.texH < rows * f.cellH) f.texH *= 2;
+        while (f.texH < f.iconsY + iconRows * curse_icon_atlas::kSize) f.texH *= 2;
         if (f.texH <= f.texW) break;
     }
     if (f.texW > 4096 || f.cols < 1) {
@@ -228,6 +232,17 @@ bool BuildFont(void* device, int px) {
                     if (((p >> 8) & 0xFF) > a) a = (p >> 8) & 0xFF;
                     if (((p >> 16) & 0xFF) > a) a = (p >> 16) & 0xFF;
                     dst[x] = (a << 24) | 0x00FFFFFFu;
+                }
+            }
+            for (int i = 0; i < curse_icon_atlas::kCount; ++i) {
+                const int startX = i % curse_icon_atlas::kColumns * curse_icon_atlas::kSize;
+                const int startY = f.iconsY + i / curse_icon_atlas::kColumns * curse_icon_atlas::kSize;
+                for (int y = 0; y < curse_icon_atlas::kSize; ++y) {
+                    auto* dst = reinterpret_cast<uint32_t*>(static_cast<unsigned char*>(locked.bits) + static_cast<size_t>(startY + y) * locked.pitch);
+                    for (int x = 0; x < curse_icon_atlas::kSize; ++x) {
+                        const char code = curse_icon_atlas::kPixels[(i * curse_icon_atlas::kSize + y) * curse_icon_atlas::kSize + x];
+                        dst[startX + x] = curse_icon_atlas::kPalette[code <= '9' ? code - '0' : code - 'a' + 10];
+                    }
                 }
             }
             VCall<HRESULT>(texture, kTextureUnlockRect, 0u);
@@ -1625,6 +1640,83 @@ void DrawMarks(int W, int H) {
     InterlockedIncrement(&marksFrames);
 }
 
+struct CurseIconView {
+    int curses[curse_icon_atlas::kCount]{};
+    int count = 0;
+    DWORD until = 0;
+    uint32_t serial = 0;
+};
+SRWLOCK curseIconLock = SRWLOCK_INIT;
+CurseIconView curseCard{}, curseGallery{}, curseIconView{};
+volatile LONG curseStorePreview = 0;
+uint32_t curseIconSerial = 0;
+bool curseIconPreview = false, curseIconsNow = false;
+
+void ShowCurseIcons(const int* curses, int count, DWORD ms, bool gallery) {
+    CurseIconView next{};
+    for (int i = 0; i < count && next.count < curse_icon_atlas::kCount; ++i)
+        if (survival_curses::Valid(curses[i])) next.curses[next.count++] = curses[i];
+    next.until = GetTickCount() + ms;
+    AcquireSRWLockExclusive(&curseIconLock);
+    next.serial = ++curseIconSerial;
+    (gallery ? curseGallery : curseCard) = next;
+    ReleaseSRWLockExclusive(&curseIconLock);
+}
+
+bool TakeCurseIcons(DWORD now) {
+    if (InterlockedCompareExchange(&cameraHidden, 0, 0)) return false;
+    AcquireSRWLockShared(&curseIconLock);
+    curseIconPreview = curseGallery.count && static_cast<LONG>(curseGallery.until - now) > 0;
+    curseIconView = curseIconPreview ? curseGallery : curseCard;
+    ReleaseSRWLockShared(&curseIconLock);
+    if (InterlockedCompareExchange(&curseStorePreview, 0, 0)) {
+        curseIconPreview = true;
+        curseIconView = {};
+        curseIconView.count = curse_icon_atlas::kCount;
+        curseIconView.serial = UINT32_MAX;
+        for (int i = 0; i < curseIconView.count; ++i) curseIconView.curses[i] = i + 1;
+        return true;
+    }
+    return curseIconView.count && static_cast<LONG>(curseIconView.until - now) > 0;
+}
+
+void DrawCurseIcons(int w, int h) {
+    const int columns = std::min(curseIconView.count, curseIconPreview ? 7 : 4);
+    if (!columns) return;
+    const int rows = (curseIconView.count + columns - 1) / columns;
+    const int cell = std::min(w / (columns + 1), std::max(96, font.px * 6));
+    const int icon = std::min(cell - 8, std::max(24, font.px * 2));
+    const int rowHeight = icon + font.metrics.lineHeight + 8;
+    const int width = columns * cell, left = (w - width) / 2;
+    const int y = std::min(h - rows * rowHeight - 12, h * (curseIconPreview ? 72 : 76) / 100);
+    Rect(left, y, width, rows * rowHeight, kPanel);
+    Rect(left, y, width, 1, kFrame);
+    for (int i = 0; i < curseIconView.count; ++i) {
+        const int curse = curseIconView.curses[i], index = curse - 1;
+        const int startX = index % curse_icon_atlas::kColumns * curse_icon_atlas::kSize;
+        const int startY = font.iconsY + index / curse_icon_atlas::kColumns * curse_icon_atlas::kSize;
+        const int remaining = curseIconView.count - (i / columns) * columns;
+        const int rowColumns = std::min(columns, remaining);
+        const float cx = (w - rowColumns * cell) * 0.5f + cell * (i % columns + 0.5f);
+        const float top = static_cast<float>(y + 4 + (i / columns) * rowHeight);
+        const float half = icon * 0.5f;
+        Quad(cx - half, top, cx + half, top + icon, 0xFFFFFFFFu,
+             static_cast<float>(startX) / font.texW, static_cast<float>(startY) / font.texH,
+             static_cast<float>(startX + curse_icon_atlas::kSize) / font.texW,
+             static_cast<float>(startY + curse_icon_atlas::kSize) / font.texH);
+        const char* label = survival_curses::Name(curse);
+        const float textWidth = static_cast<float>(TextWidth(label));
+        const float scale = std::min(1.0f, (cell - 6.0f) / std::max(textWidth, 1.0f));
+        TextAt(cx - textWidth * scale * 0.5f, top + icon, label, kText, scale);
+    }
+    static uint32_t loggedSerial = 0;
+    static unsigned logs = 0;
+    if (loggedSerial != curseIconView.serial) {
+        loggedSerial = curseIconView.serial;
+        if (logs++ < 30) gate::Event("curse icons: overlay drew %d icon(s), preview=%d", curseIconView.count, curseIconPreview);
+    }
+}
+
 void SetStates(void* d, uint32_t w, uint32_t h) {
     static const uint32_t kStates[][2] = {
         {7, 0}, {14, 0}, {15, 0}, {22, 1}, {8, 3}, {9, 2},               // no z, no alpha test, no culling, solid, gouraud
@@ -1801,6 +1893,8 @@ void DrawFrame(uint32_t device) {
     }
     if (panel && InterlockedCompareExchange(&pointerOn, 0, 0))
         DrawPointer(static_cast<int>(InterlockedCompareExchange(&pointerX, 0, 0)), static_cast<int>(InterlockedCompareExchange(&pointerY, 0, 0)));
+    if (curseIconsNow && !CurtainUp() && (!panel || curseIconPreview))
+        DrawCurseIcons(static_cast<int>(desc.width), static_cast<int>(desc.height));
     if (bannerView.until && static_cast<LONG>(bannerView.until - GetTickCount()) > 0) DrawBanner(static_cast<int>(desc.width), static_cast<int>(desc.height));
     if (noteView.until && static_cast<LONG>(noteView.until - GetTickCount()) > 0) DrawNote();
     if (cornerView.until && static_cast<LONG>(cornerView.until - GetTickCount()) > 0) DrawCornerNotice(static_cast<int>(desc.width), static_cast<int>(desc.height));
@@ -1902,12 +1996,13 @@ void OnEndScene(safetyhook::Context& ctx) {
     const bool marksUp = TakeMarks();
     const bool subtitlesUp = TakeSubtitles();
     const bool timersUp = TakeBuffTimers();
+    curseIconsNow = TakeCurseIcons(GetTickCount());
     if (!timersUp) buffTimerView.count = 0;
     const bool gadgetsUp = TakeGadgetMenu();
     const bool markerSkinUp = TakeMarkerSkin() && !InterlockedCompareExchange(&cameraHidden, 0, 0);
     veilNow = TakeVeil() && !InterlockedCompareExchange(&cameraHidden, 0, 0);
     vignetteNow = TakeVignette() && !InterlockedCompareExchange(&cameraHidden, 0, 0);
-    if ((!InterlockedCompareExchange(&visible, 0, 0) && !banner && !hintUp && !pageUp && !chatUp && !hudUp && !curtain && !marksUp && !subtitlesUp && !timersUp && !veilNow && !vignetteNow && !gadgetsUp && !markerSkinUp) ||
+    if ((!InterlockedCompareExchange(&visible, 0, 0) && !banner && !hintUp && !pageUp && !chatUp && !hudUp && !curtain && !marksUp && !subtitlesUp && !timersUp && !veilNow && !vignetteNow && !gadgetsUp && !markerSkinUp && !curseIconsNow) ||
         InterlockedCompareExchange(&disabled, 0, 0)) {
         InterlockedIncrement(&hiddenFrames);
         return;

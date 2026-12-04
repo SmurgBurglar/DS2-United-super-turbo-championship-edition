@@ -237,7 +237,6 @@ bool CarriedGunIcon(uint32_t player, int kindIdx, uint32_t* out) {
     }
     return false;
 }
-bool buffs_curseicons_StoreIcon(int row, uint32_t* out);   // runtime_coop.inc: buffs::curseicons::StoreIcon (0.203)
 bool ItemIcon(const Item& it, uint32_t player, DWORD now, uint32_t* out) {
     switch (it.kind) {
     case Kind::Ammo: return it.ref >= 0 && IconOf(coop_shop::kGuns[it.ref].ammo, out, now, true);
@@ -983,20 +982,6 @@ void OnDbIconInner(safetyhook::Context& ctx) {
     if (!Read(static_cast<uint32_t>(ctx.esi) + kSmSelected, &node, 4) || !Read(node, &entry, 4)) return;
     const int row = DbRowOf(entry);
     if (row < 0) return;
-    // 0.211: the curse icon test at the icon's own spawn (0.203-0.210 put them in when the page was
-    // built, before the package had loaded: the store never got one). The first row keeps its real
-    // item icon (it shows the store's icons work at all); the others take curse icon row-1, the
-    // last of the 14 the control (the game's alert icon). Only the selected row has an icon.
-    {
-        uint32_t test[4]{};
-        static int loggedRow = -1;
-        if (row > 0 && buffs_curseicons_StoreIcon(row - 1, test)) {
-            std::memcpy(reinterpret_cast<void*>(static_cast<uintptr_t>(ctx.esp + 0x10)), test, 16);
-            InterlockedIncrement(&dbIconsSet);
-            if (loggedRow != row) { loggedRow = row; Line("database page: row %d's icon the curse icon test's %08X-%08X", row, test[0], test[3]); }
-            return;
-        }
-    }
     if (row >= dbRowCount || !dbRows[row].hasIcon) {
         // a row of ours without an item icon: no log icon either. The slot's old icon goes (as
         // 0x00B94010 itself lets it go before a new one: 0x0069DF90 on the slot), and a zero GUID

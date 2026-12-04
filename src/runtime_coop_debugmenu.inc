@@ -1475,14 +1475,14 @@ void RowText(int row, uint32_t player, coop_shop::Row& r, char* detail, size_t d
     if (row == 8) {
         std::snprintf(r.label, sizeof(r.label), "%s", "Curse icons in the RIG store");
         std::snprintf(r.right, sizeof(r.right), "%s", buffs::curseicons::storeTest ? "ON" : "OFF");
-        std::snprintf(detail, detailSize, "%s", "The store's rows show the 13 curse icons and the control instead of their items' (open the store page)");
+        std::snprintf(detail, detailSize, "%s", "Preview all 13 curse icons while the RIG store is open");
         return;
     }
     if (row == 7) {
-        std::snprintf(r.label, sizeof(r.label), "%s", "Curse icons (ds2coop_curse_icons.str)");
-        std::snprintf(r.right, sizeof(r.right), "%s", buffs::curseicons::wanted ? "LOADING" : buffs::curseicons::running ? "SHOWN" : "SHOW");
+        std::snprintf(r.label, sizeof(r.label), "%s", "Curse icons");
+        std::snprintf(r.right, sizeof(r.right), "%s", buffs::curseicons::running ? "SHOWN" : "SHOW");
         if (!player) r.style = coop_shop::kRowUnavailable;
-        std::snprintf(detail, detailSize, "%s", "The 13 curse icon effects in a row in front of Isaac for 20 s (the package in the randomizer folder)");
+        std::snprintf(detail, detailSize, "%s", "Show all 13 curse icons for 20 seconds");
         return;
     }
     if (row == 6) {

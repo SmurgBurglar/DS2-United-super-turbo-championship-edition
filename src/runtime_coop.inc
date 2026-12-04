@@ -55,7 +55,7 @@
 #include "coop_bot_revive.h"
 #include "survival_buffs.h"
 #include "survival_curses.h"
-#include "generated_curse_icons.h"   // 0.195: the curse icon effects (tools/build_curse_icon_package.py)
+#include "generated_curse_icon_atlas.h"
 #include "coop_killstats.h"
 #include "coop_chat.h"
 #include "coop_buff_air.h"     // [Buffs] AirTimer: a buff on the vacuum air counter (runtime_coop_buffs.inc)
@@ -3881,7 +3881,6 @@ namespace phasing { extern bool cheat; }   // runtime_coop_phasing.inc: the debu
 #include "runtime_coop_poison.inc"      // poison enemies: a cloud that hurts Isaac within 3 m ([Poison])
 #include "runtime_coop_regrow.inc"      // the curse REGENERATION: chosen enemies regrow their limbs
 #include "runtime_coop_buffs.inc"
-namespace shop { bool buffs_curseicons_StoreIcon(int row, uint32_t* out) { return buffs::curseicons::StoreIcon(row, out); } }   // 0.203: the store's curse icon test
 namespace shop { void buffs_fxprobe_Note(uint32_t out, const uint32_t* guid, uint32_t parent, uint32_t caller) { buffs::fxprobe::Note(out, guid, parent, caller, true); } }   // 0.1.3.234: UI spawns to the effect probe
 #include "runtime_coop_statsync.inc"
 #include "enemy_speed.h"

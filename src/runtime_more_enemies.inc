@@ -2032,7 +2032,7 @@ void LoadMoreEnemiesSettings(const std::string& ini) {
     }
 }
 
-bool InstallMoreEnemies(FILE* log) {
+bool InstallMoreEnemies(FILE* log, bool broodSpawns) {
     // 0x00ACB411: call SimManager finalize, push created, call SpawnDone, then
     // the epilogue. All three displacements are module relative constants, so
     // the whole run is checked byte for byte.
@@ -2074,7 +2074,7 @@ bool InstallMoreEnemies(FILE* log) {
     if (spawnDoneVerified && moreEnemiesVentDelayMs)
         beforeSpawnDoneHook = safetyhook::create_mid(
             reinterpret_cast<void*>(base + kBeforeSpawnDoneRva), OnBeforeSpawnDone);
-    if (extraSpawnsEnabled || survivalWanted) {
+    if (extraSpawnsEnabled || survivalWanted || broodSpawns) {
         // push ebp / mov ebp,esp / and esp,-16 / push ecx / mov eax,[ebp+8] / push ebx / push esi / push edi / push eax / mov esi,ecx / call
         static const unsigned char kCtor[] = {0x55,0x8B,0xEC,0x83,0xE4,0xF0,0x51,0x8B,0x45,0x08,0x53,0x56,0x57,0x50,0x8B,0xF1,0xE8};
         unsigned char ctorBytes[sizeof(kCtor)]{};

@@ -823,8 +823,10 @@ DWORD WINAPI Worker(void* module) {
         extraSpawnsEnabled = false;
         std::fprintf(log, "extra_spawns off: the selection hook is not installed (see the lookup or selection hook line above)\n");
     }
-    // The repeat hook serves MoreEnemies and the swarm horde alike.
-    if ((moreEnemies.enabled || HordesActive() || extraSpawnsEnabled || survivalWanted) && !InstallMoreEnemies(log)) {
+    pregnant_brood::Configure(ini);
+    const bool broodSpawns = pregnant_brood::enabled && selectionHook;
+    // Broods use the shared spawner path even when scripted extra spawns are off.
+    if ((moreEnemies.enabled || HordesActive() || extraSpawnsEnabled || survivalWanted || broodSpawns) && !InstallMoreEnemies(log, broodSpawns)) {
         moreEnemies.enabled = false;
         DisableHordes();
         std::fprintf(log, "more_enemies disabled; authored spawns are untouched\n");
@@ -832,7 +834,7 @@ DWORD WINAPI Worker(void* module) {
     // Survival waves on a multiplayer map: needs the selection hook, the pool
     // and the FuncSpawn registry above, so it goes in after them.
     survival_rt::Install(log, directory);
-    pregnant_brood::Install(log, ini);
+    pregnant_brood::Install(log);
     if (pregnant_brood::installed) { broodTick = pregnant_brood::Tick; broodReset = pregnant_brood::Reset; }
     std::fprintf(log, "signature verified; post-create observer installed at %08X\n",
                  static_cast<unsigned>(base + 0xACB2D0));

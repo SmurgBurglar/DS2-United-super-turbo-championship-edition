@@ -900,7 +900,7 @@ namespace DS2CoopConfig
             add(C(Curses, "Buffs", "BeaconMarkerAlpha", 45, 5, 100, "Beacon Marker: opacity %", "How solid the Marker beacon is."));
             add(C(Curses, "Buffs", "BeaconMarkerScale", 100, 10, 400, "Beacon Marker: size %", "Its size against the menu's Marker (visual only)."));
             add(C(Curses, "Buffs", "BeaconMarkerLiftCm", 0, -300, 300, "Beacon Marker: lift (cm)", "Raised or lowered over the drop."));
-            add(B(Curses, "Buffs", "CurseIcons", 1, "Curse icons on the wave card", "A cursed wave's card shows its curses' icons under it (needs randomizer\\ds2coop_curse_icons.str)."));
+            add(B(Curses, "Buffs", "CurseIcons", 1, "Curse icons on cards", "Shows the active curse icons with the Survival wave and campaign curse announcements."));
             add(C(Curses, "Buffs", "SuperStasis", 2, 0, 100, "Super Stasis (weight)", "How often this power-up drops against the others. 0 = never. Every enemy is frozen in stasis, nothing spawns and the store opens."));
             add(C(Curses, "Buffs", "SuperStasisSeconds", 20, 3, 120, "Super Stasis: seconds", "How long the enemies stay frozen (and the store stays open)."));
             add(C(Curses, "Buffs", "DoublePoints", 3, 0, 100, "Double Points (weight)", "How often this power-up drops against the others. 0 = never. Kills pay twice."));

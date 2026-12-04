@@ -207,18 +207,20 @@ void Reset() {
     baseline = false;
 }
 
-void Install(FILE* log, const std::string& ini) {
+void Configure(const std::string& ini) {
     cfg = ds2_brood::Make(ConfigInt(ini, "DS2Randomizer", "PregnantBroodChance", 25, 0, 100), ConfigInt(ini, "DS2Randomizer", "PregnantBroodLurkerShare", 40, 0, 100),
                           ConfigInt(ini, "DS2Randomizer", "PregnantBroodLurkers", 2, 1, 6), ConfigInt(ini, "DS2Randomizer", "PregnantBroodPack", 4, 1, 8),
                           ConfigInt(ini, "DS2Randomizer", "PregnantBroodCrawlerShare", 30, 0, 100), ConfigInt(ini, "DS2Randomizer", "PregnantBroodCrawlers", 3, 1, 8));
     enabled = cfg.chance > 0;
-    // The replacements are forced donors: the selection hook and the extra-spawn path must be in.
-    installed = enabled && selectionHook && extraSpawnsEnabled;
+}
+void Install(FILE* log) {
+    installed = enabled && selectionHook && moreEnemiesHook;
     rng.Seed(GetTickCount() ^ 0xB5007u);
     std::fprintf(log, "pregnant brood %s: chance=%u%% lurker_share=%u%% crawler_share=%u%% pack_share=%u%% lurkers=%u crawlers=%u pack=%u radius=%.1fm%s\n",
                  installed ? "on" : "off", cfg.chance, cfg.lurkerShare, cfg.crawlerShare, 100u - cfg.lurkerShare - cfg.crawlerShare, cfg.lurkers, cfg.crawlers, cfg.pack,
                  cfg.radius,
-                 !enabled ? " ([DS2Randomizer] PregnantBroodChance=0)" : !installed ? " (needs the selection hook and extra spawns: see the lines above)" : "");
+                 !enabled ? " ([DS2Randomizer] PregnantBroodChance=0)" : !installed ? " (needs the selection and spawner hooks)" :
+                 extraSpawnsEnabled ? "" : " (independent of ExtraSpawns=0)");
 }
 void WriteDiagnostics(FILE* log) {
     if (!installed) return;
