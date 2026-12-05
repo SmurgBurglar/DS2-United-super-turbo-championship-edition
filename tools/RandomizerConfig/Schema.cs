@@ -446,8 +446,12 @@ namespace DS2CoopConfig
                 }));
             add(B(DisplayControls, "Display", "IndependentFrameRate", 0, "Independent frame rate",
                 "Let the Frame rate cap control pacing by bypassing native VSync and refresh-based limiting. Screen resolution and display refresh stay as selected in the game's Video options."));
-            add(B(DisplayControls, "Controls", "QuickTurn", 0, "Quick turn while aiming",
-                "While aiming, push the left stick or hold WASD and press Run to face that direction. A centered stick makes no turn."));
+            add(I(DisplayControls, "Controls", "QuickTurn", 0, 0, 360, "Quick turn while aiming",
+                "0 = off, 360 = input direction, 180 = about-face, 90 or 45 = angle steps. Restart the game after changing this.")
+                .Adjust(v => v == 1 ? 360 : (v == 360 || v == 180 || v == 90 || v == 45) ? v : 0));
+            add(I(DisplayControls, "Controls", "QuickTurnButton", 0, 0, 2, "Quick turn button",
+                "0 = Run, 1 = Use, 2 = both. Press the selected button while aiming with a movement direction. Restart after changing this.")
+                .Adjust(v => v == 1 || v == 2 ? v : 0));
             add(I(DisplayControls, "Controls", "UIInputDevice", 0, 0, 2, "UI button prompts",
                 "0 = automatic, 1 = keyboard and mouse prompts, 2 = controller prompts."));
             add(I(Loading, Main, "NavPowerPoolKiB", 4608, 0, 65536, "Pathfinding memory (KiB)",

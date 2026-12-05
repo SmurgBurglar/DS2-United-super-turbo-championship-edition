@@ -7,7 +7,7 @@ namespace native_settings {
 #include "options.inc"
 
 constexpr int kVisualsRows = 7, kControlsRows = 8;
-constexpr int kExtraMovieSlots = 2;   // tools/build_settings_menus.py
+constexpr int kVisualsMovieExtra = 2, kControlsMovieExtra = 3;   // tools/build_settings_menus.py
 constexpr uintptr_t kIteratorOffset = 0x5C;
 constexpr uintptr_t kScreenNameOffset = 0x1A2;
 constexpr uintptr_t kRowListOffset = 0x220;
@@ -48,7 +48,8 @@ settings_viewport::Window WindowFor(uintptr_t iterator) {
     if (!stock) return {};
     const auto& rows = *reinterpret_cast<const RowList*>(screen + kRowListOffset);
     if (rows.count <= stock || rows.count > rows.capacity || rows.count != rows.navigationCount) return {};
-    const int slots = stock + (gamemode::native::SettingsMenuExpanded() ? kExtraMovieSlots : 0);
+    const int extra = stock == kVisualsRows ? kVisualsMovieExtra : kControlsMovieExtra;
+    const int slots = stock + (gamemode::native::SettingsMenuExpanded() ? extra : 0);
     const int selected = *reinterpret_cast<const int*>(iterator + kIteratorSelection);
     return settings_viewport::AtSelection(rows.count, slots, selected);
 }

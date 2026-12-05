@@ -1,6 +1,33 @@
 // Dead Space 2 United by Richard Hafer.
 #include "settings/viewport.h"
+#include "settings/quick_turn.h"
 #include <cassert>
+
+void CheckQuickTurn() {
+    using namespace settings_quick_turn;
+    assert(ReadMode(0) == Mode::Off);
+    assert(ReadMode(1) == Mode::Directional && ReadMode(360) == Mode::Directional);
+    assert(ReadMode(180) == Mode::HalfTurn && ReadMode(90) == Mode::Snap90 && ReadMode(45) == Mode::Snap45);
+    assert(ReadMode(22) == Mode::Off);
+    const float yaw = kPi * 27.0f / 180.0f;
+    const float right = std::sin(yaw), forward = std::cos(yaw);
+    assert(std::fabs(Yaw(Mode::Directional, right, forward) - yaw) < 0.001f);
+    assert(Yaw(Mode::HalfTurn, right, forward) == kPi);
+    assert(Yaw(Mode::HalfTurn, 0.0f, 0.0f) == 0.0f);
+    assert(Yaw(Mode::Snap90, right, forward) == 0.0f);
+    assert(Yaw(Mode::Snap90, -1.0f, 0.1f) == -kPi / 2.0f);
+    assert(Yaw(Mode::Snap45, right, forward) == kPi / 4.0f);
+
+    constexpr uint16_t run = 0x800, use = 0x20;
+    assert(ButtonMask(ReadTrigger(0), run, use) == run);
+    assert(ButtonMask(ReadTrigger(1), run, use) == use);
+    assert(ButtonMask(ReadTrigger(2), run, use) == (run | use));
+    assert(Pressed(run | use, run));
+    assert(Pressed(run | use, use));
+    assert(!Pressed(run | use, run | use));
+    assert(!Pressed(use, run | use));
+    assert(Pressed(use, 0));
+}
 
 int main() {
     using settings_viewport::AtSelection;
@@ -16,9 +43,9 @@ int main() {
     const auto controls = AtSelection(10, 8, 9);
     assert(controls.first == 2 && controls.Row(7) == 9);
     assert(AtSelection(10, 8, -1).first == 0);
-    const auto extendedControls = AtSelection(10, 10, 9);
+    const auto extendedControls = AtSelection(11, 11, 10);
     assert(extendedControls.first == 0 && extendedControls.Row(7) == 7);
-    assert(extendedControls.Slot(8) == 8 && extendedControls.Slot(9) == 9);
+    assert(extendedControls.Slot(8) == 8 && extendedControls.Slot(9) == 9 && extendedControls.Slot(10) == 10);
     const auto extendedVisuals = AtSelection(9, 9, 8);
     assert(extendedVisuals.first == 0 && extendedVisuals.Slot(8) == 8);
 
@@ -32,4 +59,5 @@ int main() {
             }
         }
     }
+    CheckQuickTurn();
 }

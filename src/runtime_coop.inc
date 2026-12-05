@@ -8,6 +8,7 @@
 #include <intrin.h>
 #include <atomic>
 #include <cmath>
+#include "settings/quick_turn.h"
 #include "coop_peer_readiness.h"
 #include "coop_local_lifecycle.h"
 #include "coop_save_policy.h"
@@ -4142,7 +4143,7 @@ void Poll() {
     necro::PollGuarded();   // play as a necromorph: pool, MPLevelSettings, slot-0 hand-over on the key
     catchup::Poll();
     bot::Tick();   // the companion bot: spawn, senses, brain, pad
-    if (player_controls::quickTurn) bot_aim::Tick(GetTickCount());
+    if (player_controls::QuickTurnEnabled()) bot_aim::Tick(GetTickCount());
     botnet::Tick();   // the host's bots registered with the session, so the partners see them
     botnet::SendLoadouts(GetTickCount());   // and the guns they carry, so their ghosts hold them
     botnet::SendBotSuits(GetTickCount());   // and the suits they wear

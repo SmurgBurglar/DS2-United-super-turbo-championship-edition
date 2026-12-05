@@ -1,7 +1,7 @@
 // Dead Space 2 United by Richard Hafer.
 // Included by native_menu.inc within native_settings.
 
-enum Setting { FrameCap, IndependentRate, QuickTurn, PromptDevice, SettingCount };
+enum Setting { FrameCap, IndependentRate, QuickTurn, QuickTurnButton, PromptDevice, SettingCount };
 
 constexpr int kFrameRates[] = {0, 30, 60, 90, 120, 144, 165, 180, 200, 240};
 const char* const kOnOff[] = {"Off", "On"};
@@ -18,7 +18,8 @@ struct Option {
 constexpr Option kOptions[] = {
     {"Frame Rate Cap (Restart)", "DS2Randomizer", "FpsCap", 60, 240, true},
     {"Independent FPS (Restart)", "Display", "IndependentFrameRate", 0, 1, true},
-    {"Aimed Quick Turn (Restart)", "Controls", "QuickTurn", 0, 1, false},
+    {"Aimed Quick Turn (Restart)", "Controls", "QuickTurn", 0, 4, false},
+    {"Quick Turn Button (Restart)", "Controls", "QuickTurnButton", 0, 2, false},
     {"UI Button Prompts", "Controls", "UIInputDevice", 0, 2, false}
 };
 
@@ -57,8 +58,12 @@ template<Setting setting>
 const char* __cdecl DisplayValue(void*, int, int) {
     if constexpr (setting == FrameCap) {
         return fpsText;
-    } else if constexpr (setting == IndependentRate || setting == QuickTurn) {
+    } else if constexpr (setting == IndependentRate) {
         return kOnOff[values[setting]];
+    } else if constexpr (setting == QuickTurn) {
+        return settings_quick_turn::kModeLabels[values[setting]];
+    } else if constexpr (setting == QuickTurnButton) {
+        return settings_quick_turn::kTriggerLabels[values[setting]];
     } else {
         return promptHookReady ? kDevices[values[setting]] : "Unavailable";
     }
@@ -85,8 +90,9 @@ void __cdecl ChangeValue(void* descriptor, int, int direction) {
     const int old = values[setting];
     const int next = setting == FrameCap ? NextFrameRate(old, left)
                                         : (old + (left ? option.maximum : 1)) % (option.maximum + 1);
+    const int saved = setting == QuickTurn ? settings_quick_turn::kModes[next] : next;
     char value[12];
-    std::snprintf(value, sizeof(value), "%d", next);
+    std::snprintf(value, sizeof(value), "%d", saved);
     if (!WritePrivateProfileStringA(option.section, option.key, value, Path(option))) {
         gate::Event("native settings: failed to save %s (Win32 error %lu)", option.key, GetLastError());
         return;
@@ -96,7 +102,7 @@ void __cdecl ChangeValue(void* descriptor, int, int direction) {
     if constexpr (setting == PromptDevice) promptDevice.store(next, std::memory_order_relaxed);
     auto* row = reinterpret_cast<Row*>(static_cast<uint8_t*>(descriptor) - 0x28);
     row->value = next;
-    gate::Event("native settings: %s=%d", option.key, next);
+    gate::Event("native settings: %s=%d", option.key, saved);
 }
 
 template<Setting setting>
@@ -110,7 +116,7 @@ void SetRow(Row& row) {
 
 using RowSetup = void (*)(Row&);
 constexpr RowSetup kVisualsOptions[] = {SetRow<FrameCap>, SetRow<IndependentRate>};
-constexpr RowSetup kControlsOptions[] = {SetRow<QuickTurn>, SetRow<PromptDevice>};
+constexpr RowSetup kControlsOptions[] = {SetRow<QuickTurn>, SetRow<QuickTurnButton>, SetRow<PromptDevice>};
 
 void LoadOptions(const std::string& ini, const std::string& randomizerIni) {
     unitedPath = ini;
@@ -118,7 +124,9 @@ void LoadOptions(const std::string& ini, const std::string& randomizerIni) {
     for (int i = 0; i < SettingCount; ++i) {
         const auto& option = kOptions[i];
         const auto value = static_cast<int>(GetPrivateProfileIntA(option.section, option.key, option.fallback, Path(option)));
-        values[i] = std::clamp(value, 0, option.maximum);
+        if (i == QuickTurn) values[i] = static_cast<int>(settings_quick_turn::ReadMode(value));
+        else if (i == QuickTurnButton) values[i] = static_cast<int>(settings_quick_turn::ReadTrigger(value));
+        else values[i] = std::clamp(value, 0, option.maximum);
     }
     if (values[FrameCap] && values[FrameCap] < 30) values[FrameCap] = 30;
     FormatFrameRate();

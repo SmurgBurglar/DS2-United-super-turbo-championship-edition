@@ -164,11 +164,11 @@ volatile LONG redirecting = 0, screen = 0, lastRows = -1, difficultySteps = 0, r
 safetyhook::InlineHook openHook;
 struct SettingsArchive { const char* stockPath; const char* expandedPath; bool optional; };
 constexpr SettingsArchive kSettingsArchives[] = {
-    {"frontend\\frontend.str", "randomizer\\ds2settings_frontend.str", false},
-    {"global_assets\\global_assets.str", "randomizer\\ds2settings_global.str", false},
-    {"randomizer\\ds2coop_frontend.str", "randomizer\\ds2settings_frontend_red.str", true},
-    {"randomizer\\ds2coop_frontend_stock.str", "randomizer\\ds2settings_frontend_stock.str", true},
-    {"randomizer\\ds2coop_global_assets.str", "randomizer\\ds2settings_global_red.str", true}
+    {"frontend\\frontend.str", "randomizer\\ds2settings2_frontend.str", false},
+    {"global_assets\\global_assets.str", "randomizer\\ds2settings2_global.str", false},
+    {"randomizer\\ds2coop_frontend.str", "randomizer\\ds2settings2_frontend_red.str", true},
+    {"randomizer\\ds2coop_frontend_stock.str", "randomizer\\ds2settings2_frontend_stock.str", true},
+    {"randomizer\\ds2coop_global_assets.str", "randomizer\\ds2settings2_global_red.str", true}
 };
 bool settingsArchivesReady = false;
 bool SettingsMenuExpanded() { return settingsArchivesReady && static_cast<bool>(openHook); }

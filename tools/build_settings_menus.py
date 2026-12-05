@@ -12,15 +12,14 @@ import frontend_str as fs
 import mp20_third_row as apt_ops
 
 MOVIES = {
-    "pc06videohuman.apx": (7, "m3"),
-    "pc07controlshuman.apx": (8, "m6"),
+    "pc06videohuman.apx": (7, "m3", 2),
+    "pc07controlshuman.apx": (8, "m6", 3),
 }
-EXTRA_ROWS = 2
-MARKER = "DS2United:settings-rows-v1"
+MARKER = "DS2United:settings-rows-v2"
 GLOBAL = r"global_assets\global_assets.str"
 
 
-def extend_init(apt, cons, stock_rows):
+def extend_init(apt, cons, stock_rows, extra_rows):
     frame = apt.frames_of(apt.movie)[0]
     (item,) = [item for item in apt.items_of(frame)
                if apt.u32(item) == 1 and apt.d[apt.u32(item + 4)] == 0x88]
@@ -41,12 +40,12 @@ def extend_init(apt, cons, stock_rows):
     if len(count) != 1 or count[0][1] != ("int", stock_rows):
         raise ValueError("unexpected InitMenu row count")
 
-    highest = cons.add(apt_ops.STRING, f"m{stock_rows + EXTRA_ROWS - 1}")
+    highest = cons.add(apt_ops.STRING, f"m{stock_rows + extra_rows - 1}")
     struct.pack_into("<I", apt.d, first + 8, highest)
-    cons.items[count[0][0]] = [apt_ops.INT, stock_rows + EXTRA_ROWS]
+    cons.items[count[0][0]] = [apt_ops.INT, stock_rows + extra_rows]
     extra_code = bytearray()
     names = [cons.add(apt_ops.STRING, f"m{index}")
-             for index in range(stock_rows + EXTRA_ROWS - 2, stock_rows - 1, -1)]
+             for index in range(stock_rows + extra_rows - 2, stock_rows - 1, -1)]
     for entry in (*names, head[-1][0]):
         register = cons.add(apt_ops.REGISTER, 1)
         operands = apt.alloc(struct.pack("<II", register, entry))
@@ -71,7 +70,7 @@ def extend_init(apt, cons, stock_rows):
     return apt.u32(item + 4)
 
 
-def extend_movie(data, stock_rows, template):
+def extend_movie(data, stock_rows, template, extra_rows):
     chunks = ax.parse_apx(data)
     ia, ic = ax.chunk(chunks, b"apti"), ax.chunk(chunks, b"cons")
     apt = ax.Apt(chunks[ia][1], chunks[ic][1])
@@ -112,27 +111,45 @@ def extend_movie(data, stock_rows, template):
               if name == "bottomBracket" or name.startswith("btn_")}
     for _, item in placements:
         if apt.i32(item + 8) in footer and apt.u32(item + 4) & 4:
-            struct.pack_into("<f", apt.d, item + 36, apt.f32(item + 36) + EXTRA_ROWS * pitch)
+            struct.pack_into("<f", apt.d, item + 36, apt.f32(item + 36) + extra_rows * pitch)
     (level_depth,) = {apt.i32(item + 8) for _, item in apt_ops.placements(apt, apt.movie)
                       if apt.u32(item + 52) and apt.s(apt.u32(item + 52)) == "level1"}
     for _, item in apt_ops.placements(apt, apt.movie):
         if apt.i32(item + 8) == level_depth and apt.u32(item + 4) & 4:
-            struct.pack_into("<f", apt.d, item + 36, apt.f32(item + 36) - pitch)
+            struct.pack_into("<f", apt.d, item + 36, apt.f32(item + 36) - extra_rows * pitch / 2)
 
-    new_items = apt.items_of(frames[0])
     depths = [depth for depth in range(apt.i32(last + 8) + 1, apt.i32(previous + 8))
-              if depth not in used_depths][:EXTRA_ROWS]
-    if len(depths) != EXTRA_ROWS:
+              if depth not in used_depths][:extra_rows]
+    if len(depths) != extra_rows:
         raise ValueError("the settings row layer has no free depths")
-    insert_at = new_items.index(last) + 1
-    for i, depth in enumerate(depths):
-        place = bytearray(apt.place_copy(source, name=f"m{stock_rows + i}"))
-        struct.pack_into("<i", place, 8, depth)
-        struct.pack_into("<f", place, 36, bottom + pitch * (i + 1))
-        new_items.insert(insert_at + i, apt.alloc(bytes(place)))
-    frames[0] = (len(new_items), apt.alloc(struct.pack(f"<{len(new_items)}I", *new_items)))
+    donor_depth = apt.i32(source + 8)
+    donor_y = apt.f32(source + 36)
+    visible_animation = False
+    for frame_number, frame in enumerate(frames):
+        original = apt.items_of(frame)
+        updated = []
+        for item in original:
+            updated.append(item)
+            if apt.u32(item) != 3 or apt.i32(item + 8) != donor_depth:
+                continue
+            # The stock rows begin transparent. Copy the donor's later color
+            # updates as well as its initial place, including its hover layer.
+            flags = apt.u32(item + 4)
+            visible_animation |= frame_number > 0 and bool(flags & 8)
+            for i, depth in enumerate(depths):
+                name = f"m{stock_rows + i}" if flags & 0x20 else None
+                place = bytearray(apt.place_copy(item, name=name))
+                struct.pack_into("<i", place, 8, depth)
+                if flags & 4:
+                    shifted_y = apt.f32(item + 36) + bottom + pitch * (i + 1) - donor_y
+                    struct.pack_into("<f", place, 36, shifted_y)
+                updated.append(apt.alloc(bytes(place)))
+        if updated != original:
+            frames[frame_number] = (len(updated), apt.alloc(struct.pack(f"<{len(updated)}I", *updated)))
+    if not visible_animation:
+        raise ValueError("the row template has no visibility animation")
     apt.set_frames(menu, frames)
-    init = extend_init(apt, cons, stock_rows)
+    init = extend_init(apt, cons, stock_rows, extra_rows)
     apt.string(MARKER)
     problems = set(apt.check(geos)) - baseline
     if problems:
@@ -148,7 +165,7 @@ def extend_movie(data, stock_rows, template):
     clips = [value for _, op, arg in ops if op == "PushData"
              for _, (kind, value) in arg[1]
              if kind in ("name", "str") and value.startswith("m") and value[1:].isdigit()]
-    if clips != [f"m{i}" for i in reversed(range(stock_rows + EXTRA_ROWS))]:
+    if clips != [f"m{i}" for i in reversed(range(stock_rows + extra_rows))]:
         raise ValueError(f"invalid InitMenu clip order: {clips}")
     return ax.build_apx(chunks)
 
@@ -204,7 +221,7 @@ def main():
     if not args.check:
         folder.mkdir(exist_ok=True)
         for name, out in outputs.items():
-            path = folder / f"ds2settings_{name}.str"
+            path = folder / f"ds2settings2_{name}.str"
             temp = path.with_suffix(".tmp")
             temp.write_bytes(out)
             temp.replace(path)
