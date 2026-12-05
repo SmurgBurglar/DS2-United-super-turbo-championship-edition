@@ -3560,6 +3560,7 @@ bool OnBytes(const void* data, int size, unsigned slot, DWORD now) {
 namespace shop { bool HoldsKey(int vk, coop_shop::Guard who); }   // runtime_coop_shop.inc: the open shop owns the numpad
 namespace versus { void CreditBotKill(unsigned bot, uint64_t ref, uint16_t flags, DWORD ageMs); }   // runtime_coop_versus.inc
 namespace buffs { namespace pick { bool BeginProbe(void* sm); void EndProbe(); } }
+namespace buffs { namespace superk { bool BeginWholeGrab(void* sm, coop_bot::Vec3& point); void FinishWholeGrab(void* sm); } }
 #include "runtime_coop_bot.inc"
 
 #include "settings/player_controls.inc"

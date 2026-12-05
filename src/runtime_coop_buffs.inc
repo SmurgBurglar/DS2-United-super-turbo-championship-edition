@@ -1711,7 +1711,7 @@ namespace superk { void Install(const std::string& file); bool GrabLivingOn(); }
 namespace repel { void Install(const std::string& file); }    // below: Repellant (0.222)
 namespace fxprobe { void Install(FILE* log, const std::string& ini); void Tick(DWORD now); }
 namespace skcolor { void Install(FILE* log, const std::string& file); void Reread(const std::string& file); }   // below: red kinesis under Super Kinesis (0.1.3.238)   // below: the effect probe (0.1.3.234)
-namespace pick { void Install(FILE* log, const std::string& file); bool ProbeActive(); }   // below: what kinesis takes
+namespace pick { void Install(FILE* log, const std::string& file); bool ProbeActive(); bool WholeGrabReady(); }   // below: what kinesis takes
 namespace cystmine { void Install(const std::string& ini); void Tick(DWORD now); }   // below: the cyst mine probe (0.1.3.240)
 namespace hide { void InstallLocalPlayer(FILE* log); }   // below: See No Evil keeps Isaac the local player
 bool chaosBrawl = true;   // [Buffs] ChaosBrawl (ChaosBrawlTick, below)
@@ -3452,310 +3452,182 @@ bool GrabLikely(uint32_t me, uint32_t enemy, coop_bot::EnemyKind kind, float dis
                     KindName(kind), enemy, distance, blocker, blockerVt - static_cast<uint32_t>(base), blockerAt, blockerOff);
     return false;
 }
-// The retail cast can miss an animated NPC's bodies. Acquire the host's alive
-// actor first, then transfer the hold to its native ragdoll if small kills are on.
-constexpr float kLiveHoldTimeScale = 0.001f;
-constexpr uint32_t kLiveStepMs = 16, kLiveFlightMs = 650, kRagdollWaitMs = 750;
-enum class CarryPhase { Animated, AwaitRagdoll, Ragdoll };
-struct LiveCarry {
+// Let the game's Kinesis machine own the hold and throw. Until it accepts
+// the target we only queue a grab, without driving an enemy's transform.
+struct WholeGrab {
     uint32_t actor = 0, owner = 0, vtable = 0, guid[4]{};
-    uint32_t stepAt = 0, flightAt = 0;
-    uint32_t deathAt = 0, anchor = 0;
-    float savedScale = 1.0f;
+    uint32_t machine = 0, body = 0;
+    DWORD readyAt = 0, expiresAt = 0;
+    unsigned checks = 0, allowed = 0;
+    bool pulsing = false, ragdoll = false;
     coop_bot::EnemyKind kind = coop_bot::EnemyKind::Unknown;
-    coop_bot::Vec3 pos{}, velocity{};
-    uint16_t buttons = 0;
-    CarryPhase phase = CarryPhase::Animated;
-    bool flying = false, fire = false;
+    coop_bot::Vec3 point{};
 };
-LiveCarry liveCarry;
-bool liveGrabDown = false;
+WholeGrab wholeGrab;
+bool liveGrabDown = false, suppressHeldFire = false;
 
 bool LiveKind(coop_bot::EnemyKind kind) {
     return kind == coop_bot::EnemyKind::Pack || kind == coop_bot::EnemyKind::TubeBeetle;
 }
-bool LiveIdentity() {
+bool WholeGrabIdentity() {
     uint32_t vt = 0, guid[4]{};
-    return liveCarry.actor && Read(liveCarry.actor, &vt, 4) && vt == liveCarry.vtable &&
-           Read(liveCarry.actor + 0x24, guid, sizeof(guid)) && std::memcmp(guid, liveCarry.guid, sizeof(guid)) == 0;
+    return wholeGrab.actor && Read(wholeGrab.actor, &vt, 4) && vt == wholeGrab.vtable &&
+           Read(wholeGrab.actor + 0x24, guid, sizeof(guid)) && std::memcmp(guid, wholeGrab.guid, sizeof(guid)) == 0;
 }
-float LiveHealth(uint32_t actor) {
-    const uint32_t component = hits::FindHealthComponent(actor);
-    float health = 0.0f;
-    return component && Read(component + hits::kHealthCurrent, &health, 4) && std::isfinite(health) ? health : 0.0f;
+void ClearWholeGrab(const char* reason) {
+    if (wholeGrab.actor)
+        gate::Event("super kinesis native: %s %08X %s (eligibility: %u accepted of %u)",
+                    KindName(wholeGrab.kind), wholeGrab.actor, reason, wholeGrab.allowed, wholeGrab.checks);
+    wholeGrab = {};
 }
-bool RestoreLiveTimeScale() {
-    if (liveCarry.phase != CarryPhase::Animated || !LiveIdentity()) return true;
-    float scale = 0.0f;
-    const uint32_t at = liveCarry.actor + bot::kNpcTimeMultiplier;
-    return Read(at, &scale, sizeof(scale)) &&
-           (scale != kLiveHoldTimeScale || WriteBytes(at, &liveCarry.savedScale, sizeof(scale)));
+void CancelLiveCarry() {
+    ClearWholeGrab("cancelled at level change");
+    liveGrabDown = suppressHeldFire = false;
 }
-void EndLiveCarry(const char* reason) {
-    const bool same = LiveIdentity();
-    RestoreLiveTimeScale();
-    gate::Event("super kinesis live: %s %08X released (%s), health=%.1f", KindName(liveCarry.kind), liveCarry.actor, reason,
-                same ? LiveHealth(liveCarry.actor) : 0.0f);
-    liveCarry = {};
+bool WholeGrabMatches(uint32_t entity) {
+    return entity && wholeGrab.actor && (entity == wholeGrab.actor || entity == wholeGrab.actor + 0x10);
 }
-unsigned LiveRagdollBodies(uint32_t* bodies, unsigned capacity) {
+
+// The native cast can miss the animated collision shape. After a kill, use
+// the nearest dynamic joint owned by this NPC as a candidate for its native
+// eligibility check. Never supply a living NPC's animated body this way.
+void FindWholeRagdoll() {
     uint32_t ragdollAt = 0, healthAt = 0, maps = 0, count = 0;
-    if (!bot_sense::ComponentOffsets(liveCarry.actor, liveCarry.vtable, ragdollAt, healthAt)) return 0;
-    const uint32_t ragdoll = bot_sense::ComponentAt(liveCarry.actor, ragdollAt, bot_sense::kRagdollVtableRva);
+    if (!bot_sense::ComponentOffsets(wholeGrab.actor, wholeGrab.vtable, ragdollAt, healthAt)) return;
+    const uint32_t ragdoll = bot_sense::ComponentAt(wholeGrab.actor, ragdollAt, bot_sense::kRagdollVtableRva);
     if (!ragdoll || !Read(ragdoll + bot_sense::kJointMaps, &maps, 4) || !maps ||
-        !Read(ragdoll + bot_sense::kJointMapCount, &count, 4) || count > bot_sense::kMaxJoints) return 0;
-    unsigned n = 0;
-    for (uint32_t joint = 0; joint < count && n < capacity; ++joint) {
+        !Read(ragdoll + bot_sense::kJointMapCount, &count, 4) || count > bot_sense::kMaxJoints) return;
+    auto torso = wholeGrab.point;
+    float nearest = 2.5f;
+    for (uint32_t joint = 0; joint < count; ++joint) {
         uint32_t body = 0;
         unsigned char motion = 0;
+        coop_bot::Vec3 at{};
         if (!Read(maps + joint * bot_sense::kJointMapSize + bot_sense::kJointBody, &body, 4) || !body ||
             !Read(body + tk::kBodyMotionType, &motion, 1) || !motion || motion >= tk::kMotionKeyframed ||
-            std::find(bodies, bodies + n, body) != bodies + n) continue;
-        bodies[n++] = body;
-    }
-    return n;
-}
-bool RagdollPosition(uint32_t body, coop_bot::Vec3& at) {
-    return Read(body + tk::kBodyPos, &at, sizeof(at)) && std::isfinite(at.x) && std::isfinite(at.y) && std::isfinite(at.z);
-}
-bool UpdateRagdollAnchor(const uint32_t* bodies, unsigned n) {
-    if (liveCarry.anchor) {
-        return std::find(bodies, bodies + n, liveCarry.anchor) != bodies + n && RagdollPosition(liveCarry.anchor, liveCarry.pos);
-    }
-    const coop_bot::Vec3 torso{liveCarry.pos.x, liveCarry.pos.y + 0.35f, liveCarry.pos.z};
-    float nearest = 2.5f;
-    coop_bot::Vec3 best{};
-    for (unsigned i = 0; i < n; ++i) {
-        coop_bot::Vec3 at{};
-        if (!RagdollPosition(bodies[i], at)) continue;
+            !WholeGrabMatches(bot::EntityOfBody(body)) ||
+            !Read(body + tk::kBodyPos, &at, sizeof(at)) ||
+            !std::isfinite(at.x) || !std::isfinite(at.y) || !std::isfinite(at.z)) continue;
         const float distance = coop_bot::Distance(at, torso);
         if (distance >= nearest) continue;
         nearest = distance;
-        best = at;
-        liveCarry.anchor = bodies[i];
+        wholeGrab.body = body;
+        wholeGrab.point = at;
     }
-    if (!liveCarry.anchor) return false;
-    liveCarry.pos = best;
-    liveCarry.phase = CarryPhase::Ragdoll;
-    gate::Event("super kinesis live: holding %s ragdoll %08X, body=%08X joints=%u",
-                KindName(liveCarry.kind), liveCarry.actor, liveCarry.anchor, n);
-    return true;
 }
-bool KillForRagdoll(uint32_t now) {
-    const uint32_t health = hits::FindHealthComponent(liveCarry.actor);
-    float before = 0.0f, after = 0.0f;
-    if (!RestoreLiveTimeScale() || !health || !Read(health + hits::kHealthCurrent, &before, sizeof(before)) ||
-        !std::isfinite(before) || before <= 0.0f ||
-        !hits::CallSetHealth(health, 0.0f)) return false;
-    liveCarry.phase = CarryPhase::AwaitRagdoll;
-    liveCarry.deathAt = now;
-    if (LiveIdentity() && Read(health + hits::kHealthCurrent, &after, sizeof(after)) && after <= 0.0f) {
-        InterlockedIncrement(&killed);
-        killstats::Note(liveCarry.owner, kTkInflictor, liveCarry.actor);
-    }
-    gate::Event("super kinesis live: killed held %s %08X for ragdoll, health before=%.1f",
-                KindName(liveCarry.kind), liveCarry.actor, before);
-    return true;
-}
-void CancelLiveCarry() {
-    if (liveCarry.actor) EndLiveCarry("world closed");
-    liveGrabDown = false;
-}
-bool LiveAim(uint32_t me, coop_bot::Vec3& eye, coop_bot::Vec3& dir) {
+
+bool WholeGrabClear(uint32_t me, uint32_t enemy, const coop_bot::Vec3& point) {
     coop_bot::Vec3 feet{};
-    float yaw = 0.0f, pitch = 0.0f;
-    if (!bot_sense::Pos(me, feet) || !bot::AimAngles(me, bot::kGunAim, yaw, pitch)) return false;
-    eye = bot::CameraEyeOf(feet, 0);
-    dir = bot::Direction(yaw, pitch);
-    uint32_t center = 0;
-    coop_bot::Vec3 point{};
-    if (Read(base + bot::kCenterPointRva, &center, 4) && center &&
-        Read(center + bot::kCenterPoint, &point, sizeof(point))) {
-        const auto offset = coop_bot::Sub(point, eye);
-        const float distance = coop_bot::Length(offset);
-        if (distance > 0.5f && distance < 500.0f) dir = coop_bot::Scale(offset, 1.0f / distance);
-    }
-    return std::isfinite(dir.x) && std::isfinite(dir.y) && std::isfinite(dir.z);
+    if (!bot_sense::Pos(me, feet)) return false;
+    const auto eye = bot::CameraEyeOf(feet, 0);
+    const auto toward = coop_bot::Sub(point, eye);
+    const float distance = coop_bot::Length(toward);
+    if (!std::isfinite(distance)) return false;
+    if (distance <= 0.5f) return true;
+    const auto end = coop_bot::Add(eye, coop_bot::Scale(toward, (distance - 0.25f) / distance));
+    float fraction = 1.0f;
+    uint32_t hit = 0;
+    return bot::CastRay(eye, end, me, fraction, hit) && (fraction >= 0.999f || hit == enemy);
 }
-bool TryLiveGrab(uint32_t me, uint32_t enemy, coop_bot::EnemyKind kind, uint16_t buttons) {
-    if (NetRole() == 2 || tk::LocalHeldBody() || !bot_sense::losReady || LiveHealth(enemy) <= 0.0f) return false;
-    LiveCarry next;
+
+bool TryWholeGrab(uint32_t me, uint32_t enemy, coop_bot::EnemyKind kind, DWORD now) {
+    if (tk::LocalHeldBody() || !bot_sense::losReady || !bot::tkAttackInstalled || !pick::WholeGrabReady()) return false;
+    WholeGrab next;
     next.actor = enemy;
     next.owner = me;
     next.kind = kind;
     if (!Read(enemy, &next.vtable, 4) || !Read(enemy + 0x24, next.guid, sizeof(next.guid)) ||
-        !bot_sense::Pos(enemy, next.pos)) return false;
-    coop_bot::Vec3 eye{}, dir{};
-    if (!LiveAim(me, eye, dir)) return false;
-    auto target = next.pos;
-    target.y += 0.4f;
-    const auto toward = coop_bot::Sub(target, eye);
-    const float distance = coop_bot::Length(toward);
-    if (distance > 0.5f) {
-        const auto end = coop_bot::Add(eye, coop_bot::Scale(toward, (distance - 0.25f) / distance));
-        float fraction = 1.0f;
-        uint32_t hit = 0;
-        if (!bot::CastRay(eye, end, me, fraction, hit) || (fraction < 0.999f && hit != enemy)) return false;
+        !bot_sense::Pos(enemy, next.point)) return false;
+    next.point.y += 0.4f;
+    if (!WholeGrabClear(me, enemy, next.point)) return false;
+    const uint32_t health = hits::FindHealthComponent(enemy);
+    float before = 0.0f;
+    if (!health || !Read(health + hits::kHealthCurrent, &before, sizeof(before)) || !std::isfinite(before) || before <= 0.0f) return false;
+    next.ragdoll = killSmall;
+    if (next.ragdoll) {
+        if (kind == coop_bot::EnemyKind::TubeBeetle) rider::Release(enemy);
+        if (!hits::CallSetHealth(health, 0.0f)) return false;
     }
-    if (kind == coop_bot::EnemyKind::TubeBeetle) rider::Release(enemy);
-    if (!Read(enemy + bot::kNpcTimeMultiplier, &next.savedScale, sizeof(next.savedScale)) ||
-        !std::isfinite(next.savedScale) || next.savedScale <= kLiveHoldTimeScale) return false;
-    if (!WriteBytes(enemy + bot::kNpcTimeMultiplier, &kLiveHoldTimeScale, sizeof(kLiveHoldTimeScale))) return false;
-    next.stepAt = turret::SimMs();
-    next.buttons = buttons;
-    liveCarry = next;
-    gate::Event("super kinesis live: grabbed %s %08X alive, health=%.1f role=%s", KindName(kind), enemy, LiveHealth(enemy),
-                NetRole() == 1 ? "host" : "solo");
+    next.readyAt = now + (next.ragdoll ? grabDelayMs : 0);
+    next.expiresAt = next.readyAt + 750;
+    wholeGrab = next;
+    if (next.ragdoll && WholeGrabIdentity()) {
+        float after = 0.0f;
+        if (Read(health + hits::kHealthCurrent, &after, sizeof(after)) && after <= 0.0f) {
+            InterlockedIncrement(&killed);
+            killstats::Note(me, kTkInflictor, enemy);
+        }
+    }
+    gate::Event("super kinesis native: queued %s %08X for %s grab", KindName(kind), enemy, next.ragdoll ? "ragdoll" : "living");
     return true;
+}
+bool BeginWholeGrab(void* sm, coop_bot::Vec3& point) {
+    uint32_t owner = 0;
+    if (!wholeGrab.pulsing || !WholeGrabIdentity() ||
+        !Read(reinterpret_cast<uintptr_t>(sm) + tk::kSmOwner, &owner, 4) || owner != wholeGrab.owner) return false;
+    wholeGrab.machine = reinterpret_cast<uint32_t>(sm);
+    if (wholeGrab.ragdoll) FindWholeRagdoll();
+    if (wholeGrab.body && !WholeGrabClear(owner, wholeGrab.actor, wholeGrab.point)) wholeGrab.body = 0;
+    point = wholeGrab.point;
+    StretchReach(sm, point);
+    return true;
+}
+void FinishWholeGrab(void* sm) {
+    if (wholeGrab.machine != reinterpret_cast<uint32_t>(sm)) return;
+    uint32_t target = 0, body = 0;
+    const auto machine = wholeGrab.machine;
+    const bool held = Read(machine + tk::kSmTarget, &target, 4) && target >= 0x10010 && WholeGrabMatches(target - 0x10) &&
+                      Read(machine + tk::kSmBody, &body, 4) && body;
+    ClearWholeGrab(held ? "attached by the native Kinesis machine" : "rejected by the native Kinesis machine");
+    ReachTick();
 }
 void FilterLiveButtons() {
     const uint32_t slot = OwnSlot();
     uint16_t raw = 0;
-    if (!slot || !Read(slot + 0x10, &raw, sizeof(raw))) { liveGrabDown = false; return; }
-    const bool grab = (raw & kMedpackBit) && (raw & kAimBit);
+    if (!slot || !Read(slot + 0x10, &raw, sizeof(raw))) {
+        liveGrabDown = suppressHeldFire = false;
+        ClearWholeGrab("cancelled with no controller");
+        return;
+    }
+    const bool aiming = (raw & kAimBit) != 0;
+    const bool grab = aiming && (raw & kMedpackBit);
     const bool newGrab = grab && !liveGrabDown;
     liveGrabDown = grab;
+    if (!(raw & bot::kFire)) suppressHeldFire = false;
     const uint32_t me = LocalCampaignPlayer();
-    if (!liveCarry.actor && newGrab && me && !regrabStep && !pick::ProbeActive() && GrabLivingOn() && zoneCheat < 0 &&
-        NetRole() != 2 && focusrate::GameSees() && !streams::curtain::HoldsInput() && !cutscene::Following() &&
-        On(survival_buffs::kSuperKinesis)) {
+    const DWORD now = GetTickCount();
+    const bool canGrab = me && aiming && NetRole() != 2 && inLevel && !LevelChangePending() &&
+                         focusrate::GameSees() && !streams::curtain::HoldsInput() && !cutscene::SequenceRunningNow() &&
+                         !cutscene::Following() && !pick::ProbeActive() && On(survival_buffs::kSuperKinesis);
+    const bool alreadyPending = wholeGrab.actor != 0;
+    if (alreadyPending && (!canGrab || me != wholeGrab.owner || !WholeGrabIdentity() || tk::LocalHeldBody()))
+        ClearWholeGrab("cancelled before attachment");
+    if (wholeGrab.actor && static_cast<LONG>(now - wholeGrab.expiresAt) >= 0)
+        ClearWholeGrab("expired before attachment");
+    if (!alreadyPending && newGrab && canGrab && !regrabStep && GrabLivingOn() && zoneCheat < 0) {
         coop_bot::EnemyKind kind = coop_bot::EnemyKind::Unknown;
         float distance = 0.0f;
         const uint32_t enemy = Target(me, kind, distance);
-        if (enemy && LiveKind(kind) && !TryLiveGrab(me, enemy, kind, raw) && InterlockedIncrement(&pressLines) <= 300)
-            gate::Event("super kinesis live: could not carry %s %08X (native held=%d, cast=%d)", KindName(kind), enemy,
-                        tk::LocalHeldBody() != 0, bot_sense::losReady);
+        if (enemy && LiveKind(kind)) TryWholeGrab(me, enemy, kind, now);
     }
-    if (!liveCarry.actor || liveCarry.flying || me != liveCarry.owner || !LiveIdentity()) return;
-    const uint16_t pressed = static_cast<uint16_t>(raw & ~liveCarry.buttons);
-    liveCarry.buttons = raw;
-    if (!(raw & kAimBit)) return;
-    const uint16_t masked = static_cast<uint16_t>(raw & ~(bot::kFire | kMedpackBit));
-    if (raw == masked || !WriteBytes(slot + 0x10, &masked, sizeof(masked))) return;
-    if (pressed & bot::kFire) liveCarry.fire = true;
-}
-void TickHeldRagdoll(uint32_t me, uint32_t now) {
-    if (liveCarry.phase == CarryPhase::AwaitRagdoll && LiveHealth(liveCarry.actor) > 0.0f) {
-        if (now - liveCarry.deathAt >= kRagdollWaitMs) EndLiveCarry("enemy stayed alive");
-        return;
-    }
-    uint32_t bodies[bot_sense::kMaxJoints]{};
-    const unsigned n = LiveRagdollBodies(bodies, static_cast<unsigned>(std::size(bodies)));
-    if (!UpdateRagdollAnchor(bodies, n)) {
-        if (liveCarry.phase == CarryPhase::Ragdoll || now - liveCarry.deathAt >= kRagdollWaitMs) EndLiveCarry("ragdoll body unavailable");
-        return;
-    }
-    coop_bot::Vec3 eye{}, direction{};
-    if (!LiveAim(me, eye, direction)) {
-        EndLiveCarry("aim unavailable");
-        return;
-    }
-    if (liveCarry.fire) {
-        const auto velocity = coop_bot::Scale(direction, 18.0f);
-        const float linear[3] = {velocity.x, velocity.y, velocity.z};
-        unsigned launched = 0;
-        for (unsigned i = 0; i < n; ++i)
-            if (tk::SetRagdollLinearVelocity(bodies[i], linear)) ++launched;
-        gate::Event("super kinesis live: threw %s ragdoll %08X, joints launched=%u",
-                    KindName(liveCarry.kind), liveCarry.actor, launched);
-        EndLiveCarry(launched ? "ragdoll thrown" : "ragdoll launch refused");
-        return;
-    }
-    auto goal = coop_bot::Add(eye, coop_bot::Scale(direction, 2.6f));
-    goal.y -= 0.25f;
-    auto delta = coop_bot::Sub(goal, liveCarry.pos);
-    float distance = coop_bot::Length(delta);
-    if (distance > 0.02f) {
-        float fraction = 1.0f;
-        uint32_t hit = 0;
-        if (!bot::CastRay(liveCarry.pos, goal, liveCarry.actor, fraction, hit)) {
-            EndLiveCarry("ragdoll collision query failed");
-            return;
+    // Preserve a clean fire edge after the result. The press during the handoff
+    // is consumed even if the native attack is refused or aim is released.
+    if ((alreadyPending || wholeGrab.actor) && (raw & bot::kFire)) suppressHeldFire = true;
+    uint16_t masked = suppressHeldFire ? static_cast<uint16_t>(raw & ~bot::kFire) : raw;
+    if (wholeGrab.actor) {
+        const bool neutral = !alreadyPending;
+        bool ready = !neutral && static_cast<LONG>(now - wholeGrab.readyAt) >= 0;
+        if (ready && wholeGrab.ragdoll) {
+            const uint32_t hc = hits::FindHealthComponent(wholeGrab.actor);
+            float health = 0.0f;
+            ready = hc && Read(hc + hits::kHealthCurrent, &health, sizeof(health)) && health <= 0.0f;
         }
-        if (fraction < 0.999f) {
-            delta = coop_bot::Scale(delta, std::max(0.0f, fraction - 0.15f / distance));
-            distance = coop_bot::Length(delta);
-        }
+        wholeGrab.pulsing = ready;
+        masked = ready ? static_cast<uint16_t>(masked | kMedpackBit) : static_cast<uint16_t>(masked & ~kMedpackBit);
+    } else if (alreadyPending) {
+        masked = static_cast<uint16_t>(masked & ~kMedpackBit);
     }
-    // Pull only the anchor during the hold, leaving rotation and the other joints to Havok.
-    const auto velocity = coop_bot::Scale(delta, distance > 2.0f ? 24.0f / distance : 12.0f);
-    const float linear[3] = {velocity.x, velocity.y, velocity.z};
-    if (!tk::SetRagdollLinearVelocity(liveCarry.anchor, linear)) EndLiveCarry("ragdoll movement refused");
-}
-bool TickLiveCarry(uint32_t me, uint16_t buttons) {
-    if (!liveCarry.actor) return false;
-    if (me != liveCarry.owner || NetRole() == 2 || !LiveIdentity() ||
-        LiveHealth(me) <= 0.0f || pick::ProbeActive() || !On(survival_buffs::kSuperKinesis)) {
-        EndLiveCarry("carry ended");
-        return true;
-    }
-    if (!liveCarry.flying && (!(buttons & kAimBit) || !focusrate::GameSees())) {
-        EndLiveCarry("dropped");
-        return true;
-    }
-    const uint32_t now = turret::SimMs();
-    const uint32_t elapsed = now - liveCarry.stepAt;
-    if (elapsed < kLiveStepMs) return true;
-    liveCarry.stepAt = now;
-    if (liveCarry.phase != CarryPhase::Animated) {
-        TickHeldRagdoll(me, now);
-        return true;
-    }
-    float scale = 0.0f;
-    if (LiveHealth(liveCarry.actor) <= 0.0f ||
-        !Read(liveCarry.actor + bot::kNpcTimeMultiplier, &scale, sizeof(scale)) || scale != kLiveHoldTimeScale) {
-        EndLiveCarry("enemy state changed");
-        return true;
-    }
-    if (killSmall) {
-        if (!KillForRagdoll(now)) EndLiveCarry("kill for ragdoll refused");
-        return true;
-    }
-    const float dt = static_cast<float>(std::min(elapsed, 50u)) / 1000.0f;
-    coop_bot::Vec3 eye{}, dir{};
-    if (!liveCarry.flying && !LiveAim(me, eye, dir)) {
-        EndLiveCarry("aim unavailable");
-        return true;
-    }
-    if (!liveCarry.flying && liveCarry.fire) {
-        liveCarry.flying = true;
-        liveCarry.flightAt = now;
-        liveCarry.velocity = coop_bot::Scale(dir, 18.0f);
-        gate::Event("super kinesis live: threw %s %08X alive", KindName(liveCarry.kind), liveCarry.actor);
-    }
-    coop_bot::Vec3 target;
-    if (liveCarry.flying) {
-        target = coop_bot::Add(liveCarry.pos, coop_bot::Scale(liveCarry.velocity, dt));
-        liveCarry.velocity.y -= 9.8f * dt;
-    } else {
-        target = coop_bot::Add(eye, coop_bot::Scale(dir, 2.6f));
-        target.y -= 0.35f;
-    }
-    auto step = coop_bot::Sub(target, liveCarry.pos);
-    const float travel = coop_bot::Length(step);
-    if (travel < 0.02f) return true;
-    if (!liveCarry.flying && travel > 24.0f * dt) step = coop_bot::Scale(step, 24.0f * dt / travel);
-    auto from = liveCarry.pos;
-    from.y += 0.24f;
-    float fraction = 1.0f;
-    uint32_t hit = 0;
-    if (!bot::CastRay(from, coop_bot::Add(from, step), liveCarry.actor, fraction, hit)) {
-        EndLiveCarry("collision query failed");
-        return true;
-    }
-    const bool blocked = fraction < 0.999f;
-    if (blocked) {
-        const float length = coop_bot::Length(step);
-        step = coop_bot::Scale(step, std::max(0.0f, fraction - 0.15f / length));
-    }
-    const auto at = coop_bot::Add(liveCarry.pos, step);
-    if (!bot::MoveEntity(liveCarry.actor, at, 0.0f)) {
-        EndLiveCarry("movement refused");
-        return true;
-    }
-    liveCarry.pos = at;
-    if (liveCarry.flying && (blocked || now - liveCarry.flightAt >= kLiveFlightMs)) EndLiveCarry(blocked ? "throw reached obstacle" : "throw ended");
-    return true;
+    if (raw != masked && !WriteBytes(slot + 0x10, &masked, sizeof(masked))) ClearWholeGrab("controller write refused");
 }
 
 void RigScreenProbe() {
@@ -3778,7 +3650,7 @@ void Tick() {
     const uint16_t b = Buttons();
     const bool kinesis = (b & kMedpackBit) && (b & kAimBit) && focusrate::GameSees();
     const bool pressed = press.Pressed(kinesis);
-    if (TickLiveCarry(me, b)) return;
+    if (wholeGrab.actor) return;
     // our own press for the grab after a kill is no new pull
     // 0.216 (the user: "why are there multiple kinesis activations"): the grab's own held buttons
     // read as a new press of his when it ended ("the grab after the kill took the body", then at
@@ -4043,7 +3915,7 @@ void Tick() {
 volatile LONG ownPicksHeld = 0;
 bool PressWillAct(uint32_t me) {
     if (!me || regrabStep || !On(survival_buffs::kSuperKinesis) || (!pull && !killSmall && !GrabLivingOn())) return false;
-    if (liveCarry.actor && !liveCarry.flying) return true;
+    if (wholeGrab.actor) return false;   // the native attack is scoped to the requested target
     coop_bot::EnemyKind kind = coop_bot::EnemyKind::Unknown;
     float distance = 0.0f;
     const uint32_t enemy = Target(me, kind, distance);
@@ -4250,7 +4122,9 @@ bool canisters = true;  // 0.1.3.279 (the user): [Buffs] PreferCanisters: explos
 float bladeDamage = 40.0f, bladeBonus = 1000.0f;
 safetyhook::InlineHook chooseHook, priorityHook;
 safetyhook::InlineHook eligibilityHook;
+safetyhook::MidHook emptyCastHook;
 bool probeReady = false;
+bool WholeGrabReady() { return probeReady; }
 std::atomic<DWORD> probeUntil{0};
 std::atomic<unsigned> probeCasts{0};
 bool ProbeActive() {
@@ -4313,7 +4187,14 @@ void EndProbe() {
     liveProbe.cast = 0;
 }
 bool __cdecl OnEligibility(uint32_t body, bool multiplayer, uint32_t actor) {
+    const bool wholeGrab = superk::wholeGrab.machine != 0;
+    if (wholeGrab && !superk::WholeGrabMatches(body >= 0x10000 ? EntityOfCollidable(body + 0x10) : 0))
+        return false;
     const bool allowed = eligibilityHook.ccall<bool>(body, multiplayer, actor);
+    if (wholeGrab) {
+        ++superk::wholeGrab.checks;
+        if (allowed) ++superk::wholeGrab.allowed;
+    }
     if (LiveProbe& probe = liveProbe; probe.cast) {
         const uint32_t entity = body >= 0x10000 ? EntityOfCollidable(body + 0x10) : 0;
         const bool match = probe.Matches(entity);
@@ -4323,6 +4204,13 @@ bool __cdecl OnEligibility(uint32_t body, bool multiplayer, uint32_t actor) {
                         probe.cast, body, entity, match, ProbeTkComponent(entity), multiplayer, allowed);
     }
     return allowed;
+}
+void OnEmptyPrimaryCast(SafetyHookContext& ctx) {
+    const auto& grab = superk::wholeGrab;
+    // ExecuteAttack still runs the second cast, rechecks native eligibility,
+    // and attaches the body normally if accepted.
+    if (!ctx.eax && grab.machine == ctx.esi && grab.ragdoll && grab.body)
+        ctx.eax = grab.body;
 }
 float __cdecl OnPriority(void* collidable, bool* byAim) {
     float p = priorityHook.ccall<float>(collidable, byAim);
@@ -4426,6 +4314,11 @@ void Install(FILE* log, const std::string& file) {
                                                 reinterpret_cast<void*>(OnChoose), chooseHook);
     probeReady = pickerReady && hook_site::Install(log, "kinesis target eligibility", base + 0x48B390, kEligibilityHead, sizeof(kEligibilityHead),
                                                    reinterpret_cast<void*>(OnEligibility), eligibilityHook);
+    // ExecuteAttack's primary cast returned in EAX, with its machine in ESI.
+    static const unsigned char kPrimaryResult[] = {0x0F, 0x28, 0x44, 0x24, 0x10, 0x8B, 0xF8, 0x0F, 0x29, 0x86, 0xB0, 0, 0, 0};
+    if (probeReady)
+        hook_site::InstallMid(log, "super kinesis native ragdoll candidate", base + 0x4A4977, kPrimaryResult, sizeof(kPrimaryResult),
+                              OnEmptyPrimaryCast, emptyCastHook);
     on = on && pickerReady;
     std::fprintf(log, "buffs: kinesis first takes: blades %s (launch damage >= %.0f), canisters %s (explosive and stasis); +%.0f, on every grab, %s\n", blades ? "yes" : "no", bladeDamage,
                  canisters ? "yes" : "no", bladeBonus, on ? "on" : pickerReady ? "off by config" : "off (hooks missing)");

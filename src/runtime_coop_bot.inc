@@ -5044,6 +5044,12 @@ uint32_t __fastcall OnTkAttack(void* sm, void*) {
         return result;
     }
     Vec3 to{};
+    if (!unit && buffs::superk::BeginWholeGrab(sm, to)) {
+        CenterPointSwap swap(to);
+        const uint32_t result = tkAttackHook.thiscall<uint32_t>(sm);
+        buffs::superk::FinishWholeGrab(sm);
+        return result;
+    }
     if (!unit && humanTkRedirect && humanTkRedirect(sm, to)) {
         CenterPointSwap swap(to);
         return tkAttackHook.thiscall<uint32_t>(sm);
