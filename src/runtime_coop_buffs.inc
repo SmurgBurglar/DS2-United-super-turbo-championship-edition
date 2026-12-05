@@ -3452,17 +3452,20 @@ bool GrabLikely(uint32_t me, uint32_t enemy, coop_bot::EnemyKind kind, float dis
                     KindName(kind), enemy, distance, blocker, blockerVt - static_cast<uint32_t>(base), blockerAt, blockerOff);
     return false;
 }
-// The retail cast can miss an animated NPC's bodies. Carry only the host's
-// living actors, using the entity and controller move already used for riders.
+// The retail cast can miss an animated NPC's bodies. Acquire the host's alive
+// actor first, then transfer the hold to its native ragdoll if small kills are on.
 constexpr float kLiveHoldTimeScale = 0.001f;
-constexpr uint32_t kLiveStepMs = 16, kLiveFlightMs = 650;
+constexpr uint32_t kLiveStepMs = 16, kLiveFlightMs = 650, kRagdollWaitMs = 750;
+enum class CarryPhase { Animated, AwaitRagdoll, Ragdoll };
 struct LiveCarry {
     uint32_t actor = 0, owner = 0, vtable = 0, guid[4]{};
     uint32_t stepAt = 0, flightAt = 0;
+    uint32_t deathAt = 0, anchor = 0;
     float savedScale = 1.0f;
     coop_bot::EnemyKind kind = coop_bot::EnemyKind::Unknown;
     coop_bot::Vec3 pos{}, velocity{};
     uint16_t buttons = 0;
+    CarryPhase phase = CarryPhase::Animated;
     bool flying = false, fire = false;
 };
 LiveCarry liveCarry;
@@ -3481,14 +3484,78 @@ float LiveHealth(uint32_t actor) {
     float health = 0.0f;
     return component && Read(component + hits::kHealthCurrent, &health, 4) && std::isfinite(health) ? health : 0.0f;
 }
+bool RestoreLiveTimeScale() {
+    if (liveCarry.phase != CarryPhase::Animated || !LiveIdentity()) return true;
+    float scale = 0.0f;
+    const uint32_t at = liveCarry.actor + bot::kNpcTimeMultiplier;
+    return Read(at, &scale, sizeof(scale)) &&
+           (scale != kLiveHoldTimeScale || WriteBytes(at, &liveCarry.savedScale, sizeof(scale)));
+}
 void EndLiveCarry(const char* reason) {
     const bool same = LiveIdentity();
-    float scale = 0.0f;
-    if (same && Read(liveCarry.actor + bot::kNpcTimeMultiplier, &scale, sizeof(scale)) && scale == kLiveHoldTimeScale)
-        WriteBytes(liveCarry.actor + bot::kNpcTimeMultiplier, &liveCarry.savedScale, sizeof(scale));
+    RestoreLiveTimeScale();
     gate::Event("super kinesis live: %s %08X released (%s), health=%.1f", KindName(liveCarry.kind), liveCarry.actor, reason,
                 same ? LiveHealth(liveCarry.actor) : 0.0f);
     liveCarry = {};
+}
+unsigned LiveRagdollBodies(uint32_t* bodies, unsigned capacity) {
+    uint32_t ragdollAt = 0, healthAt = 0, maps = 0, count = 0;
+    if (!bot_sense::ComponentOffsets(liveCarry.actor, liveCarry.vtable, ragdollAt, healthAt)) return 0;
+    const uint32_t ragdoll = bot_sense::ComponentAt(liveCarry.actor, ragdollAt, bot_sense::kRagdollVtableRva);
+    if (!ragdoll || !Read(ragdoll + bot_sense::kJointMaps, &maps, 4) || !maps ||
+        !Read(ragdoll + bot_sense::kJointMapCount, &count, 4) || count > bot_sense::kMaxJoints) return 0;
+    unsigned n = 0;
+    for (uint32_t joint = 0; joint < count && n < capacity; ++joint) {
+        uint32_t body = 0;
+        unsigned char motion = 0;
+        if (!Read(maps + joint * bot_sense::kJointMapSize + bot_sense::kJointBody, &body, 4) || !body ||
+            !Read(body + tk::kBodyMotionType, &motion, 1) || !motion || motion >= tk::kMotionKeyframed ||
+            std::find(bodies, bodies + n, body) != bodies + n) continue;
+        bodies[n++] = body;
+    }
+    return n;
+}
+bool RagdollPosition(uint32_t body, coop_bot::Vec3& at) {
+    return Read(body + tk::kBodyPos, &at, sizeof(at)) && std::isfinite(at.x) && std::isfinite(at.y) && std::isfinite(at.z);
+}
+bool UpdateRagdollAnchor(const uint32_t* bodies, unsigned n) {
+    if (liveCarry.anchor) {
+        return std::find(bodies, bodies + n, liveCarry.anchor) != bodies + n && RagdollPosition(liveCarry.anchor, liveCarry.pos);
+    }
+    const coop_bot::Vec3 torso{liveCarry.pos.x, liveCarry.pos.y + 0.35f, liveCarry.pos.z};
+    float nearest = 2.5f;
+    coop_bot::Vec3 best{};
+    for (unsigned i = 0; i < n; ++i) {
+        coop_bot::Vec3 at{};
+        if (!RagdollPosition(bodies[i], at)) continue;
+        const float distance = coop_bot::Distance(at, torso);
+        if (distance >= nearest) continue;
+        nearest = distance;
+        best = at;
+        liveCarry.anchor = bodies[i];
+    }
+    if (!liveCarry.anchor) return false;
+    liveCarry.pos = best;
+    liveCarry.phase = CarryPhase::Ragdoll;
+    gate::Event("super kinesis live: holding %s ragdoll %08X, body=%08X joints=%u",
+                KindName(liveCarry.kind), liveCarry.actor, liveCarry.anchor, n);
+    return true;
+}
+bool KillForRagdoll(uint32_t now) {
+    const uint32_t health = hits::FindHealthComponent(liveCarry.actor);
+    float before = 0.0f, after = 0.0f;
+    if (!RestoreLiveTimeScale() || !health || !Read(health + hits::kHealthCurrent, &before, sizeof(before)) ||
+        !std::isfinite(before) || before <= 0.0f ||
+        !hits::CallSetHealth(health, 0.0f)) return false;
+    liveCarry.phase = CarryPhase::AwaitRagdoll;
+    liveCarry.deathAt = now;
+    if (LiveIdentity() && Read(health + hits::kHealthCurrent, &after, sizeof(after)) && after <= 0.0f) {
+        InterlockedIncrement(&killed);
+        killstats::Note(liveCarry.owner, kTkInflictor, liveCarry.actor);
+    }
+    gate::Event("super kinesis live: killed held %s %08X for ragdoll, health before=%.1f",
+                KindName(liveCarry.kind), liveCarry.actor, before);
+    return true;
 }
 void CancelLiveCarry() {
     if (liveCarry.actor) EndLiveCarry("world closed");
@@ -3567,16 +3634,59 @@ void FilterLiveButtons() {
     if (raw == masked || !WriteBytes(slot + 0x10, &masked, sizeof(masked))) return;
     if (pressed & bot::kFire) liveCarry.fire = true;
 }
+void TickHeldRagdoll(uint32_t me, uint32_t now) {
+    if (liveCarry.phase == CarryPhase::AwaitRagdoll && LiveHealth(liveCarry.actor) > 0.0f) {
+        if (now - liveCarry.deathAt >= kRagdollWaitMs) EndLiveCarry("enemy stayed alive");
+        return;
+    }
+    uint32_t bodies[bot_sense::kMaxJoints]{};
+    const unsigned n = LiveRagdollBodies(bodies, static_cast<unsigned>(std::size(bodies)));
+    if (!UpdateRagdollAnchor(bodies, n)) {
+        if (liveCarry.phase == CarryPhase::Ragdoll || now - liveCarry.deathAt >= kRagdollWaitMs) EndLiveCarry("ragdoll body unavailable");
+        return;
+    }
+    coop_bot::Vec3 eye{}, direction{};
+    if (!LiveAim(me, eye, direction)) {
+        EndLiveCarry("aim unavailable");
+        return;
+    }
+    if (liveCarry.fire) {
+        const auto velocity = coop_bot::Scale(direction, 18.0f);
+        const float linear[3] = {velocity.x, velocity.y, velocity.z};
+        unsigned launched = 0;
+        for (unsigned i = 0; i < n; ++i)
+            if (tk::SetRagdollLinearVelocity(bodies[i], linear)) ++launched;
+        gate::Event("super kinesis live: threw %s ragdoll %08X, joints launched=%u",
+                    KindName(liveCarry.kind), liveCarry.actor, launched);
+        EndLiveCarry(launched ? "ragdoll thrown" : "ragdoll launch refused");
+        return;
+    }
+    auto goal = coop_bot::Add(eye, coop_bot::Scale(direction, 2.6f));
+    goal.y -= 0.25f;
+    auto delta = coop_bot::Sub(goal, liveCarry.pos);
+    float distance = coop_bot::Length(delta);
+    if (distance > 0.02f) {
+        float fraction = 1.0f;
+        uint32_t hit = 0;
+        if (!bot::CastRay(liveCarry.pos, goal, liveCarry.actor, fraction, hit)) {
+            EndLiveCarry("ragdoll collision query failed");
+            return;
+        }
+        if (fraction < 0.999f) {
+            delta = coop_bot::Scale(delta, std::max(0.0f, fraction - 0.15f / distance));
+            distance = coop_bot::Length(delta);
+        }
+    }
+    // Pull only the anchor during the hold, leaving rotation and the other joints to Havok.
+    const auto velocity = coop_bot::Scale(delta, distance > 2.0f ? 24.0f / distance : 12.0f);
+    const float linear[3] = {velocity.x, velocity.y, velocity.z};
+    if (!tk::SetRagdollLinearVelocity(liveCarry.anchor, linear)) EndLiveCarry("ragdoll movement refused");
+}
 bool TickLiveCarry(uint32_t me, uint16_t buttons) {
     if (!liveCarry.actor) return false;
-    if (me != liveCarry.owner || NetRole() == 2 || !LiveIdentity() || LiveHealth(liveCarry.actor) <= 0.0f ||
+    if (me != liveCarry.owner || NetRole() == 2 || !LiveIdentity() ||
         LiveHealth(me) <= 0.0f || pick::ProbeActive() || !On(survival_buffs::kSuperKinesis)) {
         EndLiveCarry("carry ended");
-        return true;
-    }
-    float scale = 0.0f;
-    if (!Read(liveCarry.actor + bot::kNpcTimeMultiplier, &scale, sizeof(scale)) || scale != kLiveHoldTimeScale) {
-        EndLiveCarry("enemy state changed");
         return true;
     }
     if (!liveCarry.flying && (!(buttons & kAimBit) || !focusrate::GameSees())) {
@@ -3587,6 +3697,20 @@ bool TickLiveCarry(uint32_t me, uint16_t buttons) {
     const uint32_t elapsed = now - liveCarry.stepAt;
     if (elapsed < kLiveStepMs) return true;
     liveCarry.stepAt = now;
+    if (liveCarry.phase != CarryPhase::Animated) {
+        TickHeldRagdoll(me, now);
+        return true;
+    }
+    float scale = 0.0f;
+    if (LiveHealth(liveCarry.actor) <= 0.0f ||
+        !Read(liveCarry.actor + bot::kNpcTimeMultiplier, &scale, sizeof(scale)) || scale != kLiveHoldTimeScale) {
+        EndLiveCarry("enemy state changed");
+        return true;
+    }
+    if (killSmall) {
+        if (!KillForRagdoll(now)) EndLiveCarry("kill for ragdoll refused");
+        return true;
+    }
     const float dt = static_cast<float>(std::min(elapsed, 50u)) / 1000.0f;
     coop_bot::Vec3 eye{}, dir{};
     if (!liveCarry.flying && !LiveAim(me, eye, dir)) {

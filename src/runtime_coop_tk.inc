@@ -467,6 +467,21 @@ bool StopBody(uint32_t body) {
         return false;
     }
 }
+bool SetRagdollLinearVelocity(uint32_t body, const float* velocity) {
+    unsigned char motion = 0;
+    uint32_t vtable = 0, setter = 0;
+    if (!Read(body + kBodyMotionType, &motion, 1) || motion == 0 || motion >= kMotionKeyframed ||
+        !Read(body + kBodyMotion, &vtable, 4) || vtable < base + 0x16A1000 || vtable >= base + 0x1880000 ||
+        !Read(vtable + 0x40, &setter, 4) || setter < base + 0x1000 || setter >= base + 0x16A1000) return false;
+    alignas(16) const float linear[4] = {velocity[0], velocity[1], velocity[2], 0.0f};
+    __try {
+        reinterpret_cast<void(__thiscall*)(void*)>(base + kActivateRva)(reinterpret_cast<void*>(body));
+        reinterpret_cast<void(__thiscall*)(void*, const float*)>(setter)(reinterpret_cast<void*>(body + kBodyMotion), linear);
+        return true;
+    } __except (Fault(GetExceptionCode())) {
+        return false;
+    }
+}
 float SimStep() {
     float step = 0.0f;
     return Read(base + kSimFrameTime, &step, 4) && step > 0.001f && step < 0.2f ? step : 1.0f / 60.0f;
