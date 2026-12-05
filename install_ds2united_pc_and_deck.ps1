@@ -18,11 +18,15 @@ param(
     [string]$DeckUser = 'deck',
     [ValidateRange(1, 65535)] [int]$Port = 22,
     [string]$DeckGamePath = '/home/deck/.local/share/Steam/steamapps/common/Dead Space 2',
-    [string]$LocalGamePath
+    [string]$LocalGamePath,
+    [switch]$DeckOnly,
+    [switch]$CheckOnly
 )
 
 $ErrorActionPreference = 'Stop'
 $updateDeck = ![string]::IsNullOrWhiteSpace($DeckHost)
+if ($DeckOnly -and !$updateDeck) { throw 'DeckOnly requires DeckHost.' }
+if ($CheckOnly -and !$DeckOnly) { throw 'CheckOnly requires DeckOnly.' }
 if ($LocalGamePath) {
     $LocalGamePath = (Resolve-Path -LiteralPath $LocalGamePath).ProviderPath
     if (!(Test-Path -LiteralPath (Join-Path $LocalGamePath 'deadspace2.exe') -PathType Leaf)) {
@@ -101,7 +105,7 @@ cmp -- DS2United.ini "$defaults"
 printf 'Steam Deck installed and verified. Backup: %s\n' "$backup"
 '@
 
-if (Get-Process -Name deadspace2, DS2UnitedConfig -ErrorAction SilentlyContinue) {
+if (!$DeckOnly -and (Get-Process -Name deadspace2, DS2UnitedConfig -ErrorAction SilentlyContinue)) {
     throw 'Close Dead Space 2 and DS2UnitedConfig on the PC before running this script.'
 }
 if ($updateDeck) {
@@ -115,7 +119,7 @@ if ($updateDeck) {
     $connection = @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10')
     $ssh = (Get-Command ssh.exe).Source
     $scp = (Get-Command scp.exe).Source
-    Invoke-Deck $checkDeck @($DeckGamePath)
+    if (!$CheckOnly) { Invoke-Deck $checkDeck @($DeckGamePath) }
 }
 
 $mutex = New-Object System.Threading.Mutex($false, 'Global\DS2UnitedAutoUpdate')
@@ -126,44 +130,61 @@ try {
     try { $locked = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $locked = $true }
     if (!$locked) { throw 'A DS2 United update is already running on the PC.' }
 
-    if ($LocalGamePath) { & "$PSScriptRoot\install_ds2united.cmd" $LocalGamePath }
-    else { & "$PSScriptRoot\install_ds2united.cmd" }
-    if ($LASTEXITCODE -ne 0) { throw "Windows build or install failed (exit $LASTEXITCODE)." }
-    $game = (Get-Content -LiteralPath "$PSScriptRoot\install_path.txt" -Raw).Trim()
-    foreach ($file in @(@('build\DS2United.asi', 'plugins\DS2United.asi'), @('build\markerpatch-united\dinput8.dll', 'dinput8.dll'))) {
-        if ((Get-FileHash -LiteralPath (Join-Path $PSScriptRoot $file[0])).Hash -ne
-            (Get-FileHash -LiteralPath (Join-Path $game $file[1])).Hash) {
-            throw "The Windows install did not match the build for $($file[1])."
+    if (!$DeckOnly) {
+        if ($LocalGamePath) { & "$PSScriptRoot\install_ds2united.cmd" $LocalGamePath }
+        else { & "$PSScriptRoot\install_ds2united.cmd" }
+        if ($LASTEXITCODE -ne 0) { throw "Windows build or install failed (exit $LASTEXITCODE)." }
+        $game = (Get-Content -LiteralPath "$PSScriptRoot\install_path.txt" -Raw).Trim()
+        foreach ($file in @(@('build\DS2United.asi', 'plugins\DS2United.asi'), @('build\markerpatch-united\dinput8.dll', 'dinput8.dll'))) {
+            if ((Get-FileHash -LiteralPath (Join-Path $PSScriptRoot $file[0])).Hash -ne
+                (Get-FileHash -LiteralPath (Join-Path $game $file[1])).Hash) {
+                throw "The Windows install did not match the build for $($file[1])."
+            }
         }
-    }
-    Write-Host 'Windows install verified.'
-    if (!$updateDeck) {
-        Write-Host 'Steam Deck skipped because no DeckHost was supplied.'
-        return
-    }
+        Write-Host 'Windows install verified.'
+        if (!$updateDeck) {
+            Write-Host 'Steam Deck skipped because no DeckHost was supplied.'
+            return
+        }
 
-    $payload = @(
-        "$PSScriptRoot\build\DS2United.asi",
-        "$PSScriptRoot\build\markerpatch-united\dinput8.dll",
-        "$PSScriptRoot\build\DS2United.ini",
-        "$PSScriptRoot\tools\update_united_ini.py",
-        "$PSScriptRoot\tools\ini_default_history.txt"
-    )
+        $payload = @(
+            "$PSScriptRoot\build\DS2United.asi",
+            "$PSScriptRoot\build\markerpatch-united\dinput8.dll",
+            "$PSScriptRoot\build\DS2United.ini",
+            "$PSScriptRoot\tools\update_united_ini.py",
+            "$PSScriptRoot\tools\ini_default_history.txt"
+        )
+    }
     $localStage = Join-Path ([IO.Path]::GetTempPath()) ('ds2united-' + [guid]::NewGuid().ToString('N'))
     [IO.Directory]::CreateDirectory($localStage) | Out-Null
+    if ($DeckOnly) {
+        if (!$LocalGamePath) {
+            $LocalGamePath = (Get-Content -LiteralPath "$PSScriptRoot\install_path.txt" -Raw).Trim()
+        }
+        if (!(Test-Path -LiteralPath "$LocalGamePath\deadspace2.exe" -PathType Leaf)) {
+            throw 'Supply the Windows game folder with -LocalGamePath.'
+        }
+        # Never transfer the player's personal config, credentials or saves.
+        Copy-Item -LiteralPath "$LocalGamePath\DS2United_backup\defaults.ini" -Destination "$localStage\DS2United.ini"
+        $payload = @("$LocalGamePath\plugins\DS2United.asi", "$LocalGamePath\dinput8.dll",
+                     "$localStage\DS2United.ini", "$PSScriptRoot\tools\update_united_ini.py",
+                     "$PSScriptRoot\tools\ini_default_history.txt")
+        Write-Host "Copying installed mod from $LocalGamePath to ${deck}:$DeckGamePath"
+    }
     $manifest = Join-Path $localStage 'SHA256SUMS'
     $hashLines = foreach ($file in $payload) {
         "$((Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant())  $([IO.Path]::GetFileName($file))"
     }
     [IO.File]::WriteAllText($manifest, ($hashLines -join "`n") + "`n")
 
+    if ($CheckOnly) { Write-Host 'Local payload verified. No SSH connection or install attempted.'; return }
     $remoteStage = & $ssh -p $Port @connection $deck 'mktemp -d /tmp/ds2united.XXXXXXXX'
     if ($LASTEXITCODE -ne 0 -or $remoteStage -isnot [string] -or $remoteStage -notmatch '^/tmp/ds2united\.[A-Za-z0-9]{8}$') {
         throw 'Could not create a staging folder on the Steam Deck.'
     }
     $stage = $remoteStage
     & $scp -P $Port @connection @payload $manifest "${deck}:${stage}/"
-    if ($LASTEXITCODE -ne 0) { throw "Windows was updated, but upload to the Deck failed (exit $LASTEXITCODE)." }
+    if ($LASTEXITCODE -ne 0) { throw "Upload to the Deck failed (exit $LASTEXITCODE)." }
     Invoke-Deck $installDeck @($DeckGamePath, $stage)
 } finally {
     if ($stage) {
@@ -172,6 +193,7 @@ try {
         if ($LASTEXITCODE -ne 0) { Write-Warning "Could not clean Deck staging folder $stage." }
     }
     if ($localStage) {
+        Remove-Item -LiteralPath (Join-Path $localStage 'DS2United.ini') -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath (Join-Path $localStage 'SHA256SUMS') -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath $localStage -ErrorAction SilentlyContinue
     }
