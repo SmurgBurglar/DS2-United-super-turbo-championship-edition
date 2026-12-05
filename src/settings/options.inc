@@ -18,8 +18,8 @@ struct Option {
 constexpr Option kOptions[] = {
     {"Frame Rate Cap (Restart)", "DS2Randomizer", "FpsCap", 60, 240, true},
     {"Independent FPS (Restart)", "Display", "IndependentFrameRate", 0, 1, true},
-    {"Aimed Quick Turn (Restart)", "Controls", "QuickTurn", 0, 4, false},
-    {"Quick Turn Button (Restart)", "Controls", "QuickTurnButton", 0, 2, false},
+    {"Aimed Quick Turn", "Controls", "QuickTurn", 0, 4, false},
+    {"Quick Turn Button", "Controls", "QuickTurnButton", 0, 2, false},
     {"UI Button Prompts", "Controls", "UIInputDevice", 0, 2, false}
 };
 
@@ -42,6 +42,12 @@ int values[SettingCount]{};
 std::atomic<int> promptDevice{0};
 bool promptHookReady = false;
 char fpsText[16]{};
+
+void ApplyQuickTurn() {
+    using namespace settings_quick_turn;
+    player_controls::SetQuickTurn(static_cast<Mode>(values[QuickTurn]),
+                                  static_cast<Trigger>(values[QuickTurnButton]));
+}
 
 const char* Path(const Option& option) {
     return option.displayFile ? randomizerPath.c_str() : unitedPath.c_str();
@@ -99,6 +105,7 @@ void __cdecl ChangeValue(void* descriptor, int, int direction) {
     }
     values[setting] = next;
     if constexpr (setting == FrameCap) FormatFrameRate();
+    if constexpr (setting == QuickTurn || setting == QuickTurnButton) ApplyQuickTurn();
     if constexpr (setting == PromptDevice) promptDevice.store(next, std::memory_order_relaxed);
     auto* row = reinterpret_cast<Row*>(static_cast<uint8_t*>(descriptor) - 0x28);
     row->value = next;
@@ -130,6 +137,7 @@ void LoadOptions(const std::string& ini, const std::string& randomizerIni) {
     }
     if (values[FrameCap] && values[FrameCap] < 30) values[FrameCap] = 30;
     FormatFrameRate();
+    ApplyQuickTurn();
     promptDevice.store(values[PromptDevice], std::memory_order_relaxed);
 
     char retiredValue[12];

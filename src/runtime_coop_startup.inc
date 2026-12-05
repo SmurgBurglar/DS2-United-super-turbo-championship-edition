@@ -391,7 +391,7 @@ bool Install(FILE* log, const std::string& ini) {
     necro::Install(log, ini);
     catchup::Install(log, ini);
     bot::Install(botlog::Or(log), ini);
-    player_controls::Install(log, ini);
+    player_controls::Install(log);
     bot::InstallPlayerFade(log, ini);   // players in the way of the camera fade, bots or none
     if (botlog::side.file) std::fprintf(log, "bot lines go to DS2Bots.log (install, events, counters)\n");
     botnet::enabled = GetPrivateProfileIntA("Bot", "GhostToClients", 0, ini.c_str()) != 0;

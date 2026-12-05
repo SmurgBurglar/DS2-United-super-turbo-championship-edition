@@ -4,8 +4,13 @@
 #include <cstdint>
 
 namespace settings_quick_turn {
-enum class Mode { Off, Directional, HalfTurn, Snap90, Snap45 };
-enum class Trigger { Run, Use, Both };
+enum class Mode : uint8_t { Off, Directional, HalfTurn, Snap90, Snap45 };
+enum class Trigger : uint8_t { Run, Use, Both };
+struct Selection {
+    Mode mode = Mode::Off;
+    Trigger trigger = Trigger::Run;
+    bool operator==(const Selection&) const = default;
+};
 constexpr int kModes[] = {0, 360, 180, 90, 45};
 constexpr const char* kModeLabels[] = {"Off", "360", "180", "90", "45"};
 constexpr const char* kTriggerLabels[] = {"Run", "Use", "Both"};
@@ -29,6 +34,24 @@ constexpr uint16_t ButtonMask(Trigger choice, uint16_t run, uint16_t use) {
 constexpr bool Pressed(uint16_t current, uint16_t previous) {
     return (current & ~previous) != 0;
 }
+
+struct InputEdge {
+    bool Update(Selection selection, uint32_t player, uint32_t controller, uint16_t down) {
+        const bool pressed = player && player == player_ && controller == controller_ &&
+                             selection == selection_ && Pressed(down, down_);
+        selection_ = selection;
+        player_ = player;
+        controller_ = controller;
+        down_ = down;
+        return pressed;
+    }
+
+private:
+    Selection selection_{};
+    uint32_t player_ = 0;
+    uint32_t controller_ = 0;
+    uint16_t down_ = 0;
+};
 
 inline float Yaw(Mode mode, float right, float forward) {
     if (mode == Mode::Off || right * right + forward * forward < 0.25f * 0.25f) return 0.0f;

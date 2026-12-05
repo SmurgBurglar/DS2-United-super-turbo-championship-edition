@@ -4143,7 +4143,7 @@ void Poll() {
     necro::PollGuarded();   // play as a necromorph: pool, MPLevelSettings, slot-0 hand-over on the key
     catchup::Poll();
     bot::Tick();   // the companion bot: spawn, senses, brain, pad
-    if (player_controls::QuickTurnEnabled()) bot_aim::Tick(GetTickCount());
+    player_controls::Tick(GetTickCount());
     botnet::Tick();   // the host's bots registered with the session, so the partners see them
     botnet::SendLoadouts(GetTickCount());   // and the guns they carry, so their ghosts hold them
     botnet::SendBotSuits(GetTickCount());   // and the suits they wear

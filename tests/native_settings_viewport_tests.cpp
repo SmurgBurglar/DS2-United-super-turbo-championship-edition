@@ -27,6 +27,23 @@ void CheckQuickTurn() {
     assert(!Pressed(run | use, run | use));
     assert(!Pressed(use, run | use));
     assert(Pressed(use, 0));
+
+    InputEdge edge;
+    constexpr Selection run90{Mode::Snap90, Trigger::Run};
+    constexpr Selection both90{Mode::Snap90, Trigger::Both};
+    constexpr Selection both45{Mode::Snap45, Trigger::Both};
+    assert(!edge.Update(run90, 1, 15, 0));
+    assert(edge.Update(run90, 1, 15, run));
+    assert(!edge.Update(both90, 1, 15, run | use));
+    assert(!edge.Update(both90, 1, 15, run | use));
+    assert(!edge.Update(both90, 1, 15, run));
+    assert(edge.Update(both90, 1, 15, run | use));
+    assert(!edge.Update(both45, 1, 15, run | use));
+    assert(!edge.Update(both45, 1, 0, run | use));
+    edge = {}; // Disabled or unavailable input, then re-enabled with Use held.
+    assert(!edge.Update(both45, 1, 0, use));
+    assert(!edge.Update(both45, 1, 0, 0));
+    assert(edge.Update(both45, 1, 0, use));
 }
 
 int main() {
