@@ -112,6 +112,10 @@ void SweepThreads(FILE* log) {
 // slots answer "nothing" while another window has the focus; the mouse look is
 // gated in bot_aim::Dispatch.
 bool focusInputOnly = false;
+enum class InputDevice { Automatic, KeyboardMouse, Controller };
+InputDevice inputDevice = InputDevice::Automatic;
+bool KeyboardAllowed() { return inputDevice != InputDevice::Controller; }
+bool ControllerAllowed() { return inputDevice != InputDevice::KeyboardMouse; }
 volatile LONG keysMuted = 0, padsMuted = 0, cursorMuted = 0, aimMuted = 0;
 DWORD focusCheckedAt = 0;
 bool focusCached = true;
@@ -175,12 +179,12 @@ bool AimMuted(int vk) {
     return true;
 }
 SHORT WINAPI GateAsyncKey(int vk) {
-    if (GameSees() && !Hidden(vk) && !AimMuted(vk)) return realAsyncKey(vk);
+    if (KeyboardAllowed() && GameSees() && !Hidden(vk) && !AimMuted(vk)) return realAsyncKey(vk);
     InterlockedIncrement(&keysMuted);
     return 0;
 }
 SHORT WINAPI GateKeyState(int vk) {
-    if (GameSees() && !Hidden(vk) && !AimMuted(vk)) return realKeyState(vk);
+    if (KeyboardAllowed() && GameSees() && !Hidden(vk) && !AimMuted(vk)) return realKeyState(vk);
     InterlockedIncrement(&keysMuted);
     return 0;
 }
@@ -314,6 +318,7 @@ PadFn ownPad = nullptr;   // XInputGetState itself, when the game's slot was not
 // The controllers' buttons (the left stick as the d-pad): what the game read in the last 200 ms,
 // else read here (a missing pad asked again every 2 s: that call is slow).
 WORD Pad() {
+    if (!ControllerAllowed()) return 0;
     const DWORD now = GetTickCount();
     PadFn fn = realPad;
     if (!fn) {
@@ -419,6 +424,11 @@ void SetBlocked(const char* list) {
 }  // namespace padhold
 // Still connected, so the game keeps its pad; only the buttons and sticks go quiet.
 DWORD WINAPI GatePad(DWORD user, void* state) {
+    if (!ControllerAllowed()) {
+        if (state) std::memset(state, 0, 16);
+        InterlockedIncrement(&padsMuted);
+        return ERROR_DEVICE_NOT_CONNECTED;
+    }
     const DWORD result = realPad(user, state);
     if (result == ERROR_SUCCESS && state) padhold::Filter(user, state);
     if (result == ERROR_SUCCESS && state && !camtools::PadTaken() && SticksThrough()) {
@@ -436,13 +446,13 @@ DWORD WINAPI GatePad(DWORD user, void* state) {
 // background, or behind an open panel, it is told the cursor is still there,
 // and moving it is left out.
 BOOL WINAPI GateGetCursor(LPPOINT point) {
-    if (!GameSees() && cursorSetSeen && point) { *point = lastCursorSet; return TRUE; }
+    if ((!KeyboardAllowed() || !GameSees()) && cursorSetSeen && point) { *point = lastCursorSet; return TRUE; }
     return realGetCursor(point);
 }
 BOOL WINAPI GateSetCursor(int x, int y) {
     lastCursorSet = POINT{x, y};
     cursorSetSeen = true;
-    if (GameSees()) return realSetCursor(x, y);
+    if (KeyboardAllowed() && GameSees()) return realSetCursor(x, y);
     InterlockedIncrement(&cursorMuted);
     return TRUE;
 }
@@ -458,7 +468,7 @@ void PanelHolds(LONG bit, bool on) {
 }
 void HideKeyFromGame(int vk) { if (vk > 0 && vk < 256) panelKey[vk] = true; }
 BOOL WINAPI GateClip(const RECT* rect) {
-    if (rect && !InputFocused()) return TRUE;
+    if (rect && (!KeyboardAllowed() || !InputFocused())) return TRUE;
     return realClip(rect);
 }
 // One of the game's import slots: taken when it holds the export itself.
@@ -502,7 +512,7 @@ HRESULT __stdcall OnDiState(void* self, DWORD size, void* data) {
     InterlockedIncrement(&diStateCalls);
     if (hr >= 0 && (size == 16 || size == 20)) mouseDevice = self;
     // keyboard (256 bytes) and mouse (DIMOUSESTATE 16, DIMOUSESTATE2 20); a joystick's POV would read "up" at zero
-    if (hr >= 0 && data && (size == 256 || size == 16 || size == 20) && !GameSees()) {
+    if (hr >= 0 && data && (size == 256 || size == 16 || size == 20) && (!KeyboardAllowed() || !GameSees())) {
         std::memset(data, 0, size);
         InterlockedIncrement(&diStateMuted);
     } else if (hr >= 0 && data && buffs::AimBlocked() && survival_buffs::MuteAimMouse(data, size)) {
@@ -514,7 +524,7 @@ template <int N>
 HRESULT __stdcall OnDiData(void* self, DWORD objectSize, void* items, DWORD* count, DWORD flags) {
     const HRESULT hr = diDataHooks[N].stdcall<HRESULT>(self, objectSize, items, count, flags);
     InterlockedIncrement(&diDataCalls);
-    if (hr >= 0 && items && count && *count && !GameSees()) {   // taken from the buffer and dropped
+    if (hr >= 0 && items && count && *count && (!KeyboardAllowed() || !GameSees())) {   // drained from the buffer
         *count = 0;
         InterlockedIncrement(&diDataMuted);
     } else if (hr >= 0 && items && count && *count && self && self == mouseDevice && buffs::AimBlocked()) {
@@ -575,10 +585,12 @@ void InstallDirectInputGate(FILE* log) {
 
 void InstallInputGate(FILE* log, const std::string& ini, bool fullSpeed) {
     focusInputOnly = GetPrivateProfileIntA("Coop", "FocusInputOnly", fullSpeed ? 1 : 0, ini.c_str()) != 0;
+    const unsigned device = GetPrivateProfileIntA("Controls", "InputDevice", 0, ini.c_str());
+    inputDevice = device <= 2 ? static_cast<InputDevice>(device) : InputDevice::Automatic;
     // The supply terminal and the debug menu take the input through the same slots.
     const bool panels = GetPrivateProfileIntA("Shop", "Enabled", 0, ini.c_str()) != 0 || GetPrivateProfileIntA("Debug", "Enabled", 1, ini.c_str()) != 0 ||
                         GetPrivateProfileIntA("Gadgets", "PadGadgets", 1, ini.c_str()) != 0;   // held A + d-pad: the gadgets (padhold::Filter)
-    if (!focusInputOnly && !panels) {
+    if (!focusInputOnly && !panels && inputDevice == InputDevice::Automatic) {
         std::fprintf(log, "coop_focus input gate off (FocusInputOnly=0, no panel): the copy in the background reads input too\n");
         return;
     }
@@ -590,6 +602,7 @@ void InstallInputGate(FILE* log, const std::string& ini, bool fullSpeed) {
     const bool clip = RedirectSlot(log, 0x1D58EE0, "user32.dll", "ClipCursor", reinterpret_cast<void*>(GateClip), reinterpret_cast<void**>(&realClip));
     panelGate = keys && keyState && getCursor && setCursor;
     InstallDirectInputGate(log);
+    std::fprintf(log, "controls input_device=%u (0 automatic, 1 keyboard/mouse, 2 controller)\n", static_cast<unsigned>(inputDevice));
     std::fprintf(log, "coop_focus input gate: async_key=%d key_state=%d xinput=%d get_cursor=%d set_cursor=%d clip=%d (%s; behind an open panel too: %s; mouse look in bot_aim)\n",
                  keys ? 1 : 0, keyState ? 1 : 0, pad ? 1 : 0, getCursor ? 1 : 0, setCursor ? 1 : 0, clip ? 1 : 0,
                  focusInputOnly ? "in the background the game sees no input" : "the background copy reads input (FocusInputOnly=0)",

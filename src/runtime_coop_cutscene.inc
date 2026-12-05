@@ -973,6 +973,7 @@ bool __cdecl OnInputFilter() {
     if (blockInput && (Following() || necro::WatchBlocks()) && !leadinput::injecting) { InterlockedIncrement(&inputBlockedFrames); return true; }
     // the curtain after a level start or restart holds the pad too (runtime_coop_streams.inc)
     if (streams::curtain::HoldsInput()) { InterlockedIncrement(&inputBlockedFrames); return true; }
+    player_controls::QuickTurnInput();
     return filterHook.ccall<bool>();
 }
 

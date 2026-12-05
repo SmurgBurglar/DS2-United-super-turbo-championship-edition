@@ -11,10 +11,34 @@
 namespace zone_unload { void FrameSweep(); }   // runtime_zone_unload.inc
 namespace frame_cap {
 safetyhook::InlineHook tickHook;
+safetyhook::MidHook presentationHook, nativePaceHook;
 bool installed = false;
+bool independent = false;
 unsigned fpsCap = 60;
 LARGE_INTEGER frequency{}, lastFrame{};
 volatile LONG frames = 0, slept = 0;
+
+// The common presentation builder has finished selecting the interval at
+// this point. ESI holds D3DPRESENT_PARAMETERS, whose last field is the interval.
+void OnPresentation(SafetyHookContext& ctx) {
+    if (!independent || !ctx.esi) return;
+    constexpr uint32_t immediate = 0x80000000u;
+    WriteBytes(ctx.esi + 0x34, &immediate, sizeof(immediate));
+}
+void OnNativePace(SafetyHookContext& ctx) {
+    // Skip the native refresh-derived sleep. The caller still pops its argument.
+    if (independent) ctx.eip = base + 0xFCD304;
+}
+void InstallIndependent(FILE* log, const std::string& ini) {
+    if (!ConfigInt(ini, "Display", "IndependentFrameRate", 0, 0, 1)) return;
+    static const unsigned char kPresentation[] = {0x8B, 0x44, 0x24, 0x28, 0x3B, 0xC5, 0x74, 0x09};
+    static const unsigned char kNativePace[] = {0xE8, 0xFC, 0xDE, 0xFF, 0xFF, 0x83, 0xC4, 0x04};
+    independent = hook_site::InstallMid(log, "independent frame rate presentation", base + 0xFCBC4F,
+                                        kPresentation, sizeof(kPresentation), OnPresentation, presentationHook) &&
+                  hook_site::InstallMid(log, "independent frame rate native limiter", base + 0xFCD2FF,
+                                        kNativePace, sizeof(kNativePace), OnNativePace, nativePaceHook);
+    std::fprintf(log, "frame_cap independent=%d (native VSync and refresh pacing bypassed when active)\n", independent);
+}
 
 void Pace() {
     LARGE_INTEGER now{};
@@ -71,6 +95,7 @@ bool Install(FILE* log, const std::string& ini) {
                             reinterpret_cast<void*>(OnFrameTick), tickHook))
         return false;
     installed = true;
+    InstallIndependent(log, ini);
     // FpsCap=0 keeps the hook as a plain frame counter, so uncapped logs show the rate.
     if (fpsCap) std::fprintf(log, "frame_cap fps=%u\n", fpsCap);
     else std::fprintf(log, "frame_cap off (FpsCap=0), counting frames only\n");

@@ -126,3 +126,10 @@ MaxAlive = 11
 [Escalation]
 MaxAlivePerPlayer = 3
 MaxAlivePerBot = 3
+
+[Display]
+IndependentFrameRate = 0
+
+[Controls]
+QuickTurn = 0
+InputDevice = 0

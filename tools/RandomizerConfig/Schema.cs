@@ -25,15 +25,16 @@ namespace DS2CoopConfig
         public const string Stats = "Player Stats";
         public const string Schematics = "Schematics & Bench";
         public const string Loading = "Loading & Performance";
+        public const string DisplayControls = "Display & Controls";
         public const string Watchdog = "Watchdog & Advanced";
         public const string Diagnostics = "Diagnostics";
         public const string Expert = "Expert";
 
         public static readonly string[] Groups = { Curated.Coop, Curated.Bots, Curated.Survival, Curated.Curses, Curated.Multiplayer, Curated.Extras, Curated.Speed, Stats,
-            General, Enemies, More, Loot, Schematics, Loading, Watchdog, Diagnostics, Expert };
+            General, Enemies, More, Loot, Schematics, Loading, DisplayControls, Watchdog, Diagnostics, Expert };
 
         // the side bar draws a divider after these entries: play, randomizer, technical
-        public static readonly int[] GroupBreaks = { 7, 12, 15 };   // 0.227: + Speed (0.1.3)
+        public static readonly int[] GroupBreaks = { 7, 12, 16 };
 
         public static readonly Dictionary<string, string> GroupIntro = new Dictionary<string, string>
         {
@@ -51,7 +52,8 @@ namespace DS2CoopConfig
             { More, "More enemies per spawn point, and hordes. These cost performance; the defaults are tested." },
             { Loot, "Ammo and credits in pickups." },
             { Schematics, "Shuffles store schematics and bench upgrade nodes. Seeds here must never change mid-playthrough." },
-            { Loading, "The enemy pool and loading screens, frame rate and engine limits. Mostly leave as is." },
+            { Loading, "The enemy pool, loading screens and engine limits." },
+            { DisplayControls, "Set the frame rate and input behavior here. Use the game's Video options to choose resolution." },
             { Watchdog, "The watchdog looks after replacements that got stuck, so doors and quarantines still open. The advanced switches below it are safety fixes and experiments: leave them as they are." },
             { Diagnostics, "Only for bug reports. These make plugins\\DS2Randomizer.log bigger. The release ships with spawn logging on so a log sent in is always useful." },
         };
@@ -431,8 +433,8 @@ namespace DS2CoopConfig
                 .Warn(WhenOff(M("ZoneUnloadHeal"), "Off: elevators and doors can hang forever at high frame rates (above about 95 FPS).")));
             add(I(Loading, Main, "ZoneUnloadHealDelayMs", 250, 0, 5000, "Zone fix delay (ms)",
                 "How long a package has to hold an area switch up before the fix steps in."));
-            add(I(Loading, Main, "FpsCap", 60, 0, 240, "Frame rate cap",
-                "0 = uncapped. Values from 1 to 29 are raised to 30. VSync on top is fine.")
+            add(I(DisplayControls, Main, "FpsCap", 60, 0, 240, "Frame rate cap",
+                "0 leaves the mod uncapped. Values from 1 to 29 are raised to 30.")
                 .Adjust(v => v < 0 ? 0 : v > 240 ? 240 : (v > 0 && v < 30) ? 30 : v)
                 .Note("Uncapped (0) is fine now: the zone switch fix solved the elevator hangs. A cap only matters if something still stalls; then try 60.")
                 .Warn(m =>
@@ -442,6 +444,12 @@ namespace DS2CoopConfig
                     if (v == 0 && !m.On(M("ZoneUnloadHeal"))) return "Uncapped without the zone switch fix can hang elevators.";
                     return null;
                 }));
+            add(B(DisplayControls, "Display", "IndependentFrameRate", 0, "Independent frame rate",
+                "Let the Frame rate cap control pacing by bypassing native VSync and refresh-based limiting. Screen resolution and display refresh stay as selected in the game's Video options."));
+            add(B(DisplayControls, "Controls", "QuickTurn", 0, "Quick turn while aiming",
+                "While aiming, push the left stick or hold WASD and press Run to face that direction. A centered stick makes no turn."));
+            add(I(DisplayControls, "Controls", "InputDevice", 0, 0, 2, "Input device",
+                "0 = automatic, 1 = keyboard and mouse only, 2 = controller only. Restart the game to switch devices."));
             add(I(Loading, Main, "NavPowerPoolKiB", 4608, 0, 65536, "Pathfinding memory (KiB)",
                 "Memory for enemy pathfinding. Retail has 576 KiB, enough for about 160 enemies; one more and the game stops with \"ran out of available heap memory\". 0 = retail, 4608 = eight times retail.")
                 .Warn(m =>
