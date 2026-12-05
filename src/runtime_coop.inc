@@ -3569,7 +3569,7 @@ unsigned turns = 0;
 
 void Install(FILE* log, const std::string& ini) {
     quickTurn = GetPrivateProfileIntA("Controls", "QuickTurn", 0, ini.c_str()) != 0;
-    if ((quickTurn || !focusrate::KeyboardAllowed()) && !bot_aim::enabled) bot_aim::Install(log, true);
+    if (quickTurn && !bot_aim::enabled) bot_aim::Install(log, true);
     std::fprintf(log, "controls quick_turn=%d aim_ready=%d (aim + movement + Run)\n", quickTurn, bot_aim::enabled);
 }
 void QuickTurnInput() {
@@ -3592,7 +3592,6 @@ void QuickTurnInput() {
     if (!pressed || !(buttons & bot::kAim) || !inLevel || !levelSettled || LevelChangePending() ||
         !focusrate::GameSees() || cutscene::SequenceRunningNow() || !bot::Alive(me)) return;
     const bool keyboard = controller == 15;
-    if (keyboard ? !focusrate::KeyboardAllowed() : !focusrate::ControllerAllowed()) return;
     float stick[2]{};
     if (!Read(pad, stick, sizeof(stick)) || !std::isfinite(stick[0]) || !std::isfinite(stick[1]) ||
         std::fabs(stick[0]) > 1.1f || std::fabs(stick[1]) > 1.1f) return;
@@ -3609,8 +3608,8 @@ void QuickTurnInput() {
     if (std::fabs(yaw) < 0.01f) return;
     if (!bot_aim::Turn(me, bot::kGunAim, 0.0f, yaw)) return;
     bot_aim::Turn(me, bot::kCamAim, 0.0f, yaw);
-    const uint16_t consumed = static_cast<uint16_t>(buttons & ~bot::kRun);
-    WriteBytes(pad + 0x10, &consumed, sizeof(consumed));
+    // The button state is also our release signal. Keep the native Run bit
+    // intact so another filter pass cannot mistake our own write for release.
     if (++turns <= 40) gate::Event("controls quick turn: %.0f degrees (%s)", yaw * 180.0f / bot::kPi, keyboard ? "keyboard" : "controller");
 }
 }  // namespace player_controls
@@ -3944,6 +3943,7 @@ namespace shop { void buffs_fxprobe_Note(uint32_t out, const uint32_t* guid, uin
 #include "runtime_coop_enemyspeed.inc"
 #include "runtime_coop_scenedamage.inc"
 #include "runtime_coop_menu.inc"
+#include "runtime_coop_settings.inc"
 #include "runtime_coop_gamemode.inc"
 #include "runtime_coop_mpnative.inc"
 #include "runtime_coop_nativelobby.inc"
@@ -4193,7 +4193,7 @@ void Poll() {
     necro::PollGuarded();   // play as a necromorph: pool, MPLevelSettings, slot-0 hand-over on the key
     catchup::Poll();
     bot::Tick();   // the companion bot: spawn, senses, brain, pad
-    if (player_controls::quickTurn || !focusrate::KeyboardAllowed()) bot_aim::Tick(GetTickCount());
+    if (player_controls::quickTurn) bot_aim::Tick(GetTickCount());
     botnet::Tick();   // the host's bots registered with the session, so the partners see them
     botnet::SendLoadouts(GetTickCount());   // and the guns they carry, so their ghosts hold them
     botnet::SendBotSuits(GetTickCount());   // and the suits they wear

@@ -94,9 +94,6 @@ void __fastcall Dispatch(void* aim, void*, uint32_t pitch, uint32_t yaw, uint32_
         target = base + kUpdateAimRva;
         pitch = 0;
         yaw = 0;
-    } else if (!focusrate::KeyboardAllowed()) {
-        // Keep the controller's deltas and bypass the loader's raw mouse input.
-        target = base + kUpdateAimRva;
     } else {
         InterlockedIncrement(&otherCalls);
     }
@@ -186,12 +183,6 @@ void __fastcall OnFloatLook(void* sm, void*, float step) {
     bool bot = false;
     if (Read(machine + kMachineOwner, &owner, 4) && owner)
         for (uint32_t b : botEntities) if (b == owner) bot = true;
-    if (!bot && floatBody && !focusrate::KeyboardAllowed()) {
-        const unsigned char stick = 0;
-        WriteBytes(machine + kFloatMouseFlag, &stick, sizeof(stick));
-        reinterpret_cast<FloatLook>(reinterpret_cast<uintptr_t>(&FloatLookBody))(sm, step);
-        return;
-    }
     if (bot && floatBody) {
         InterlockedIncrement(&floatBotCalls);
         // Its own command when one is fresh, else none. The game's own mouse filter

@@ -449,6 +449,7 @@ DWORD WINAPI Start(LPVOID) {
     // The frontend stream is opened about 3 s from now, so the native mode
     // row's file redirect cannot wait for InstallDelayMs.
     coop::gamemode::native::EarlyInstall(logFile, ini);
+    coop::native_settings::Install(logFile, ini, ds2coop::ConfigFile(directory + "\\", "DS2Randomizer.ini"));
     // global_assets uploads the visor flares before InstallDelayMs as well
     coop::rigcolor::EarlyInstall(logFile, ini);
     coop::fxcolor::EarlyInstall(logFile, ini);

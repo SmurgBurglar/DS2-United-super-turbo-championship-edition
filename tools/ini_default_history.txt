@@ -132,4 +132,4 @@ IndependentFrameRate = 0
 
 [Controls]
 QuickTurn = 0
-InputDevice = 0
+UIInputDevice = 0

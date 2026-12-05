@@ -99,6 +99,8 @@ HISTORY = read_history(Path(__file__).resolve().parent / "ini_default_history.tx
 
 def merge(new: list[str], installed: list[str] | None, defaults: list[str] | None):
     mine = parse(installed)[0] if installed is not None else {}
+    # The display-only UIInputDevice setting has a different meaning.
+    mine.get("controls", {}).pop("inputdevice", None)
     old = parse(defaults)[0] if defaults is not None else None
     newv, new_order, _ = parse(new)
     report = {"yours": [], "updated": [], "added": [], "extra": [], "sections": []}

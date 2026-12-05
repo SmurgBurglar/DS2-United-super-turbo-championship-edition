@@ -448,8 +448,8 @@ namespace DS2CoopConfig
                 "Let the Frame rate cap control pacing by bypassing native VSync and refresh-based limiting. Screen resolution and display refresh stay as selected in the game's Video options."));
             add(B(DisplayControls, "Controls", "QuickTurn", 0, "Quick turn while aiming",
                 "While aiming, push the left stick or hold WASD and press Run to face that direction. A centered stick makes no turn."));
-            add(I(DisplayControls, "Controls", "InputDevice", 0, 0, 2, "Input device",
-                "0 = automatic, 1 = keyboard and mouse only, 2 = controller only. Restart the game to switch devices."));
+            add(I(DisplayControls, "Controls", "UIInputDevice", 0, 0, 2, "UI button prompts",
+                "0 = automatic, 1 = keyboard and mouse prompts, 2 = controller prompts."));
             add(I(Loading, Main, "NavPowerPoolKiB", 4608, 0, 65536, "Pathfinding memory (KiB)",
                 "Memory for enemy pathfinding. Retail has 576 KiB, enough for about 160 enemies; one more and the game stops with \"ran out of available heap memory\". 0 = retail, 4608 = eight times retail.")
                 .Warn(m =>
