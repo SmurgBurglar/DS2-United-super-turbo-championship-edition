@@ -19,7 +19,9 @@ volatile LONG ammoAsks = 0, activations = 0, remoteActivations = 0, marksSets = 
 bool endShown[survival_buffs::kBuffEnd]{};
 constexpr DWORD kMarksFreshMs = 1500;
 
+#include "runtime_rig_special.inc"
 bool On(int b) {
+    if (b == survival_buffs::kSuperKinesis && rigSpecial::owned && NetRole()==0) return true;
     AcquireSRWLockShared(&lock);
     const bool on = active.On(b, GetTickCount());
     ReleaseSRWLockShared(&lock);
@@ -1753,6 +1755,7 @@ void Install(FILE* log, const std::string& ini) {
     uiLog = uiProbeOn;
     hook_site::InstallMid(log, uiProbeOn ? "UI function calls (ui probe: the game's help boxes; the screen shown)" : "UI function calls (the screen shown: controller holds)",
                           base + kUiCallRva, kUiCallHead, sizeof(kUiCallHead), OnUiCall, uiHook);
+    rigSpecial::Install(log);
     superk::Install(file);
     repel::Install(file);   // 0.222
     beacon::Install(file);
@@ -1830,6 +1833,7 @@ void LiveReload(DWORD now) {
                 berserkMelee, berserkKillMs, superKinesis, nameCard ? 1 : 0, noticePlace);
 }
 void TimerTick(DWORD now) {
+    rigSpecial::Tick(now);
     if (!timerBars) return;
     survival_buffs::TimerRow rows[6];
     AcquireSRWLockShared(&lock);
