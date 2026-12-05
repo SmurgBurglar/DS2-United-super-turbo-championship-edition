@@ -969,6 +969,8 @@ namespace DS2CoopConfig
                 "Unlocks the collector's edition, Dr Pepper, viral and developer suits."));
             add(B(Multiplayer, "Loadout", "RivetGun", 1, "Rivet Gun",
                 "Unlocks the Rivet Gun."));
+            add(C(Multiplayer, "Loadout", "RivetStasisMs", 400, 0, 2000, "Rivet Gun Stasis (ms)",
+                "Slows enemies to half speed on your Rivet Gun hits. 0 disables it. Save to apply on the next eligible hit."));
             add(B(Multiplayer, "MpMap", "Enabled", 0, "Multiplayer map visit",
                 "Plays a multiplayer map in single player: press the key below twice within 3 seconds in the campaign, and again on the map to go back to your checkpoint. Survival and the main menu entries build on it. Back up your save first.")
                 .Under("Multiplayer map visit")

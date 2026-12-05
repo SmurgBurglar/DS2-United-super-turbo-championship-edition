@@ -2460,6 +2460,7 @@ DWORD Window(DWORD lan, DWORD cap = 3000) {
 }  // namespace netclock
 namespace npcs { struct LocalClass; const LocalClass* LocalByVtable(uint32_t vtable); const LocalClass* LocalByDescriptor(uint32_t descriptor); bool LocalNeutral(uint32_t vtable); }   // runtime_coop_npcs.inc
 namespace bot { bool ApplyKongStasis(uint32_t entity, float factor, float duration); }
+namespace rivet { uint32_t Target(const void*, uint32_t); void Slow(uint32_t, uint32_t); }
 #include "runtime_coop_hits.inc"
 namespace mirror { extern bool actionOutcomes; }
 #include "runtime_coop_storyobjects.inc"
@@ -3920,6 +3921,7 @@ void LoadingTick(DWORD now) {
 #include "runtime_coop_difficulty.inc"
 #include "runtime_coop_mappictures.inc"
 #include "runtime_coop_loadout.inc"
+#include "runtime_coop_rivet.inc"
 #include "runtime_coop_suitstats.inc"   // [Suits] DlcLikeEngineering
 #include "runtime_coop_uiprobe.inc"     // [Shop] UiProbe (research)
 #include "runtime_coop_logprobe.inc"    // [Shop] LogProbe (research)

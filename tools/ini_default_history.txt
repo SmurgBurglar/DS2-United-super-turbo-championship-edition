@@ -134,3 +134,6 @@ IndependentFrameRate = 0
 QuickTurn = 0
 QuickTurnButton = 0
 UIInputDevice = 0
+
+[Loadout]
+RivetStasisMs = 400
