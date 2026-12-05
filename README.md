@@ -326,6 +326,23 @@ proxy). It lists games and checks passwords; it relays no traffic. While a game 
 Joining connects your game to the host's PC and shares your IP address with it: only join hosts
 you trust.
 
+## Code layout
+
+| Area | Start here |
+| --- | --- |
+| Co-op startup and runtime | [coop_plugin.cpp](src/coop_plugin.cpp) loads the co-op half. [runtime_coop.inc](src/runtime_coop.inc) contains the main update loop. [runtime_coop_startup.inc](src/runtime_coop_startup.inc) installs the feature modules, and [runtime_coop_diagnostics.inc](src/runtime_coop_diagnostics.inc) writes the counters and diagnostics. |
+| Randomizer startup and runtime | [observer.cpp](src/observer.cpp) loads the randomizer half. Its feature modules are the other `src/runtime_*.inc` files. |
+| Native settings and player controls | [settings](src/settings) holds the [native menu hooks](src/settings/native_menu.inc), [option definitions and INI bindings](src/settings/options.inc), [scrolling logic](src/settings/viewport.h), and [Quick Turn input](src/settings/player_controls.inc). |
+| Survival, bots, and RIG store | [runtime_survival.inc](src/runtime_survival.inc) runs waves. [runtime_coop_buffs.inc](src/runtime_coop_buffs.inc), [runtime_coop_bot.inc](src/runtime_coop_bot.inc), and [runtime_coop_shop.inc](src/runtime_coop_shop.inc) handle effects, bots, and the store. |
+| Windows configurator | [tools/RandomizerConfig](tools/RandomizerConfig) contains the C# UI. [Schema.cs](tools/RandomizerConfig/Schema.cs) defines its options. |
+| Verification and packaging | [tests](tests) contains unit tests, [scripts](scripts) contains their build commands, and [tools](tools) contains asset builders and release utilities. |
+
+To add an option to Visuals or Controls, define the label, value, and INI binding in
+[options.inc](src/settings/options.inc), then register the row in `kVisualsOptions` or
+`kControlsOptions`. The menu allocates rows from those lists and scrolls them through
+the stock screen's visible slots. Run `scripts\build_native_settings_tests.cmd` after
+changing the layout or row mapping.
+
 ## Building
 
 Visual Studio 2022 with the x86 toolchain and Python 3. `build_ds2coop.cmd`

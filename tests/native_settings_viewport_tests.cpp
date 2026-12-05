@@ -1,0 +1,30 @@
+// Dead Space 2 United by Richard Hafer.
+#include "settings/viewport.h"
+#include <cassert>
+
+int main() {
+    using settings_viewport::AtSelection;
+    assert(AtSelection(0, 7, 0).size == 0);
+    assert(AtSelection(4, 7, 2).size == 4);
+
+    const auto visuals = AtSelection(9, 7, 8);
+    assert(visuals.first == 2 && visuals.Slot(0) == -1);
+    assert(visuals.Slot(7) == 5 && visuals.Slot(8) == 6);
+    assert(visuals.Row(6) == 8 && visuals.Row(7) == -1);
+    assert(AtSelection(9, 7, 0).Row(0) == 0);
+
+    const auto controls = AtSelection(10, 8, 9);
+    assert(controls.first == 2 && controls.Row(7) == 9);
+    assert(AtSelection(10, 8, -1).first == 0);
+
+    for (int total = 1; total < 50; ++total) {
+        for (int selected = 0; selected < total; ++selected) {
+            const auto window = AtSelection(total, 7, selected);
+            assert(window.Slot(selected) >= 0);
+            for (int slot = 0; slot < window.size; ++slot) {
+                assert(window.Row(slot) < total);
+                assert(window.Slot(window.Row(slot)) == slot);
+            }
+        }
+    }
+}

@@ -1,9 +1,8 @@
 // Dead Space 2 United by Richard Hafer.
-namespace native_settings {
+// Included by native_menu.inc within native_settings.
+
 enum Setting { FrameCap, IndependentRate, QuickTurn, PromptDevice, SettingCount };
 
-constexpr int kVisualsRows = 7, kControlsRows = 8;
-constexpr int kVisualsAdded = 2, kControlsAdded = 2;
 constexpr int kFrameRates[] = {0, 30, 60, 90, 120, 144, 165, 180, 200, 240};
 const char* const kOnOff[] = {"Off", "On"};
 const char* const kDevices[] = {"Automatic", "Keyboard / Mouse", "Controller"};
@@ -37,13 +36,6 @@ struct Row {
     ValueText text;
 };
 static_assert(sizeof(Row) == 0x60 && offsetof(Row, action) == 0x40 && offsetof(Row, text) == 0x5C);
-struct RowList {
-    Row* rows;
-    int count, capacity, navigationCount;
-};
-
-safetyhook::InlineHook visualsBuilder, controlsBuilder;
-safetyhook::MidHook visualsAllocation, controlsAllocation, promptMaskHook;
 std::string unitedPath, randomizerPath;
 int values[SettingCount]{};
 std::atomic<int> promptDevice{0};
@@ -116,64 +108,11 @@ void SetRow(Row& row) {
     row.text = DisplayValue<setting>;
 }
 
-template<int vanilla, int extra>
-void ReserveRows(SafetyHookContext& ctx) {
-    // Constructors have just pushed the requested capacity. Only increase
-    // capacity here. The row count remains vanilla until the builder succeeds.
-    auto* wanted = reinterpret_cast<int*>(ctx.esp);
-    if (*wanted == vanilla) *wanted = vanilla + extra;
-}
+using RowSetup = void (*)(Row&);
+constexpr RowSetup kVisualsOptions[] = {SetRow<FrameCap>, SetRow<IndependentRate>};
+constexpr RowSetup kControlsOptions[] = {SetRow<QuickTurn>, SetRow<PromptDevice>};
 
-Row* ExtensionRows(void* screen, int vanilla, int extra) {
-    auto& list = *reinterpret_cast<RowList*>(static_cast<uint8_t*>(screen) + 0x220);
-    const int expanded = vanilla + extra;
-    if (!list.rows || list.capacity < expanded) {
-        gate::Event("native settings: stock %d-row screen has capacity %d, needs %d", vanilla, list.capacity, expanded);
-        return nullptr;
-    }
-    if (list.count != vanilla && list.count != expanded) return nullptr;
-    list.count = expanded;
-    list.navigationCount = expanded;
-    return list.rows + vanilla;
-}
-
-void __fastcall BuildVisuals(void* screen, void*) {
-    visualsBuilder.thiscall<void>(screen);
-    if (auto* rows = ExtensionRows(screen, kVisualsRows, kVisualsAdded)) {
-        SetRow<FrameCap>(rows[0]);
-        SetRow<IndependentRate>(rows[1]);
-        static bool logged = false;
-        if (!logged) {
-            gate::Event("native settings: Visuals rows added");
-            logged = true;
-        }
-    }
-}
-
-void __fastcall BuildControls(void* screen, void*) {
-    controlsBuilder.thiscall<void>(screen);
-    if (auto* rows = ExtensionRows(screen, kControlsRows, kControlsAdded)) {
-        SetRow<QuickTurn>(rows[0]);
-        SetRow<PromptDevice>(rows[1]);
-        static bool logged = false;
-        if (!logged) {
-            gate::Event("native settings: Controls rows added");
-            logged = true;
-        }
-    }
-}
-
-void SelectPromptBindings(SafetyHookContext& ctx) {
-    // The native formatter is about to store its search mask in a temporary
-    // visitor. Bits 1 and 2 resolve mouse and keyboard bindings. Bit 4 resolves
-    // the action's authored controller label. The controller manager is read-only.
-    constexpr uintptr_t keyboardMouse = 3, controller = 4;
-    const int choice = promptDevice.load(std::memory_order_relaxed);
-    if (choice == 1) ctx.eax = keyboardMouse;
-    if (choice == 2) ctx.eax = controller;
-}
-
-void Install(FILE* log, const std::string& ini, const std::string& randomizerIni) {
+void LoadOptions(const std::string& ini, const std::string& randomizerIni) {
     unitedPath = ini;
     randomizerPath = randomizerIni;
     for (int i = 0; i < SettingCount; ++i) {
@@ -188,23 +127,4 @@ void Install(FILE* log, const std::string& ini, const std::string& randomizerIni
     char retiredValue[12];
     if (GetPrivateProfileStringA("Controls", "InputDevice", "", retiredValue, sizeof(retiredValue), unitedPath.c_str()))
         WritePrivateProfileStringA("Controls", "InputDevice", nullptr, unitedPath.c_str());
-
-    static const unsigned char kVisualsReserve[] = {0x51, 0xE8, 0x88, 0x82, 0xFE, 0xFF, 0x83, 0xC4, 0x14};
-    static const unsigned char kControlsReserve[] = {0x51, 0xE8, 0x7B, 0x7A, 0xFE, 0xFF, 0x83, 0xC4, 0x14};
-    static const unsigned char kVisualsBuild[] = {0x83, 0xEC, 0x50, 0x53, 0x55, 0x56, 0x57, 0x8B, 0xF1};
-    static const unsigned char kControlsBuild[] = {0x83, 0xEC, 0x50, 0x53, 0x55, 0x56, 0x57, 0x8B, 0xF9};
-    static const unsigned char kPromptMask[] = {0x89, 0x44, 0x24, 0x2C, 0x8B, 0x45, 0x14, 0x89, 0x4C, 0x24, 0x30};
-    promptHookReady = hook_site::InstallMid(log, "native settings prompt bindings", base + 0x37410,
-                                           kPromptMask, sizeof(kPromptMask), SelectPromptBindings, promptMaskHook);
-    if (hook_site::InstallMid(log, "native settings Visuals capacity", base + 0xCF0162,
-                              kVisualsReserve, sizeof(kVisualsReserve), ReserveRows<kVisualsRows, kVisualsAdded>, visualsAllocation)) {
-        hook_site::Install(log, "native settings Visuals rows", base + 0xCD5470,
-                           kVisualsBuild, sizeof(kVisualsBuild), reinterpret_cast<void*>(BuildVisuals), visualsBuilder);
-    }
-    if (hook_site::InstallMid(log, "native settings Controls capacity", base + 0xCF096F,
-                              kControlsReserve, sizeof(kControlsReserve), ReserveRows<kControlsRows, kControlsAdded>, controlsAllocation)) {
-        hook_site::Install(log, "native settings Controls rows", base + 0xCD6BC0,
-                           kControlsBuild, sizeof(kControlsBuild), reinterpret_cast<void*>(BuildControls), controlsBuilder);
-    }
 }
-}  // namespace native_settings
