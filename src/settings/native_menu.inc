@@ -18,6 +18,7 @@ struct RowList {
     Row* rows;
     int count, capacity, navigationCount;
 };
+#include "display_mode_probe.inc"
 
 safetyhook::InlineHook visualsBuilder, controlsBuilder;
 safetyhook::MidHook visualsAllocation, controlsAllocation, promptMaskHook;
@@ -175,6 +176,7 @@ Row* ExtensionRows(void* screen, int vanilla, int extra) {
 
 void __fastcall BuildVisuals(void* screen, void*) {
     visualsBuilder.thiscall<void>(screen);
+    ProbeVisualRows(screen);
     if (auto* rows = ExtensionRows(screen, kVisualsRows, std::size(kVisualsOptions))) {
         for (size_t i = 0; i < std::size(kVisualsOptions); ++i) kVisualsOptions[i](rows[i]);
         static bool logged = false;

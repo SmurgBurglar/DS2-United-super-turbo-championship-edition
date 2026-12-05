@@ -1,3 +1,4 @@
+// Dead Space 2 United by Richard Hafer.
 // Proximity voice chat: the codec, the talk gate, the range (coop_voip.h).
 #include "../src/coop_voip.h"
 #include <cassert>

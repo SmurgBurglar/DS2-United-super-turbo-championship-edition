@@ -1,3 +1,4 @@
+// Dead Space 2 United by Richard Hafer.
 // Kill statistics (src/coop_killstats.h).
 #include "../src/coop_killstats.h"
 #include <cassert>

@@ -1,3 +1,4 @@
+// Dead Space 2 United by Richard Hafer.
 // Text chat (src/coop_chat.h).
 #include "../src/coop_chat.h"
 #include <cassert>
