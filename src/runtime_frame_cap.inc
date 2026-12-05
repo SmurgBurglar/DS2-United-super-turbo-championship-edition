@@ -14,7 +14,11 @@ safetyhook::InlineHook tickHook;
 safetyhook::MidHook presentationHook, nativePaceHook;
 bool installed = false;
 bool independent = false;
-unsigned fpsCap = 60;
+std::atomic<unsigned> fpsCap{60};
+unsigned pacedRate = 0;
+std::string capIni;
+settings_ini::Watch capWatch;
+FILE* capLog = nullptr;
 LARGE_INTEGER frequency{}, lastFrame{};
 volatile LONG frames = 0, slept = 0;
 
@@ -40,11 +44,31 @@ void InstallIndependent(FILE* log, const std::string& ini) {
     std::fprintf(log, "frame_cap independent=%d (native VSync and refresh pacing bypassed when active)\n", independent);
 }
 
-void Pace() {
+unsigned ReadCap(const std::string& ini) {
+    const int fps = ConfigInt(ini, "DS2Randomizer", "FpsCap", 60, 0, 240);
+    return fps ? (std::max)(30, fps) : 0;
+}
+
+void ApplyCap(unsigned cap) {
+    if (cap == pacedRate) return;
+    if ((cap == 0) != (pacedRate == 0)) {
+        using TimerPeriod = UINT(WINAPI*)(UINT);
+        static HMODULE winmm = LoadLibraryA("winmm.dll");
+        static auto begin = winmm ? reinterpret_cast<TimerPeriod>(GetProcAddress(winmm, "timeBeginPeriod")) : nullptr;
+        static auto end = winmm ? reinterpret_cast<TimerPeriod>(GetProcAddress(winmm, "timeEndPeriod")) : nullptr;
+        static bool periodSet = false;
+        if (cap && begin && end) periodSet = begin(1) == 0;
+        if (!cap && periodSet) { end(1); periodSet = false; }
+    }
+    pacedRate = cap;
+    lastFrame = {};
+}
+
+void Pace(unsigned cap) {
     LARGE_INTEGER now{};
     QueryPerformanceCounter(&now);
     if (lastFrame.QuadPart) {
-        const LONGLONG interval = frequency.QuadPart / fpsCap;
+        const LONGLONG interval = frequency.QuadPart / cap;
         const LONGLONG due = lastFrame.QuadPart + interval;
         if (now.QuadPart < due) {
             const LONGLONG spinTicks = frequency.QuadPart / 500;   // 2 ms
@@ -73,21 +97,26 @@ void __cdecl OnFrameTick() {
     zone_unload::FrameSweep();
     if (survivalFrameTick) survivalFrameTick();
     ds2_watchdog_runtime::FrameWork();
-    if (fpsCap) Pace();
+    if (capWatch.Changed(capIni.c_str(), GetTickCount())) {
+        const unsigned next = ReadCap(capIni);
+        if (next != fpsCap.exchange(next, std::memory_order_relaxed))
+            std::fprintf(capLog, "frame_cap live fps=%u\n", next);
+    }
+    const unsigned cap = fpsCap.load(std::memory_order_relaxed);
+    ApplyCap(cap);
+    if (cap) Pace(cap);
 }
 
 bool Install(FILE* log, const std::string& ini) {
-    fpsCap = static_cast<unsigned>(ConfigInt(ini, "DS2Randomizer", "FpsCap", 60, 0, 240));
-    if (fpsCap && fpsCap < 30) fpsCap = 30;
+    capIni = ini;
+    capLog = log;
+    capWatch.Start(ini.c_str());
+    const unsigned cap = ReadCap(ini);
+    fpsCap.store(cap, std::memory_order_relaxed);
     // mov eax,[0x0204D414] / sub esp,0xC / cmp eax,[0x0204D418] / je
     static const unsigned char kSite[] = {0xA1,0x14,0xD4,0x04,0x02,0x83,0xEC,0x0C,0x3B,0x05,0x18,0xD4,0x04,0x02,0x74,0x05};
     QueryPerformanceFrequency(&frequency);
     if (!frequency.QuadPart) return false;
-    // 1 ms timer period without linking winmm: the plugin only needs the one call
-    if (HMODULE winmm = fpsCap ? LoadLibraryA("winmm.dll") : nullptr) {
-        using BeginPeriod = UINT(WINAPI*)(UINT);
-        if (auto begin = reinterpret_cast<BeginPeriod>(GetProcAddress(winmm, "timeBeginPeriod"))) begin(1);
-    }
     // Other plugins wrap the same call. Taken under the shared lock and chained
     // behind whichever got there first; refusing used to leave the game
     // uncapped exactly when another plugin was loaded.
@@ -97,7 +126,7 @@ bool Install(FILE* log, const std::string& ini) {
     installed = true;
     InstallIndependent(log, ini);
     // FpsCap=0 keeps the hook as a plain frame counter, so uncapped logs show the rate.
-    if (fpsCap) std::fprintf(log, "frame_cap fps=%u\n", fpsCap);
+    if (cap) std::fprintf(log, "frame_cap fps=%u\n", cap);
     else std::fprintf(log, "frame_cap off (FpsCap=0), counting frames only\n");
     return true;
 }
@@ -110,7 +139,7 @@ void WriteDiagnostics(FILE* log) {
         const DWORD tick = GetTickCount();
         const double measured = last >= 0 && tick != lastTick ? (now - last) * 1000.0 / (tick - lastTick) : 0.0;
         std::fprintf(log, "frame_cap frames=%ld paced=%ld fps=%u measured_fps=%.0f\n", now,
-                     InterlockedCompareExchange(&slept, 0, 0), fpsCap, measured);
+                     InterlockedCompareExchange(&slept, 0, 0), fpsCap.load(std::memory_order_relaxed), measured);
         last = now;
         lastTick = tick;
     }

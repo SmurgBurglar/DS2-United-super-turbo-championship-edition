@@ -6,6 +6,7 @@
 #include <windows.h>
 #include "ds2coop_config.h"
 #include <array>
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -19,6 +20,7 @@
 #include "selection.h"
 #include "stats.h"            // [PlayerStats] (runtime_stats.inc)
 #include "coop_stats_sync.h"  // and the host's copy on a partner
+#include "settings/ini_watch.h"
 #include "spawner_rules.h"
 #include "extra_spawns.h"
 #include "more_enemies.h"
@@ -816,7 +818,7 @@ DWORD WINAPI Worker(void* module) {
         std::fprintf(log, "extra_spawns off: the selection hook is not installed (see the lookup or selection hook line above)\n");
     }
     pregnant_brood::Configure(ini);
-    const bool broodSpawns = pregnant_brood::enabled && selectionHook;
+    const bool broodSpawns = static_cast<bool>(selectionHook);
     // Broods use the shared spawner path even when scripted extra spawns are off.
     if ((moreEnemies.enabled || HordesActive() || extraSpawnsEnabled || survivalWanted || broodSpawns) && !InstallMoreEnemies(log, broodSpawns)) {
         moreEnemies.enabled = false;
@@ -1194,7 +1196,7 @@ extern "C" __declspec(dllexport) int __cdecl DS2Randomizer_AdoptSeed(unsigned se
 // to send them on; a partner's hands over the host's (null to forget them). Any thread.
 extern "C" __declspec(dllexport) int __cdecl DS2Stats_Settings(void* out, int size) {
     if (!out || size < static_cast<int>(sizeof(coop_stats_sync::Wire))) return 0;
-    const coop_stats_sync::Wire w = coop_stats_sync::Pack(stats::cfg);
+    const auto w = stats::OwnWire();
     std::memcpy(out, &w, sizeof(w));
     return static_cast<int>(sizeof(w));
 }

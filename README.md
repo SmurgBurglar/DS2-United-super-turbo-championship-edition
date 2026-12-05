@@ -135,6 +135,25 @@ them while any player lacks the file.
 Every hook checks a byte signature before it is placed, and the log says which
 ones went in. An unsupported build of the game is left alone.
 
+### Settings during play
+
+Use **Options → Visuals** for the frame-rate cap and **Options → Controls** for
+Quick Turn and button prompts. You can also save those settings in
+`DS2UnitedConfig.exe` while the game runs. File changes are picked up on the
+next periodic check.
+
+The configurator and INI files also support live changes to weapon and suit
+stats, the Survival HUD, markers and radar, voice playback when a pack is
+running, Ubermorph regrowth, and Pregnant brood tuning. In co-op, the host
+sets gameplay rules and shares Player Stats with partners. Brood changes
+start with the next burst and regrowth changes apply on the next regrowth check.
+
+Survival wave rules reload between runs or at level transitions. Buff and
+poison tuning reloads at the main menu or while loading. Independent FPS
+requires a restart to apply its Direct3D presentation settings. Changes to
+startup features such as co-op activation, director activation, randomizer
+seed and streaming overrides also require a restart.
+
 ## Install
 
 **[Download the latest release](https://github.com/RichardHafer/DS2-United/releases/latest)**

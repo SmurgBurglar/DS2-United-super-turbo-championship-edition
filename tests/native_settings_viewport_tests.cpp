@@ -1,7 +1,35 @@
 // Dead Space 2 United by Richard Hafer.
 #include "settings/viewport.h"
 #include "settings/quick_turn.h"
+#include "settings/ini_watch.h"
 #include <cassert>
+
+void CheckIniWatch() {
+    char dir[MAX_PATH]{}, file[MAX_PATH]{};
+    const DWORD dirLength = GetTempPathA(MAX_PATH, dir);
+    assert(dirLength && dirLength < MAX_PATH);
+    assert(GetTempFileNameA(dir, "ds2", 0, file));
+    assert(DeleteFileA(file));
+    settings_ini::Watch watch;
+    watch.Start(file);
+    assert(!watch.Changed(file, 1000));
+
+    HANDLE handle = CreateFileA(file, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    assert(handle != INVALID_HANDLE_VALUE);
+    assert(CloseHandle(handle));
+    assert(!watch.Changed(file, 1500)); // The scan is throttled.
+    assert(watch.Changed(file, 2000));
+    assert(!watch.Changed(file, 3000));
+
+    handle = CreateFileA(file, GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    assert(handle != INVALID_HANDLE_VALUE);
+    DWORD written = 0;
+    assert(WriteFile(handle, "x", 1, &written, nullptr) && written == 1);
+    assert(CloseHandle(handle));
+    assert(watch.Changed(file, 4000));
+    assert(DeleteFileA(file));
+    assert(!watch.Changed(file, 5000));
+}
 
 void CheckQuickTurn() {
     using namespace settings_quick_turn;
@@ -77,4 +105,5 @@ int main() {
         }
     }
     CheckQuickTurn();
+    CheckIniWatch();
 }

@@ -132,13 +132,15 @@ void OnPacket(const Packet& p) {
 // (dormant fall, regenerate: Undismember, the get-up). Mode 0 = the game's rule, 1 = never
 // (limbs stay off), 2 = at once (yes whenever a part is gone); DelaySeconds: no regrowth until
 // that long after the last cut, whatever the rule says. The host's (it runs the NPC).
-int regenMode = 0;
-float regenDelay = 0.0f;
+struct Rule { int mode = 0; int delay = 0; };
+std::atomic<Rule> regenRule{};
 safetyhook::InlineHook shouldHook;
 volatile LONG asks = 0, refusedNever = 0, refusedDelay = 0, forced = 0, allowed = 0, ruleLines = 0;
 constexpr uint32_t kGameTimeRva = 0x1C4D3C4, kLastCut = 0x920;
 bool __fastcall OnShouldRegenerate(void* npc, void*) {
     const bool rule = shouldHook.thiscall<bool>(npc);
+    const auto settings = regenRule.load(std::memory_order_relaxed);
+    if (!settings.mode && !settings.delay) return rule;
     InterlockedIncrement(&asks);
     const uint32_t self = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(npc));
     uint32_t cut = 0;
@@ -149,26 +151,28 @@ bool __fastcall OnShouldRegenerate(void* npc, void*) {
     const float since = timed ? now - lastCut : 1e9f;
     bool answer = rule;
     const char* why = nullptr;
-    if (regenMode == 1) { if (rule) { answer = false; why = "never ([Regen] Mode=1)"; InterlockedIncrement(&refusedNever); } }
-    else if (regenMode == 2 && partsGone && !rule) { answer = true; why = "at once ([Regen] Mode=2)"; InterlockedIncrement(&forced); }
-    if (answer && regenDelay > 0.0f && since < regenDelay) { answer = false; why = "delayed ([Regen] DelaySeconds)"; InterlockedIncrement(&refusedDelay); }
+    if (settings.mode == 1) { if (rule) { answer = false; why = "never ([Regen] Mode=1)"; InterlockedIncrement(&refusedNever); } }
+    else if (settings.mode == 2 && partsGone && !rule) { answer = true; why = "at once ([Regen] Mode=2)"; InterlockedIncrement(&forced); }
+    if (answer && settings.delay > 0 && since < static_cast<float>(settings.delay)) { answer = false; why = "delayed ([Regen] DelaySeconds)"; InterlockedIncrement(&refusedDelay); }
     if (answer) InterlockedIncrement(&allowed);
     if (why && InterlockedIncrement(&ruleLines) <= 40)
         gate::Event("regen: Ubermorph %08X: the game says %s, cut state %08X, %.1f s since the last cut: %s", self, rule ? "regrow" : "not yet", cut, since, why);
     return answer;
 }
+void ReadSettings(const std::string& ini) {
+    const auto mode = static_cast<int>(GetPrivateProfileIntA("Regen", "Mode", 0, ini.c_str()));
+    const auto delay = static_cast<int>(GetPrivateProfileIntA("Regen", "DelaySeconds", 0, ini.c_str()));
+    const Rule next{mode >= 0 && mode <= 2 ? mode : 0, std::max(0, delay)};
+    const auto previous = regenRule.exchange(next, std::memory_order_relaxed);
+    if (next.mode != previous.mode || next.delay != previous.delay)
+        gate::Event("regen: Ubermorph mode=%d delay=%d s hook=%d", next.mode, next.delay, shouldHook ? 1 : 0);
+}
 bool Install(FILE* log, const std::string& ini) {
-    regenMode = static_cast<int>(GetPrivateProfileIntA("Regen", "Mode", 0, ini.c_str()));
-    if (regenMode < 0 || regenMode > 2) regenMode = 0;
-    regenDelay = static_cast<float>(GetPrivateProfileIntA("Regen", "DelaySeconds", 0, ini.c_str()));
-    if (regenMode || regenDelay > 0.0f) {
-        // push ebp / mov ebp,esp / and esp,-16 / sub esp,14h / push ebx / push esi / mov esi,ecx / mov eax,[esi+0Ch]
-        static const unsigned char kShould[] = {0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0, 0x83, 0xEC, 0x14, 0x53, 0x56, 0x8B, 0xF1, 0x8B, 0x46, 0x0C};
-        const bool ok = hook_site::Install(log, "regen CadaverousNPC::ShouldRegenerate", base + 0xBE6C70, kShould, sizeof(kShould),
-                                           reinterpret_cast<void*>(OnShouldRegenerate), shouldHook);
-        std::fprintf(log, "regen: the Ubermorph regrows %s%s (%s)\n", regenMode == 1 ? "never" : regenMode == 2 ? "as soon as a part is gone" : "by the game's rule",
-                     regenDelay > 0.0f ? (", not before " + std::to_string(static_cast<int>(regenDelay)) + " s after a cut").c_str() : "", ok ? "hooked" : "HOOK MISSING: the game's rule");
-    }
+    // push ebp / mov ebp,esp / and esp,-16 / sub esp,14h / push ebx / push esi / mov esi,ecx / mov eax,[esi+0Ch]
+    static const unsigned char kShould[] = {0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0, 0x83, 0xEC, 0x14, 0x53, 0x56, 0x8B, 0xF1, 0x8B, 0x46, 0x0C};
+    hook_site::Install(log, "regen CadaverousNPC::ShouldRegenerate", base + 0xBE6C70, kShould, sizeof(kShould),
+                       reinterpret_cast<void*>(OnShouldRegenerate), shouldHook);
+    ReadSettings(ini);
     enabled = GetPrivateProfileIntA("Coop", "ShareRegeneration", 0, ini.c_str()) != 0;
     if (enabled) {
         // push esi / mov esi,ecx / mov ecx,[esi+6Ch] / test ecx,ecx / je / movzx
@@ -181,12 +185,13 @@ bool Install(FILE* log, const std::string& ini) {
 }
 
 void WriteDiagnostics(FILE* log) {
-    if (!installed && !regenMode && !(regenDelay > 0.0f)) return;
+    const auto settings = regenRule.load(std::memory_order_relaxed);
+    if (!installed && !settings.mode && !settings.delay) return;
     static LONG last = -1;
     const LONG n = reported + received + asks / 30 + refusedNever * 3 + refusedDelay * 5 + forced * 7;
     if (n == last) return;
     last = n;
-    if (regenMode || regenDelay > 0.0f)
+    if (settings.mode || settings.delay > 0)
         std::fprintf(log, "regen asks=%ld allowed=%ld refused_never=%ld refused_delay=%ld forced=%ld\n", asks, allowed, refusedNever, refusedDelay, forced);
     std::fprintf(log, "coop_regen reported=%ld received=%ld applied=%ld not_found=%ld not_ghost=%ld no_component=%ld faults=%ld\n", reported, received,
                  applied, notFound, notGhost, noComponent, faults);

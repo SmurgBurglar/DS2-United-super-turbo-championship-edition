@@ -10,7 +10,7 @@
 // line hides in the pause menu, in a cutscene and outside a level.
 namespace zone { bool OverlayText(char* out, size_t size); }   // runtime_coop_zone.inc
 namespace hud {
-bool enabled = true, installed = false;
+std::atomic<bool> enabled{false};
 int scalePercent = 75, topPermille = 18;
 uint32_t textColor = 0, flashColor = 0;   // 0: the overlay's stock colours
 constexpr DWORD kPollMs = 100, kLocalFreshMs = 1500, kRemoteFreshMs = 3500, kResendMs = 1000;
@@ -22,7 +22,7 @@ char sentText[136] = "";
 volatile LONG pushes = 0, remoteIn = 0, sent = 0, shownTicks = 0, hiddenPaused = 0, hiddenCutscene = 0, changes = 0, lines = 0;
 char shownLine[96] = "";
 
-bool Ready() { return enabled && installed && overlay::ready && !InterlockedCompareExchange(&overlay::disabled, 0, 0); }
+bool Ready() { return enabled && overlay::ready && !InterlockedCompareExchange(&overlay::disabled, 0, 0); }
 // Any thread (the director's).
 void SetLocal(const char* line, const char* flash) {
     AcquireSRWLockExclusive(&lock);
@@ -55,7 +55,7 @@ void SetRemote(const char* text) {
 // The director's thread stamps a later tick than the one this poll took: signed, so it counts as fresh.
 bool Fresh(DWORD now, DWORD at, DWORD ms) { return at && static_cast<LONG>(now - at) < static_cast<LONG>(ms); }
 void Tick(DWORD now) {
-    if (!enabled || !installed || now - lastPoll < kPollMs) return;
+    if (!Ready() || now - lastPoll < kPollMs) return;
     lastPoll = now;
     overlay::Hud h{};
     bool fresh = false;
@@ -140,8 +140,7 @@ uint32_t ParseColor(const char* text, uint32_t alpha, bool& known) {
     return 0;
 }
 
-void Install(FILE* log, const std::string& ini) {
-    enabled = GetPrivateProfileIntA("Hud", "Enabled", 0, ini.c_str()) != 0;
+void ReadSettings(const std::string& ini) {
     char color[32]{}, flash[32]{};
     GetPrivateProfileStringA("Hud", "Color", "stock", color, sizeof(color), ini.c_str());
     GetPrivateProfileStringA("Hud", "FlashColor", "", flash, sizeof(flash), ini.c_str());
@@ -156,13 +155,17 @@ void Install(FILE* log, const std::string& ini) {
     GetPrivateProfileStringA("Hud", "Top", "1.8", text, sizeof(text), ini.c_str());
     const double top = std::atof(text);
     topPermille = top >= 0.0 && top <= 40.0 ? static_cast<int>(top * 10.0 + 0.5) : 18;
-    if (!enabled) { std::fprintf(log, "hud off ([Hud] Enabled=0): the survival director uses RIG notices\n"); return; }
-    if (!overlay::ready) overlay::Install(log, ini);
-    installed = overlay::ready;
-    std::fprintf(log, "hud %s: scale %d%% of the panel font, %.1f%% from the top%s\n", installed ? "on" : "OFF (the overlay did not go in)", scalePercent,
-                 topPermille / 10.0, installed ? "; the survival director's RIG notices stay off while it is up" : "");
-    std::fprintf(log, "hud colours: line %s -> %08X%s, events %s -> %08X%s (0 = stock)\n", color, textColor, colorKnown ? "" : " (unknown, stock)",
-                 flash[0] ? flash : "(follows the line)", flashColor, flashKnown ? "" : " (unknown, stock)");
+    const bool want = GetPrivateProfileIntA("Hud", "Enabled", 0, ini.c_str()) != 0;
+    if (enabled.exchange(want) && !want) {
+        overlay::HideHud();
+        shownLine[0] = sentText[0] = 0;
+    }
+}
+void Install(FILE* log, const std::string& ini) {
+    ReadSettings(ini);
+    if (enabled && !overlay::ready) overlay::Install(log, ini);
+    std::fprintf(log, "hud enabled=%d overlay=%d scale=%d%% top=%.1f%% line_color=%08X flash_color=%08X\n",
+                 enabled.load(), overlay::ready, scalePercent, topPermille / 10.0, textColor, flashColor);
 }
 void WriteDiagnostics(FILE* log) {
     if (!enabled) return;
@@ -171,7 +174,7 @@ void WriteDiagnostics(FILE* log) {
                      InterlockedCompareExchange(&hiddenPaused, 0, 0) * 7 + InterlockedCompareExchange(&hiddenCutscene, 0, 0) * 11;
     if (sum == last) return;
     last = sum;
-    std::fprintf(log, "hud installed=%d pushes=%ld remote_in=%ld sent=%ld changes=%ld shown_ticks=%ld hidden_paused=%ld hidden_cutscene=%ld line='%s'\n", installed ? 1 : 0,
+    std::fprintf(log, "hud installed=%d pushes=%ld remote_in=%ld sent=%ld changes=%ld shown_ticks=%ld hidden_paused=%ld hidden_cutscene=%ld line='%s'\n", overlay::ready ? 1 : 0,
                  InterlockedCompareExchange(&pushes, 0, 0), InterlockedCompareExchange(&remoteIn, 0, 0), InterlockedCompareExchange(&sent, 0, 0),
                  InterlockedCompareExchange(&changes, 0, 0), InterlockedCompareExchange(&shownTicks, 0, 0), InterlockedCompareExchange(&hiddenPaused, 0, 0),
                  InterlockedCompareExchange(&hiddenCutscene, 0, 0), shownLine);

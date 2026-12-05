@@ -26,7 +26,8 @@
 namespace turret { uint32_t SimMs(); }   // runtime_coop_turret.inc: game time, stands still in the pause
 namespace marks { unsigned NecroGhosts(uint32_t* out, unsigned cap); }   // runtime_coop_marks.inc: necro_spotted
 namespace voices {
-bool enabled = true, subtitles = true, installed = false, muteIsaac = true;
+bool enabled = true, subtitles = true, installed = false;
+std::atomic<bool> muteIsaac{true};
 std::string folder;                       // plugins\voices
 std::vector<coop_voices::Pack> packs;
 std::vector<int> defaults;
@@ -1077,7 +1078,6 @@ void Situations(DWORD now) {
 void InstallMute(FILE* log) {
     for (const auto& v : coop_voices::kVocals) vocals.push_back({v.hash, v.kind});
     std::sort(vocals.begin(), vocals.end());
-    if (!muteIsaac) { std::fprintf(log, "voices: Isaac keeps his own voice ([Voices] MuteIsaac=0)\n"); return; }
     // sub esp,30h / push ebx / mov ebx,[esp+38h] / xor eax,eax / push edi / mov edi,ecx / test ebx,ebx / j..
     static const unsigned char kPlaySound[] = {0x83, 0xEC, 0x30, 0x53, 0x8B, 0x5C, 0x24, 0x38, 0x33, 0xC0, 0x57, 0x8B, 0xF9, 0x85, 0xDB, 0x0F};
     unsigned char head[sizeof(kPlaySound)]{};
@@ -1096,7 +1096,7 @@ void InstallMute(FILE* log) {
         }
     }
     std::fprintf(log, "voices: Player PlaySound slot %08X %s (held %08X)\n", static_cast<unsigned>(base + kPlayerSoundSlotRva),
-                 slotOurs ? "ours: Isaac's vocals are muted and reported" : slotOk ? "WRITE FAILED" : "NOT the expected function: Isaac keeps his voice", slot);
+                 slotOurs ? "ours: Isaac's vocals can be muted and reported" : slotOk ? "WRITE FAILED" : "NOT the expected function: Isaac keeps his voice", slot);
     // mov eax,[eax+14h] / test eax,eax / jz / cmp byte [eax],0
     static const unsigned char kCct[] = {0x85, 0xC0, 0x0F, 0x84, 0xAE, 0x00, 0x00, 0x00, 0x80, 0x38, 0x00};
     cctHooked = hook_site::InstallMid(log, "voices CCT event (deaths, stomp stream, shock scream)", base + kCctSiteRva, kCct, sizeof(kCct), OnCct, cctHook);
@@ -1167,11 +1167,9 @@ bool OpenDevice(FILE* log) {
     std::fprintf(log, "voices: XAudio2 ready, %u output channels (mask %08lX, %lu Hz), 3D %s\n", outChannels, channelMask, d.InputSampleRate, calc ? "on" : "OFF");
     return true;
 }
-void Install(FILE* log, const std::string& ini) {
-    enabled = GetPrivateProfileIntA("Voices", "Enabled", 1, ini.c_str()) != 0;
+void ReadPlaybackSettings(const std::string& ini) {
     subtitles = GetPrivateProfileIntA("Voices", "Subtitles", 1, ini.c_str()) != 0;
     muteIsaac = GetPrivateProfileIntA("Voices", "MuteIsaac", 1, ini.c_str()) != 0;
-    situations = GetPrivateProfileIntA("Voices", "Situations", 1, ini.c_str()) != 0;
     volumePercent = GetPrivateProfileIntA("Voices", "Volume", 100, ini.c_str());
     followGameVolume = GetPrivateProfileIntA("Voices", "FollowGameVolume", 1, ini.c_str()) != 0;
     muteUnfocused = GetPrivateProfileIntA("Voices", "MuteUnfocused", 1, ini.c_str()) != 0;
@@ -1179,6 +1177,11 @@ void Install(FILE* log, const std::string& ini) {
     if (volumePercent > 200) volumePercent = 200;
     const int carry = GetPrivateProfileIntA("Voices", "MaxDistance", 60, ini.c_str());
     farM = static_cast<float>(carry < 10 ? 10 : carry > 300 ? 300 : carry);
+}
+void Install(FILE* log, const std::string& ini) {
+    enabled = GetPrivateProfileIntA("Voices", "Enabled", 1, ini.c_str()) != 0;
+    situations = GetPrivateProfileIntA("Voices", "Situations", 1, ini.c_str()) != 0;
+    ReadPlaybackSettings(ini);
     char text[256]{};
     GetPrivateProfileStringA("Voices", "Pack", "", text, sizeof(text), ini.c_str());
     ownPick = coop_voices::Trim(text);

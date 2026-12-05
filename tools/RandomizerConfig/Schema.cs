@@ -40,14 +40,14 @@ namespace DS2CoopConfig
         {
             { Curated.Coop, "Online co-op between several copies of the game. Most switches have to match on every machine; the host decides levels, checkpoints and enemies." },
             { Curated.Bots, "Companion bots: up to three extra Isaacs the game itself runs. They follow you, fight, loot, shop and heal. Each bot's personality is at the end of this page." },
-            { Curated.Survival, "Survival waves on the multiplayer maps and in the campaign arenas, and the clock modes Mercenaries, Objective and Hold the Zone. The waves themselves ([Wave1] to [Wave10]) are on the Expert page." },
-            { Curated.Curses, "Cursed waves, power-up drops and poison enemies in the game modes (DS2Survival.ini [Curses], [Buffs], [Poison]). The host's settings decide; partners should keep the same ones. The rest of these sections is on the Expert page." },
+            { Curated.Survival, "Survival waves on multiplayer maps and campaign arenas. Wave rules reload between runs or during a level transition. Enabling the Survival director requires a restart. The wave tables are on the Expert page." },
+            { Curated.Curses, "Cursed waves, power-up drops and poison enemies. Buff and poison tuning reloads during loading or at the main menu. Curse scheduling changes apply between runs. The host's settings decide." },
             { Curated.Multiplayer, "Necromorph players in story co-op, the pre-game lobby, the multiplayer character setup and the multiplayer map visit. Experimental." },
             { Curated.Speed, "How fast each kind of enemy is, for the story and every game mode on its own, and how Infectors behave." },
             { Curated.Extras, "How it looks and what you carry: colours, menus, the turret and gadgets, voice packs, Dementia, the difficulty question and the debug menu." },
             { Expert, "Every other key in DS2United.ini, grouped by section, with the note from its template. Most of these are tuning values, experiments and diagnostics: change one only when you know what the line does. A key marked \"not in file\" uses the plugin's built-in value until you add it." },
             { Stats, "Change what your guns and your suit can do: magazine size, damage, reload and fire rate, and the most health, stasis energy and air you can have. Percent of what the game gives: 100 changes nothing. Your own guns and suit only." },
-            { General, "The enemy randomizer's main switches: it replaces the campaign's enemies by seed. Restart the game after saving: the plugin reads this file only at startup. Back up your saves." },
+            { General, "The enemy randomizer's main switches: it replaces the campaign's enemies by seed. Restart after changing the randomizer mode or seed. Back up your saves." },
             { Enemies, "Which enemies may be replaced, what may replace them, and how often each kind is picked." },
             { More, "More enemies per spawn point, and hordes. These cost performance; the defaults are tested." },
             { Loot, "Ammo and credits in pickups." },
@@ -349,7 +349,7 @@ namespace DS2CoopConfig
             add(B(Stats, "Suits", "DlcLikeEngineering", 1, "DLC suits like the Engineering Suit",
                 "The DLC and bonus suits (Arctic Security, Riot Security, Soldier, Patrol, Zealot, Shockpoint, Bloody Vintage, Forged Engineering, EarthGov Security, Heavy Duty Vintage, Hazard, Agility Advanced, Triage, Hacker) get the campaign Engineering Suit's armour and inventory size, in every mode. The campaign suits keep theirs. Works without \"Change weapon and suit stats\"."));
             add(B(Stats, "PlayerStats", "Enabled", 1, "Change weapon and suit stats",
-                "Applies the percents below to your guns and your suit, four times a second, so an upgrade, a weapon switch or a new suit keeps its effect. Restart the game after saving.")
+                "Updates your guns and suit while playing. Saved changes apply live and the host's settings apply to partners in co-op.")
                 .Note("Back up your saves: if the game keeps a raised maximum in a save, a save made with a stat raised can start from the raised value. The log (plugins\\DS2Randomizer.log) shows what each gun held and every suit change.")
                 .Warn(m => m.On("PlayerStats.Enabled") && StatKeys.All(k => m.Int("PlayerStats." + k) == 100) &&
                            !new[] { "WeaponClip", "WeaponDamage", "WeaponReload", "WeaponFireRate" }.Any(t => StatGuns.Any(g => m.Int(t + "." + g) >= 0 && m.Int(t + "." + g) != 100))
@@ -434,7 +434,7 @@ namespace DS2CoopConfig
             add(I(Loading, Main, "ZoneUnloadHealDelayMs", 250, 0, 5000, "Zone fix delay (ms)",
                 "How long a package has to hold an area switch up before the fix steps in."));
             add(I(DisplayControls, Main, "FpsCap", 60, 0, 240, "Frame rate cap",
-                "0 leaves the mod uncapped. Values from 1 to 29 are raised to 30.")
+                "Applies live after saving. 0 leaves the mod uncapped. Values from 1 to 29 are raised to 30.")
                 .Adjust(v => v < 0 ? 0 : v > 240 ? 240 : (v > 0 && v < 30) ? 30 : v)
                 .Note("Uncapped (0) is fine now: the zone switch fix solved the elevator hangs. A cap only matters if something still stalls; then try 60.")
                 .Warn(m =>
@@ -445,15 +445,15 @@ namespace DS2CoopConfig
                     return null;
                 }));
             add(B(DisplayControls, "Display", "IndependentFrameRate", 0, "Independent frame rate",
-                "Let the Frame rate cap control pacing by bypassing native VSync and refresh-based limiting. Screen resolution and display refresh stay as selected in the game's Video options."));
+                "Let the Frame rate cap control pacing by bypassing native VSync and refresh-based limiting. Requires a restart to apply the new presentation settings."));
             add(I(DisplayControls, "Controls", "QuickTurn", 0, 0, 360, "Quick turn while aiming",
-                "0 = off, 360 = input direction, 180 = about-face, 90 or 45 = angle steps. Use the game's Controls menu to change this during play.")
+                "0 = off, 360 = input direction, 180 = about-face, 90 or 45 = angle steps. Applies live from either the configurator or the game's Controls menu.")
                 .Adjust(v => v == 1 ? 360 : (v == 360 || v == 180 || v == 90 || v == 45) ? v : 0));
             add(I(DisplayControls, "Controls", "QuickTurnButton", 0, 0, 2, "Quick turn button",
-                "0 = Run, 1 = Use, 2 = both. Press the selected button while aiming with a movement direction. Use the game's Controls menu to change this during play.")
+                "0 = Run, 1 = Use, 2 = both. Press the selected button while aiming with a movement direction. Applies live.")
                 .Adjust(v => v == 1 || v == 2 ? v : 0));
             add(I(DisplayControls, "Controls", "UIInputDevice", 0, 0, 2, "UI button prompts",
-                "0 = automatic, 1 = keyboard and mouse prompts, 2 = controller prompts."));
+                "0 = automatic, 1 = keyboard and mouse prompts, 2 = controller prompts. Applies live."));
             add(I(Loading, Main, "NavPowerPoolKiB", 4608, 0, 65536, "Pathfinding memory (KiB)",
                 "Memory for enemy pathfinding. Retail has 576 KiB, enough for about 160 enemies; one more and the game stops with \"ran out of available heap memory\". 0 = retail, 4608 = eight times retail.")
                 .Warn(m =>
@@ -579,7 +579,7 @@ namespace DS2CoopConfig
             // 0.1.3.276 (the user: "rename Enemy speed ... to Enemy Stats and place the infector gameplay change there"), restored
             // 0.1.3.277 (the user: "move pregnant brood to Enemy Stats"; it was only on the Expert page)
             list.Add(I(Curated.Speed, "DS2Randomizer", "PregnantBroodChance", 25, 0, 100, "Pregnant brood chance (%)",
-                "Percent of Pregnants whose swarmers come out as Lurkers, crawlers (the exploding babies) or a pack instead. 0 = always swarmers."));
+                "Chance of a mixed brood. 0 = always swarmers. Changes to the chance, shares and caps apply to future bursts while the randomizer is running."));
             list.Add(I(Curated.Speed, "DS2Randomizer", "PregnantBroodLurkerShare", 40, 0, 100, "Brood: Lurker share (%)",
                 "Of the changed broods, percent that are Lurkers. The rest after the crawler share are a pack."));
             list.Add(I(Curated.Speed, "DS2Randomizer", "PregnantBroodCrawlerShare", 30, 0, 100, "Brood: crawler share (%)",

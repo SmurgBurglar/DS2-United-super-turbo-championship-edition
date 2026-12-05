@@ -368,7 +368,8 @@ void Tick(DWORD now) {
     const bool all = InterlockedCompareExchange(&showAll, 0, 0) != 0;
     const int role = necro::LocalRole();
     const bool radar = radarWanted && (role == 1 || role == 2) && necro::invasion && !play::VersusMode();
-    if ((!enabled && !namesWanted && !all && !radar) || !overlay::ready) return;
+    if (!overlay::ready) return;
+    if (!enabled && !namesWanted && !all && !radar) { overlay::HideMarks(); return; }
     InterlockedExchange(&gameThread, static_cast<LONG>(GetCurrentThreadId()));
     // game time stands still in the pause menu
     const uint32_t sim = turret::SimMs();
@@ -498,17 +499,18 @@ void Tick(DWORD now) {
     InterlockedIncrement(&ticksShown);
 }
 
-void Install(FILE* log, const std::string& ini) {
-    {
-        const size_t slash = ini.find_last_of("\\/");
-        unknownFile = (slash == std::string::npos ? std::string() : ini.substr(0, slash + 1)) + "DS2UnknownEnemies.txt";   // 0.214
-    }
+void ReadSettings(const std::string& ini) {
     enabled = GetPrivateProfileIntA("Marks", "Enabled", 1, ini.c_str()) != 0;
     zoneWanted = GetPrivateProfileIntA("Marks", "Zone", 1, ini.c_str()) != 0;
     capsulesWanted = GetPrivateProfileIntA("Marks", "Capsules", 1, ini.c_str()) != 0;
     buffsWanted = GetPrivateProfileIntA("Marks", "Buffs", 1, ini.c_str()) != 0;
     enemiesWanted = GetPrivateProfileIntA("Marks", "Enemies", 1, ini.c_str()) != 0;
-    InterlockedExchange(&showAll, GetPrivateProfileIntA("Marks", "AllEnemies", 0, ini.c_str()) != 0 ? 1 : 0);
+    static int lastAll = -1;
+    const int all = GetPrivateProfileIntA("Marks", "AllEnemies", 0, ini.c_str()) != 0;
+    if (all != lastAll) {
+        lastAll = all;
+        InterlockedExchange(&showAll, all);
+    }
     scalePercent = GetPrivateProfileIntA("Marks", "Scale", 100, ini.c_str());
     namesWanted = GetPrivateProfileIntA("Nameplate", "Overlay", 1, ini.c_str()) != 0;
     radarWanted = GetPrivateProfileIntA("Necro", "Radar", 1, ini.c_str()) != 0;
@@ -517,9 +519,14 @@ void Install(FILE* log, const std::string& ini) {
         radarRange = static_cast<float>(range < 5 ? 5 : range > 200 ? 200 : range);
         overlay::heartRange = radarRange;
     }
-    if (namesWanted && !bot_sense::losVerified) bot_sense::InstallLineOfSight(log);   // an enemy necro's name needs him in sight
     if (scalePercent < 25) scalePercent = 25;
     if (scalePercent > 400) scalePercent = 400;
+}
+void Install(FILE* log, const std::string& ini) {
+    const size_t slash = ini.find_last_of("\\/");
+    unknownFile = (slash == std::string::npos ? std::string() : ini.substr(0, slash + 1)) + "DS2UnknownEnemies.txt";   // 0.214
+    ReadSettings(ini);
+    if (!bot_sense::losVerified) bot_sense::InstallLineOfSight(log);   // an enemy necro's name needs him in sight
     if ((enabled || namesWanted || radarWanted) && !overlay::ready) overlay::Install(log, ini);
     std::fprintf(log, "marks %s: zone %s, capsules %s, last enemies %s, names %s, scale %d%%, overlay %s (camera: CameraManager player 0's camera-to-world matrix, the RenderContext's "
                       "horizontal field of view and aspect)\n",

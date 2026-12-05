@@ -21,6 +21,10 @@
 
 namespace stats {
 ds2::StatSettings cfg;
+SRWLOCK ownLock = SRWLOCK_INIT;
+std::string statsIni;
+settings_ini::Watch statsWatch;
+std::atomic<bool> statsReady{false};
 constexpr uint32_t kWeaponInventory = 0xC04, kInventoryEntries = 4, kInventorySize = 8, kInventoryEntry = 0xC;
 constexpr uint32_t kGunLoaded = 0x39C, kGunCapacity = 0x3E4, kGunDamage = 0x3E8, kGunReload = 0x3F0, kGunFire = 0x320;
 constexpr uint32_t kGetHealthRva = 0xAB8D80;
@@ -238,9 +242,13 @@ void UseHost(const void* wire, int size) {
     InterlockedExchange(&hostAt, static_cast<LONG>(now ? now : 1));
 }
 
+void ReadSettings(const std::string& ini);
+
 // Game thread, from the more-enemies drain, four times a second.
 void Tick() {
+    if (!statsReady.load(std::memory_order_acquire)) return;
     const DWORD now = GetTickCount();
+    if (statsWatch.Changed(statsIni.c_str(), now)) ReadSettings(statsIni);
     int source = 0;
     const ds2::StatSettings& use = InUse(now, source);
     const bool active = ds2::statsActive(use);
@@ -278,21 +286,38 @@ void Tick() {
     }
 }
 
-void Install(FILE* log, const std::string& ini) {
-    cfg = ds2::StatSettings{};
-    cfg.enabled = ConfigInt(ini, "PlayerStats", "Enabled", 0, 0, 1) != 0;
+void ReadSettings(const std::string& ini) {
+    ds2::StatSettings next;
+    next.enabled = ConfigInt(ini, "PlayerStats", "Enabled", 0, 0, 1) != 0;
     static const char* const kAllKeys[ds2::StatGunStats] = {"WeaponClip", "WeaponDamage", "WeaponReload", "WeaponFireRate"};
     for (int stat = 0; stat < ds2::StatGunStats; ++stat) {
-        cfg.allGuns[stat] = ConfigInt(ini, "PlayerStats", kAllKeys[stat], 100, 10, 1000);
+        next.allGuns[stat] = ConfigInt(ini, "PlayerStats", kAllKeys[stat], 100, 10, 1000);
         for (int gun = 0; gun < ds2::kStatGuns; ++gun)
-            cfg.perGun[stat][gun] = ConfigInt(ini, kAllKeys[stat], ds2::kStatGunKeys[gun], -1, -1, 1000);
+            next.perGun[stat][gun] = ConfigInt(ini, kAllKeys[stat], ds2::kStatGunKeys[gun], -1, -1, 1000);
     }
-    cfg.suitHealth = ConfigInt(ini, "PlayerStats", "SuitHealth", 100, 10, 1000);
-    cfg.suitStasis = ConfigInt(ini, "PlayerStats", "SuitStasis", 100, 10, 1000);
-    cfg.suitAir = ConfigInt(ini, "PlayerStats", "SuitAir", 100, 10, 1000);
+    next.suitHealth = ConfigInt(ini, "PlayerStats", "SuitHealth", 100, 10, 1000);
+    next.suitStasis = ConfigInt(ini, "PlayerStats", "SuitStasis", 100, 10, 1000);
+    next.suitAir = ConfigInt(ini, "PlayerStats", "SuitAir", 100, 10, 1000);
+    AcquireSRWLockExclusive(&ownLock);
+    cfg = next;
+    ReleaseSRWLockExclusive(&ownLock);
+}
+
+coop_stats_sync::Wire OwnWire() {
+    AcquireSRWLockShared(&ownLock);
+    const auto wire = coop_stats_sync::Pack(cfg);
+    ReleaseSRWLockShared(&ownLock);
+    return wire;
+}
+
+void Install(FILE* log, const std::string& ini) {
+    statsIni = ini;
+    statsWatch.Start(ini.c_str());
+    ReadSettings(ini);
     std::fprintf(log, "player_stats enabled=%d active=%d guns clip=%d%% damage=%d%% reload=%d%% fire_rate=%d%% suit health=%d%% stasis=%d%% air=%d%%\n",
                  cfg.enabled ? 1 : 0, ds2::statsActive(cfg) ? 1 : 0, cfg.allGuns[ds2::StatClip], cfg.allGuns[ds2::StatDamage],
                  cfg.allGuns[ds2::StatReload], cfg.allGuns[ds2::StatFire], cfg.suitHealth, cfg.suitStasis, cfg.suitAir);
+    statsReady.store(true, std::memory_order_release);
 }
 
 void WriteDiagnostics(FILE* log) {

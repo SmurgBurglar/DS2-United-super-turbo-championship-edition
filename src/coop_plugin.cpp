@@ -63,6 +63,7 @@ extern "C" IMAGE_DOS_HEADER __ImageBase;   // this module, for the lobby build i
 #include "generated_fx_colors.h"        // [Visuals] effect and blood colours
 #include "spawn_watchdog.h"             // the state machine layout (the laser diagnostics read the owner's states)
 #include "stats.h"                      // [PlayerStats]: the host's settings for everyone (runtime_coop_statsync.inc); here, outside every namespace
+#include "settings/ini_watch.h"
 #include "coop_ticket.h"                // join tickets: a published host checks them (runtime_coop_lobby.inc)
 #include "coop_upnp_com.h"              // router ports by UPnP (runtime_coop_upnp.inc): Windows COM headers, outside every namespace
 #include <ctime>

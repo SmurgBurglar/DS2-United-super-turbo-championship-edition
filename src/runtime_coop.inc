@@ -4112,7 +4112,16 @@ void Update() {
 volatile LONG connectNoticesSkipped = 0;
 
 void Poll() {
+    const bool newSettings = native_settings::ReloadOptions(GetTickCount());
     if (!installed || faulted) return;
+    if (newSettings) {
+        const auto& ini = native_settings::unitedPath;
+        hud::ReadSettings(ini);
+        marks::ReadSettings(ini);
+        voices::ReadPlaybackSettings(ini);
+        regen::ReadSettings(ini);
+        gate::Event("live settings: reloaded controls, HUD, markers, voice playback and Ubermorph rules");
+    }
     padpanels::pollAt = GetTickCount();
     ExchangePlayerState();
     gate::Tick(GetTickCount());   // repeat votes, release what everybody reached

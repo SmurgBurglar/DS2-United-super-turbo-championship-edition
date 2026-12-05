@@ -137,7 +137,7 @@ namespace DS2CoopConfig
                 add(";======================================================================");
                 add(";");
                 add("; Every setting of Dead Space 2 United plugins in one file. DS2UnitedConfig.exe");
-                add("; edits it, a text editor works too. Restart the game after editing.");
+                add("; edits it, a text editor works too. Live settings apply in-game after saving.");
                 add("; While this file exists the plugins read only this one, not");
                 add("; DS2Randomizer.ini, DS2Coop.ini, DS2Survival.ini or DS2BotProfiles.ini.");
                 add("; Made from " + string.Join(", ", sources.Select(s => s.Name).ToArray()) + " on " +

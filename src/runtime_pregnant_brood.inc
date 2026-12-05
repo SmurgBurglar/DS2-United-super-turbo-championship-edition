@@ -8,7 +8,9 @@ constexpr uint32_t kBeforeSpawn = 0xC09621, kAfterSpawn = 0xC0967E, kSkipSpawn =
 constexpr uint32_t kGuid = 0x24, kForward = 0xB0, kPosition = 0xC0, kSlotMs = 30000;
 constexpr unsigned kMaxSpawnAttempts = 3;
 ds2_brood::Settings cfg;
-bool enabled = false, installed = false;
+bool installed = false;
+std::string broodIni;
+settings_ini::Watch broodWatch;
 safetyhook::MidHook beforeHook, afterHook;
 ds2_brood::Rng rng;
 
@@ -67,7 +69,7 @@ void OnNativeBurst(SafetyHookContext& ctx) {
         }
         if (!free && (!brood.mother.entity || now - brood.lastBurst > kSlotMs)) free = &brood;
     }
-    if (!free) return;
+    if (!free || !cfg.chance) return;
     float joint[3]{}, feet[3]{}, forward[3]{}, clear[3]{};
     // Stack points from GetBoneWorldPosition and FindSafeSpawningPos in the native burst.
     if (!Read(mother.entity + kPosition, feet, sizeof(feet)) || !ds2_brood::ValidPoint(feet)) {
@@ -213,24 +215,30 @@ int Filter(unsigned code) {
     if (InterlockedIncrement(&faults) <= 5) survival_rt::Event("brood: FAULT %08X in the emergence queue", code);
     return EXCEPTION_EXECUTE_HANDLER;
 }
+void ReadSettings(const std::string& ini);
 void Tick() {
     if (!installed || moreEnemiesInside || CoopClient() || InterlockedCompareExchange(&faults, 0, 0) >= 5) return;
+    if (broodWatch.Changed(broodIni.c_str(), GetTickCount())) ReadSettings(broodIni);
     __try { TickInner(); } __except (Filter(GetExceptionCode())) {}
 }
 void Reset() {
     for (auto& brood : broods) brood = {};
 }
 
-void Configure(const std::string& ini) {
+void ReadSettings(const std::string& ini) {
     cfg = ds2_brood::Make(ConfigInt(ini, "DS2Randomizer", "PregnantBroodChance", 25, 0, 100), ConfigInt(ini, "DS2Randomizer", "PregnantBroodLurkerShare", 40, 0, 100),
                          ConfigInt(ini, "DS2Randomizer", "PregnantBroodLurkers", 2, 1, 6), ConfigInt(ini, "DS2Randomizer", "PregnantBroodPack", 4, 1, 8),
                          ConfigInt(ini, "DS2Randomizer", "PregnantBroodCrawlerShare", 30, 0, 100), ConfigInt(ini, "DS2Randomizer", "PregnantBroodCrawlers", 3, 1, 8));
-    enabled = cfg.chance > 0;
+}
+void Configure(const std::string& ini) {
+    broodIni = ini;
+    broodWatch.Start(ini.c_str());
+    ReadSettings(ini);
 }
 void Install(FILE* log) {
     static const unsigned char kBefore[] = {0x8B, 0x54, 0x24, 0x1C, 0x8B, 0x1D, 0xA0, 0xC0, 0x01, 0x02};
     static const unsigned char kAfter[] = {0x8B, 0xD8, 0x85, 0xDB, 0x0F, 0x84, 0x62, 0x02, 0x00, 0x00};
-    installed = enabled && selectionHook && moreEnemiesHook &&
+    installed = selectionHook && moreEnemiesHook &&
                 hook_site::InstallMid(log, "pregnant native child", base + kAfterSpawn, kAfter, sizeof(kAfter), OnNativeChild, afterHook) &&
                 hook_site::InstallMid(log, "pregnant native burst", base + kBeforeSpawn, kBefore, sizeof(kBefore), OnNativeBurst, beforeHook);
     rng.Seed(GetTickCount() ^ 0xB5007u);

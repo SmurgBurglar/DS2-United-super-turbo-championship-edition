@@ -493,15 +493,15 @@ namespace DS2CoopConfig
                 "Players and bots speak recorded lines from plugins\\voices (pain, reloads, kills, low health). Without a pack in that folder nothing changes.")
                 .Under("Voices"));
             add(C(Extras, "Voices", "Volume", 100, 0, 200, "Voice volume (%)",
-                "On top of the game's own voice slider."));
+                "Applies live while voice packs are running, on top of the game's own voice slider."));
             add(B(Extras, "Voices", "Subtitles", 1, "Voice subtitles",
-                "Each line also shows as text."));
+                "Subtitles for upcoming voice lines. Applies live."));
             add(B(Extras, "Voices", "MuteIsaac", 1, "Mute Isaac's own voice",
-                "Isaac's pain and effort sounds are muted while a pack speaks for him. The breathing stays."));
+                "Applies live while voice packs are running. Mutes Isaac's pain and effort sounds while a pack speaks for him. The breathing stays."));
             add(C(Extras, "Regen", "Mode", 0, 0, 2, "Ubermorph: limb regrowth",
-                "0 = the game's rule, 1 = never (what you cut off stays off), 2 = at once (it regrows as soon as anything is cut off)."));
+                "Applies live. 0 = the game's rule, 1 = never, 2 = at once when a part is gone."));
             add(C(Extras, "Regen", "DelaySeconds", 0, 0, 600, "Ubermorph: regrowth delay (s)",
-                "No regrowth until this long after the last cut. 0 = none."));
+                "Applies live to the next regrowth check. This much time must pass after the last cut. 0 = none."));
             add(C(Extras, "Coop", "FadeBlockingAlpha", 25, 0, 95, "Players in the camera's way: opacity (%)",
                 "A partner or bot between your camera and your Isaac fades to this opacity on your screen."));
             add(B(Extras, "Voip", "Enabled", 1, "Proximity voice chat",
@@ -813,7 +813,7 @@ namespace DS2CoopConfig
             add(B(Survival, "Hud", "BlockTutorials", 1, "Block the game's tutorials",
                 "On: the game's own tutorial messages (\"Hold [Run]\" and the like) never show. The mod's boxes for waves and power-ups still do."));
             add(B(Survival, "Hud", "Enabled", 0, "Status line",
-                "Wave, enemies left and the break's countdown as one small line at the top of the screen, instead of RIG notices."));
+                "Wave, enemies left and the break's countdown as one small line at the top of the screen. The status line and its appearance settings apply live."));
             add(C(Survival, "Hud", "Scale", 75, 40, 200, "Status line size (%)",
                 "Text size of the status line."));
             add(T(Survival, "Hud", "Color", "stock", "Status line colour",

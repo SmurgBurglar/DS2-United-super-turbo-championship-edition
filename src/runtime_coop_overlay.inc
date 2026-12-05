@@ -1190,7 +1190,7 @@ SRWLOCK marksLock = SRWLOCK_INIT;
 Marks marksShared{}, marksView{};
 volatile LONG marksVisible = 0, marksShows = 0, marksFrames = 0, marksNoCamera = 0, marksOnScreen = 0, marksAtEdge = 0, marksDrawThread = 0;
 volatile LONG marksFovMilli = 0, marksAspectMilli = 0, marksHearts = 0;
-float heartRange = 40.0f;   // [Necro] RadarRange, set by marks::Install
+std::atomic<float> heartRange{40.0f};   // [Necro] RadarRange
 void SetMarks(const Marks& m) {
     AcquireSRWLockExclusive(&marksLock);
     marksShared = m;
@@ -1579,7 +1579,8 @@ void DrawMarks(int W, int H) {
             if (!marksView.selfValid) continue;
             const float hp[3] = {m.pos[0], m.pos[1] + 1.3f, m.pos[2]};
             const float dx = hp[0] - marksView.self[0], dy = hp[1] - marksView.self[1], dz = hp[2] - marksView.self[2];
-            const float d = std::sqrt(dx * dx + dy * dy + dz * dz), closeness = std::max(0.0f, 1.0f - d / std::max(5.0f, heartRange));
+            const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+            const float closeness = std::max(0.0f, 1.0f - d / std::max(5.0f, heartRange.load(std::memory_order_relaxed)));
             const float beat = HeartBeat(d), alpha = (0.3f + 0.7f * closeness) * (0.35f + 0.65f * beat);
             const coop_marks::Placed at = coop_marks::Place(cam, hp, static_cast<float>(W), static_cast<float>(H), margin);
             const float size = r * (0.75f + 0.25f * closeness) * (1.0f + 0.35f * beat), o = std::max(1.5f, r * 0.18f);

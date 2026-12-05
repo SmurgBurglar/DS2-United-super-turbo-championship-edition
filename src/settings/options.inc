@@ -16,7 +16,7 @@ struct Option {
     bool displayFile;
 };
 constexpr Option kOptions[] = {
-    {"Frame Rate Cap (Restart)", "DS2Randomizer", "FpsCap", 60, 240, true},
+    {"Frame Rate Cap", "DS2Randomizer", "FpsCap", 60, 240, true},
     {"Independent FPS (Restart)", "Display", "IndependentFrameRate", 0, 1, true},
     {"Aimed Quick Turn", "Controls", "QuickTurn", 0, 4, false},
     {"Quick Turn Button", "Controls", "QuickTurnButton", 0, 2, false},
@@ -38,6 +38,7 @@ struct Row {
 };
 static_assert(sizeof(Row) == 0x60 && offsetof(Row, action) == 0x40 && offsetof(Row, text) == 0x5C);
 std::string unitedPath, randomizerPath;
+settings_ini::Watch unitedWatch, randomizerWatch;
 int values[SettingCount]{};
 std::atomic<int> promptDevice{0};
 bool promptHookReady = false;
@@ -125,22 +126,40 @@ using RowSetup = void (*)(Row&);
 constexpr RowSetup kVisualsOptions[] = {SetRow<FrameCap>, SetRow<IndependentRate>};
 constexpr RowSetup kControlsOptions[] = {SetRow<QuickTurn>, SetRow<QuickTurnButton>, SetRow<PromptDevice>};
 
-void LoadOptions(const std::string& ini, const std::string& randomizerIni) {
-    unitedPath = ini;
-    randomizerPath = randomizerIni;
+void ReadOptions(bool displayFile) {
     for (int i = 0; i < SettingCount; ++i) {
         const auto& option = kOptions[i];
+        if (option.displayFile != displayFile) continue;
         const auto value = static_cast<int>(GetPrivateProfileIntA(option.section, option.key, option.fallback, Path(option)));
         if (i == QuickTurn) values[i] = static_cast<int>(settings_quick_turn::ReadMode(value));
         else if (i == QuickTurnButton) values[i] = static_cast<int>(settings_quick_turn::ReadTrigger(value));
         else values[i] = std::clamp(value, 0, option.maximum);
     }
-    if (values[FrameCap] && values[FrameCap] < 30) values[FrameCap] = 30;
-    FormatFrameRate();
-    ApplyQuickTurn();
-    promptDevice.store(values[PromptDevice], std::memory_order_relaxed);
+    if (displayFile) {
+        if (values[FrameCap] && values[FrameCap] < 30) values[FrameCap] = 30;
+        FormatFrameRate();
+    } else {
+        ApplyQuickTurn();
+        promptDevice.store(values[PromptDevice], std::memory_order_relaxed);
+    }
+}
 
+void LoadOptions(const std::string& ini, const std::string& randomizerIni) {
+    unitedPath = ini;
+    randomizerPath = randomizerIni;
+    unitedWatch.Start(ini.c_str());
+    randomizerWatch.Start(randomizerIni.c_str());
+    ReadOptions(true);
+    ReadOptions(false);
     char retiredValue[12];
     if (GetPrivateProfileStringA("Controls", "InputDevice", "", retiredValue, sizeof(retiredValue), unitedPath.c_str()))
         WritePrivateProfileStringA("Controls", "InputDevice", nullptr, unitedPath.c_str());
+}
+
+// The caller also refreshes the runtime features stored in DS2United.ini.
+bool ReloadOptions(DWORD now) {
+    if (randomizerWatch.Changed(randomizerPath.c_str(), now)) ReadOptions(true);
+    if (!unitedWatch.Changed(unitedPath.c_str(), now)) return false;
+    ReadOptions(false);
+    return true;
 }

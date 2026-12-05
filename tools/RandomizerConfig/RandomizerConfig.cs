@@ -21,7 +21,7 @@ namespace DS2CoopConfig
         public const string IniName = Merger.FileName;
         public const string Caption = "Dead Space 2 United";
         // the release the zip carries; shown on every start of this window
-        public const string ReleaseVersion = "0.1.3.312";
+        public const string ReleaseVersion = "0.1.3.313";
         public const string ExperimentalWarning =
             "Dead Space 2 United " + ReleaseVersion + " is a highly experimental release.\n\n" +
             "Expect crashes and bugs. Back up your save games before you play, and keep a copy of plugins\\DS2United.ini " +
@@ -306,7 +306,7 @@ namespace DS2CoopConfig
             };
             nav = new NavList(Schema.Groups, Schema.GroupBreaks);
             nav.SelectedChanged += delegate { ShowPage(nav.SelectedIndex); };
-            var hint = Look.MakeLabel("The game reads this file only at startup. Restart it after saving.", Look.Small, Look.Muted);
+            var hint = Look.MakeLabel("Live settings apply after saving. Some changes take effect at the next level or require a restart.", Look.Small, Look.Muted);
             sidebar.Controls.Add(search);
             sidebar.Controls.Add(nav);
             sidebar.Controls.Add(hint);
@@ -799,10 +799,9 @@ namespace DS2CoopConfig
                 string message = changes.Count == 0 ? "Nothing to save" :
                     "Saved " + changes.Count + " change" + (changes.Count == 1 ? "" : "s") + ", backup written: " + Path.GetFileName(backup);
                 var tone = changes.Count == 0 ? Tone.Neutral : Tone.Good;
-                if (Process.GetProcessesByName("deadspace2").Length > 0 || Process.GetProcessesByName("deadspace2_4gb").Length > 0)
+                if (changes.Count != 0 && (Process.GetProcessesByName("deadspace2").Length > 0 || Process.GetProcessesByName("deadspace2_4gb").Length > 0))
                 {
-                    message += ". Dead Space 2 is running: it reads this file only at startup, so restart the game.";
-                    tone = Tone.Warning;
+                    message += ". Live settings apply in-game. See the option descriptions for timing.";
                 }
                 status.Set(message, tone);
                 return true;
