@@ -107,6 +107,10 @@ echo.
 echo === DS2United.ini (the merged settings)
 python tools\build_united_ini.py build\DS2United.ini
 if errorlevel 1 goto failed
+echo.
+echo === Native settings menus
+python tools\build_settings_menus.py --game "!GAME!"
+if errorlevel 1 echo   Native menu generation failed. The mod can use the stock scrolling layout.
 
 :: ---- install
 for /f %%T in ('powershell -NoProfile -Command "Get-Date -Format yyyy-MM-dd_HH-mm-ss"') do set "STAMP=%%T"

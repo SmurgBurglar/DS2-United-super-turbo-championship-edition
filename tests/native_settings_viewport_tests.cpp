@@ -16,6 +16,11 @@ int main() {
     const auto controls = AtSelection(10, 8, 9);
     assert(controls.first == 2 && controls.Row(7) == 9);
     assert(AtSelection(10, 8, -1).first == 0);
+    const auto extendedControls = AtSelection(10, 10, 9);
+    assert(extendedControls.first == 0 && extendedControls.Row(7) == 7);
+    assert(extendedControls.Slot(8) == 8 && extendedControls.Slot(9) == 9);
+    const auto extendedVisuals = AtSelection(9, 9, 8);
+    assert(extendedVisuals.first == 0 && extendedVisuals.Slot(8) == 8);
 
     for (int total = 1; total < 50; ++total) {
         for (int selected = 0; selected < total; ++selected) {

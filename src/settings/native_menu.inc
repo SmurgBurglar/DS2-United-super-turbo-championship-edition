@@ -1,10 +1,13 @@
 // Dead Space 2 United by Richard Hafer.
 #include "viewport.h"
 
+namespace gamemode::native { bool SettingsMenuExpanded(); }
+
 namespace native_settings {
 #include "options.inc"
 
 constexpr int kVisualsRows = 7, kControlsRows = 8;
+constexpr int kExtraMovieSlots = 2;   // tools/build_settings_menus.py
 constexpr uintptr_t kIteratorOffset = 0x5C;
 constexpr uintptr_t kScreenNameOffset = 0x1A2;
 constexpr uintptr_t kRowListOffset = 0x220;
@@ -41,10 +44,11 @@ int VisibleSlots(uintptr_t screen) {
 
 settings_viewport::Window WindowFor(uintptr_t iterator) {
     const uintptr_t screen = iterator - kIteratorOffset;
-    const int slots = viewportReady ? VisibleSlots(screen) : 0;
-    if (!slots) return {};
+    const int stock = viewportReady ? VisibleSlots(screen) : 0;
+    if (!stock) return {};
     const auto& rows = *reinterpret_cast<const RowList*>(screen + kRowListOffset);
-    if (rows.count <= slots || rows.count > rows.capacity || rows.count != rows.navigationCount) return {};
+    if (rows.count <= stock || rows.count > rows.capacity || rows.count != rows.navigationCount) return {};
+    const int slots = stock + (gamemode::native::SettingsMenuExpanded() ? kExtraMovieSlots : 0);
     const int selected = *reinterpret_cast<const int*>(iterator + kIteratorSelection);
     return settings_viewport::AtSelection(rows.count, slots, selected);
 }
@@ -65,7 +69,7 @@ void SetClipIndex(SafetyHookContext& ctx) {
     if (!inlineValue || inlineValue->iterator != ctx.esi) return;
     const uintptr_t screen = ctx.esi - kIteratorOffset;
     // PC06's m4/m5 and PC07's m7 are button clips with no DisplayValue field.
-    const bool labelOnly = window.size == kVisualsRows ? (slot == 4 || slot == 5) : slot == 7;
+    const bool labelOnly = VisibleSlots(screen) == kVisualsRows ? (slot == 4 || slot == 5) : slot == 7;
     if (!labelOnly) return;
     auto& label = *reinterpret_cast<const char**>(screen + kLabelTextOffset);
     const auto value = *reinterpret_cast<const char* const*>(screen + kValueTextOffset);

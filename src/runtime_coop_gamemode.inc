@@ -162,6 +162,23 @@ bool wanted = false, active = false, ctorPatched = false, threeWanted = false;
 unsigned char ctorRows = 2;
 volatile LONG redirecting = 0, screen = 0, lastRows = -1, difficultySteps = 0, rowChanges = 0;
 safetyhook::InlineHook openHook;
+struct SettingsArchive { const char* stockPath; const char* expandedPath; bool optional; };
+constexpr SettingsArchive kSettingsArchives[] = {
+    {"frontend\\frontend.str", "randomizer\\ds2settings_frontend.str", false},
+    {"global_assets\\global_assets.str", "randomizer\\ds2settings_global.str", false},
+    {"randomizer\\ds2coop_frontend.str", "randomizer\\ds2settings_frontend_red.str", true},
+    {"randomizer\\ds2coop_frontend_stock.str", "randomizer\\ds2settings_frontend_stock.str", true},
+    {"randomizer\\ds2coop_global_assets.str", "randomizer\\ds2settings_global_red.str", true}
+};
+bool settingsArchivesReady = false;
+bool SettingsMenuExpanded() { return settingsArchivesReady && static_cast<bool>(openHook); }
+const char* SettingsArchivePath(const char* source) {
+    if (settingsArchivesReady) {
+        for (const auto& archive : kSettingsArchives)
+            if (!_stricmp(source, archive.stockPath)) return archive.expandedPath;
+    }
+    return source;
+}
 safetyhook::MidHook tailHook, rightHook, leftHook;
 uintptr_t rightResume = 0, leftResume = 0;
 DWORD startTick = 0;
@@ -276,7 +293,11 @@ uint32_t __fastcall OnOpen(void* op, void*, const char* path, uint32_t a2, uint3
         InterlockedIncrement(&globalOpens);
         if (globalRedirect) InterlockedIncrement(&globalRedirects);
         Note(path, true, globalRedirect, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(_ReturnAddress())));
-        return openHook.thiscall<uint32_t>(op, globalRedirect ? globalPath : path, a2, a3, a4, a5);
+        // The stock source spelling may use forward slashes.
+        const char* source = globalRedirect ? globalPath : path;
+        if (settingsArchivesReady)
+            source = SettingsArchivePath(globalRedirect ? globalPath : kSettingsArchives[1].stockPath);
+        return openHook.thiscall<uint32_t>(op, source, a2, a3, a4, a5);
     }
     const bool redirect = frontend && InterlockedCompareExchange(&redirecting, 0, 0);
     if (skins) {
@@ -293,6 +314,9 @@ uint32_t __fastcall OnOpen(void* op, void*, const char* path, uint32_t a2, uint3
     }
     if (redirect) InterlockedIncrement(&redirects);
     Note(path, frontend, redirect, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(_ReturnAddress())));
+    if (frontend && settingsArchivesReady)
+        return openHook.thiscall<uint32_t>(op, SettingsArchivePath(redirect ? overridePath : kSettingsArchives[0].stockPath),
+                                           a2, a3, a4, a5);
     return openHook.thiscall<uint32_t>(op, redirect ? overridePath : path, a2, a3, a4, a5);
 }
 
@@ -703,7 +727,7 @@ void Undo() {
 
 // The file open alone, for the suit list when the native row is off or did not go in.
 void InstallOpenOnly(FILE* log) {
-    if (openHook || (!InterlockedCompareExchange(&skinsRedirecting, 0, 0) && !InterlockedCompareExchange(&globalRedirecting, 0, 0) &&
+    if (openHook || (!settingsArchivesReady && !InterlockedCompareExchange(&skinsRedirecting, 0, 0) && !InterlockedCompareExchange(&globalRedirecting, 0, 0) &&
                      !InterlockedCompareExchange(&loadingRedirecting, 0, 0) && !InterlockedCompareExchange(&mpRedirecting, 0, 0)))
         return;
     if (!Matches(kOpenRva, kOpen, sizeof(kOpen))) {
@@ -755,6 +779,13 @@ void EarlyInstall(FILE* log, const std::string& ini) {
             if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
             return why;
         };
+        settingsArchivesReady = !vrMenus;
+        for (const auto& archive : kSettingsArchives) {
+            if (archive.optional && GetFileAttributesA((folder + archive.stockPath).c_str()) == INVALID_FILE_ATTRIBUTES)
+                continue;
+            if (std::strcmp(check(archive.expandedPath, 0x1000000), "ok") != 0) settingsArchivesReady = false;
+        }
+        std::fprintf(log, "native settings movies: %s\n", settingsArchivesReady ? "expanded streams ready" : "using the stock scrolling layout");
         const char* why = red ? check(globalPath, 0x1000000) : "off";
         const char* whyLoading = red ? check(loadingPath, 0x100000) : "off";
         const char* whyMp = red ? check(mpAssetsPath, 0x2000000) : "off";

@@ -24,8 +24,6 @@ import io
 import struct
 import zlib
 
-from PIL import Image
-
 SIG = 0x09876543
 TYPES = {1: 'Shape', 2: 'EditText', 3: 'Font', 4: 'Button', 5: 'Sprite', 6: 'Sound', 7: 'Image',
          8: 'Morph', 9: 'Movie', 10: 'StaticText', 11: 'None', 12: 'Video'}
@@ -394,6 +392,8 @@ def dds_header(w, h, size, fourcc=b'DXT5'):
 
 def dxt_decode(data, w, h, fourcc=b'DXT5'):
     blocks = ((w + 3) // 4) * ((h + 3) // 4) * (8 if fourcc == b'DXT1' else 16)
+    from PIL import Image
+
     im = Image.open(io.BytesIO(dds_header(w, h, blocks, fourcc) + data[:blocks]))
     im.load()
     return im.convert('RGBA')

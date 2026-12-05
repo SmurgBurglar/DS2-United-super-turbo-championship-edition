@@ -339,9 +339,11 @@ you trust.
 
 To add an option to Visuals or Controls, define the label, value, and INI binding in
 [options.inc](src/settings/options.inc), then register the row in `kVisualsOptions` or
-`kControlsOptions`. The menu allocates rows from those lists and scrolls them through
-the stock screen's visible slots. Run `scripts\build_native_settings_tests.cmd` after
-changing the layout or row mapping.
+`kControlsOptions`. The menu allocates entries from those lists. The installer runs
+[build_settings_menus.py](tools/build_settings_menus.py) against the local game
+archives to add two native value slots per screen. The viewport scrolls if those
+movies are unavailable or the list grows beyond the visible slots. Run
+`scripts\build_native_settings_tests.cmd` after changing the layout or row mapping.
 
 ## Building
 
