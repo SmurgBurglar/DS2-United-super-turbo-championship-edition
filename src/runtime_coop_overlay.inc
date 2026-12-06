@@ -53,6 +53,9 @@ bool wanted = false, ready = false;
 int scalePercent = 100;
 char fontFaces[4][48] = {"Bahnschrift SemiBold", "Bahnschrift", "Segoe UI Semibold", "Arial"};
 char customFontFile[260] = {};   // [Shop] CustomFontFile: path to a .ttf/.otf file
+char customFontFaceName[48] = {};
+DWORD lastFontCycleTime = 0;
+bool useCustomFontNow = false;
 safetyhook::MidHook endSceneHook;
 volatile LONG visible = 0, disabled = 0;
 // Players saw the overlay vanish for the rest of a session (reported 02.11.): three draw
@@ -1857,6 +1860,22 @@ void DrawFrame(uint32_t device) {
         viewSerial = serial;
     }
     const int px = coop_shop::GlyphPixels(static_cast<int>(desc.height), scalePercent);
+    // Cycle fonts every 5 seconds
+    const DWORD nowTick = GetTickCount();
+    if (customFontFaceName[0] && (nowTick - lastFontCycleTime >= 5000 || lastFontCycleTime == 0)) {
+        useCustomFontNow = !useCustomFontNow;
+        if (useCustomFontNow) {
+            // Use custom font
+            std::snprintf(fontFaces[0], sizeof(fontFaces[0]), "%s", customFontFaceName);
+        } else {
+            // Use default font
+            std::snprintf(fontFaces[0], sizeof(fontFaces[0]), "Bahnschrift SemiBold");
+        }
+        lastFontCycleTime = nowTick;
+        Line("font cycle: %s", useCustomFontNow ? customFontFaceName : "default");
+        // Force rebuild on next frame
+        font.px = 0;
+    }
     if (!font.texture || font.px != px || font.device != d) {
         if (!BuildFont(d, px)) {
             dropBackBuffer();
@@ -2038,11 +2057,13 @@ bool Install(FILE* log, const std::string& ini) {
                     GetTextFaceA(dc, sizeof(faceName), faceName);
                     // If the face name differs from the file path, use it.
                     if (faceName[0] && _stricmp(faceName, customFontFile) != 0) {
+                        std::snprintf(customFontFaceName, sizeof(customFontFaceName), "%s", faceName);
                         fontFaces[0][0] = 0;
                         std::snprintf(fontFaces[0], sizeof(fontFaces[0]), "%s", faceName);
                         std::fprintf(log, "shop overlay: loaded custom font %s (face name '%s')\n", customFontFile, faceName);
                     } else {
                         // Fallback: use the file path directly.
+                        std::snprintf(customFontFaceName, sizeof(customFontFaceName), "%s", customFontFile);
                         std::snprintf(fontFaces[0], sizeof(fontFaces[0]), "%s", customFontFile);
                         std::fprintf(log, "shop overlay: loaded custom font %s (using file path as face name)\n", customFontFile);
                     }
