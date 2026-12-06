@@ -1,14 +1,18 @@
 // Dead Space 2 United by Richard Hafer.
 // Retail UpgradeTree: append before the engine builds directional navigation.
 // The engine owns the allocation, fill state, node cost, reset and serialization.
-// Two trees carry an appended "Special" cell in single-player story: the RIG
-// (permanent Super Kinesis once filled) and the RivetGun (its hits slow
-// enemies for [Loadout] RivetStasisMs). Every bail-out path logs, so a slot
-// missing in game is traceable in DS2United.log.
+// Three trees carry an appended "Special" cell in single-player story: the RIG
+// (permanent Super Kinesis once filled), the RivetGun (its hits slow enemies for
+// [Loadout] RivetStasisMs) and the LineGun (laser links between its placed mines,
+// runtime_coop_linegun.inc). Every bail-out path logs, so a slot missing in game
+// is traceable in DS2United.log.
 namespace rigSpecial {
 constexpr uint32_t damage = 0x6577d6ef, hp = 0x00681a08, special = 0xe72d58f9;
 // RG12: authored in the RivetGun tree only, and its start point.
 constexpr uint32_t rivetStart = 0xEAF23E36u;
+// Width: authored in the LineGun tree only (generated_bench_catalog.h). The LineGun
+// tree has no catalog start point, so the cell's own start flag roots the search.
+constexpr uint32_t lineWidth = 0xD9DDF326u;
 struct Cell {
     uint32_t key, x, y, links[4], navigation[4], fill;
     float amount;
@@ -16,7 +20,7 @@ struct Cell {
 };
 static_assert(sizeof(Cell) == 64);
 safetyhook::InlineHook navigation;
-volatile LONG rigKey = 0, rivetKey = 0, owned = 0, rivetOwned = 0;
+volatile LONG rigKey = 0, rivetKey = 0, lineKey = 0, owned = 0, rivetOwned = 0, lineOwned = 0;
 
 // Log each tree's cells once, so the log shows the real bench topology.
 int dumped[16];
@@ -94,16 +98,17 @@ void Extend(uint32_t tree) {
         if (!Read(ptr[i], &c[i], sizeof(Cell))) { Note("bench special: tree %08X: cell %u unreadable", key, i); return; }
     for (uint32_t i = 0; i < count; ++i)
         if (c[i].x > 30 || c[i].y > 30) { Note("bench special: tree %08X: cell %u at %u,%u out of range, skipped", key, i, c[i].x, c[i].y); return; }
-    bool hasSpecial = false, hasHp = false, hasRivet = false;
+    bool hasSpecial = false, hasHp = false, hasRivet = false, hasWidth = false;
     int damageIdx = -1;
     for (uint32_t i = 0; i < count; ++i) {
         if (c[i].key == special) hasSpecial = true;
         if (c[i].key == hp) hasHp = true;
         if (c[i].key == damage) damageIdx = int(i);
         if (c[i].key == rivetStart) hasRivet = true;
+        if (c[i].key == lineWidth) hasWidth = true;
     }
     if (hasSpecial) { Note("bench special: tree %08X already extended", key); return; }
-    if (!hasHp && !hasRivet) {
+    if (!hasHp && !hasRivet && !hasWidth) {
         if (DumpOnce(key)) Note("bench special: tree %08X (%u cells) is neither RIG nor RivetGun, skipped", key, count);
         return;
     }
@@ -145,8 +150,54 @@ void Extend(uint32_t tree) {
     }
     gate::Event("bench special: RivetGun tree %08X: deepest cell %08X at %u,%u (dist %d, amt %.2f)",
                 key, c[anchor].key, c[anchor].x, c[anchor].y, dist[anchor], c[anchor].amount);
-    if (Link(tree, ptr, c, int(count), anchor, c[anchor].key, "rivet special"))
+    if (Link(tree, ptr, c, int(count), anchor, c[anchor].key, "rivet special")) {
         InterlockedExchange(&rivetKey, LONG(key));
+        return;
+    }
+
+    // LineGun: root the search at the tree's own start cell (the Cell.start flag);
+    // if none carries it, fall back to Width. The final upgrade is a deepest cell,
+    // but which one has room for a new neighbour varies, so try the deepest few.
+    int root = -1;
+    for (int i = 0; i < int(count); ++i) { if (c[i].start) root = i; }
+    if (root < 0) for (int i = 0; i < int(count); ++i) { if (c[i].key == lineWidth) root = i; }
+    if (root < 0) { gate::Event("bench special: LineGun tree %08X has no start cell and no Width", key); return; }
+    int ldist[32] = {};
+    for (int i = 0; i < 32; ++i) ldist[i] = -1;
+    ldist[root] = 0;
+    for (bool more = true; more;) {
+        more = false;
+        for (int i = 0; i < int(count); ++i) {
+            if (ldist[i] < 0) continue;
+            for (int k = 0; k < int(count); ++k) {
+                if (ldist[k] >= 0) continue;
+                int dx = int(c[k].x) - int(c[i].x), dy = int(c[k].y) - int(c[i].y);
+                if (abs(dx) + abs(dy) != 1) continue;
+                ldist[k] = ldist[i] + 1; more = true;
+            }
+        }
+    }
+    gate::Event("bench special: LineGun tree %08X: rooted at %08X (%u,%u)", key, c[root].key, c[root].x, c[root].y);
+    bool linked = false;
+    for (int tries = 0; tries < 5 && !linked; ++tries) {
+        int pick = -1;
+        for (int i = 0; i < int(count); ++i) {
+            if (ldist[i] <= 0) continue;   // the root, unreachable cells and tried ones (-2) are out
+            const int rank = ldist[i] * 1000 + int(c[i].amount * 100.0f);
+            if (pick < 0) { pick = i; continue; }
+            const int prank = ldist[pick] * 1000 + int(c[pick].amount * 100.0f);   // pick passed the filter above
+            if (rank > prank || (rank == prank && c[i].key > c[pick].key)) pick = i;
+        }
+        if (pick < 0) break;
+        const int d = ldist[pick];
+        ldist[pick] = -2;   // tried: not eligible again
+        Note("bench special: LineGun tree %08X: trying anchor %08X at %u,%u (dist %d)", key, c[pick].key, c[pick].x, c[pick].y, d);
+        if (Link(tree, ptr, c, int(count), pick, c[pick].key, "line gun special")) {
+            InterlockedExchange(&lineKey, LONG(key));
+            linked = true;
+        }
+    }
+    if (!linked) gate::Event("bench special: LineGun tree %08X: no deepest cell had a free neighbour for the Special", key);
 }
 
 void __fastcall Build(uint32_t tree, void*) {
@@ -163,7 +214,7 @@ void Install(FILE* log) {
 }
 
 struct ScanState { uint32_t shown = 0; };
-ScanState rigState, rivetState;
+ScanState rigState, rivetState, lineState;
 void Scan(volatile LONG* keyPtr, volatile LONG* ownedPtr, ScanState& st,
           const char* title, const char* activeText, const char* hint, uint32_t color) {
     const LONG key = *keyPtr;
@@ -190,11 +241,13 @@ void Scan(volatile LONG* keyPtr, volatile LONG* ownedPtr, ScanState& st,
 }
 void Tick(DWORD now) {
     static DWORD checked = 0;
-    if ((!rigKey && !rivetKey) || !inLevel || NetRole() != 0 || !play::StoryCoop() || !LocalCampaignPlayer()) {
+    if ((!rigKey && !rivetKey && !lineKey) || !inLevel || NetRole() != 0 || !play::StoryCoop() || !LocalCampaignPlayer()) {
         InterlockedExchange(&owned, 0);
         InterlockedExchange(&rivetOwned, 0);
+        InterlockedExchange(&lineOwned, 0);
         rigState.shown = 0;
         rivetState.shown = 0;
+        lineState.shown = 0;
         return;
     }
     if (now - checked < 200) return;
@@ -203,5 +256,7 @@ void Tick(DWORD now) {
          "Super Kinesis: fill SP after lower-right Damage", survival_buffs::Color(survival_buffs::kSuperKinesis));
     Scan(&rivetKey, &rivetOwned, rivetState, "RIVET STASIS", "Rivet Stasis active",
          "Rivet Stasis: fill SP at the final rivet upgrade", survival_buffs::Color(survival_buffs::kSuperKinesis));
+    Scan(&lineKey, &lineOwned, lineState, "LINE LASERS", "Mine lasers active",
+         "Line Lasers: fill SP at the final line gun upgrade", survival_buffs::Color(survival_buffs::kSuperKinesis));
 }
 }

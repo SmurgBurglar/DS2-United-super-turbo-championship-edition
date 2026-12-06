@@ -999,6 +999,12 @@ namespace DS2CoopConfig
                 "Unlocks the Rivet Gun."));
             add(C(Multiplayer, "Loadout", "RivetStasisMs", 400, 0, 2000, "Rivet Gun Stasis (ms)",
                 "Slows enemies to half speed on your Rivet Gun hits. 0 disables it. In single-player story the Rivet Gun bench's new Special upgrade must be filled first; elsewhere this setting alone drives it."));
+            add(B(Multiplayer, "Loadout", "RivetFullAuto", 1, "Rivet Gun full auto",
+                "Hold the Rivet Gun's trigger and it keeps firing. Only while the gun is in hand; Super Kinesis' carry still wins."));
+            add(C(Multiplayer, "Loadout", "RivetFullAutoMs", 120, 60, 400, "Rivet full-auto rate (ms)",
+                "How often a fresh press is made while the trigger is held. Lower fires faster."));
+            add(B(Multiplayer, "Loadout", "LineGunMineLasers", 1, "Line Gun mine lasers",
+                "With the Line Gun bench's new Special upgrade filled, glowing dots link each placed Line Gun mine to its nearest other mine. The first run learns which game object a placed mine is (plugins\\DS2LineGunMine.txt); watch the log for \"linegun:\"."));
             add(B(Multiplayer, "MpMap", "Enabled", 0, "Multiplayer map visit",
                 "Plays a multiplayer map in single player: press the key below twice within 3 seconds in the campaign, and again on the map to go back to your checkpoint. Survival and the main menu entries build on it. Back up your save first.")
                 .Under("Multiplayer map visit")

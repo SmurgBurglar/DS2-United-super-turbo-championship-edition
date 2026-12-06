@@ -21,6 +21,7 @@ constexpr DWORD kMarksFreshMs = 1500;
 
 namespace rigSpecial {}  // runtime_rig_special.inc defines this at global scope
 #include "runtime_rig_special.inc"
+#include "runtime_coop_linegun.inc"   // buffs::lineLasers: the Line Gun bench Special's mine lasers (0.1.3.329)
 bool On(int b) {
     if (b == survival_buffs::kSuperKinesis && rigSpecial::owned && NetRole()==0) return true;
     AcquireSRWLockShared(&lock);
@@ -1757,6 +1758,7 @@ void Install(FILE* log, const std::string& ini) {
     hook_site::InstallMid(log, uiProbeOn ? "UI function calls (ui probe: the game's help boxes; the screen shown)" : "UI function calls (the screen shown: controller holds)",
                           base + kUiCallRva, kUiCallHead, sizeof(kUiCallHead), OnUiCall, uiHook);
     rigSpecial::Install(log);
+    lineLasers::Install(ini);   // 0.1.3.329: Line Gun bench Special -> lasers between mines
     superk::Install(file);
     repel::Install(file);   // 0.222
     beacon::Install(file);
@@ -1835,6 +1837,7 @@ void LiveReload(DWORD now) {
 }
 void TimerTick(DWORD now) {
     rigSpecial::Tick(now);
+    lineLasers::Tick(now);   // 0.1.3.329: mine-class discovery + the beams between mines
     if (!timerBars) return;
     survival_buffs::TimerRow rows[6];
     AcquireSRWLockShared(&lock);
