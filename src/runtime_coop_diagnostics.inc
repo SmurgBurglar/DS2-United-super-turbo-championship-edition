@@ -148,6 +148,7 @@ void WriteDiagnostics(FILE* log) {
     restsync::WriteDiagnostics(log);
     regen::WriteDiagnostics(log);
     drops::WriteDiagnostics(log);
+    semis::WriteDiagnostics(log);
     helmet::WriteDiagnostics(log);
     authority::WriteDiagnostics(log);
     static LONG previousRegistrationStatus = 0;

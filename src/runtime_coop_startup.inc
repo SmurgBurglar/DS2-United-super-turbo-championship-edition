@@ -382,6 +382,7 @@ bool Install(FILE* log, const std::string& ini) {
     restsync::Install(log, ini);
     regen::Install(log, ini);
     drops::Install(log, ini);
+    semis::Install(log, ini);
     perks::Install(log);
     helmet::Install(log, ini);
     authority::Install(log, ini);

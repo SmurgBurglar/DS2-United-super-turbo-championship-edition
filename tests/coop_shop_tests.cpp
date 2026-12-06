@@ -59,11 +59,11 @@ void DeadEye() {
 }
 
 void Catalogue() {
-    assert(kGunCount == 11 && std::strcmp(kGuns[kHandCannon].key, "HandCannon") == 0);
+    assert(kGunCount == 12 && std::strcmp(kGuns[kRivetGun].key, "RivetGun") == 0 && std::strcmp(kGuns[kHandCannon].key, "HandCannon") == 0);
     for (int i = 0; i < kGunCount; ++i) {
         assert(GunByVtableRva(kGuns[i].vtableRva) == i);
         assert(kGuns[i].proxy[0]);
-        if (i == kHandCannon) assert(!HasAmmo(kGuns[i]) && kGuns[i].ammoPrice == 0 && kGuns[i].gunPrice > 0);
+        if (i == kHandCannon || i == kRivetGun) assert(!HasAmmo(kGuns[i]) && kGuns[i].ammoPrice == 0 && kGuns[i].gunPrice > 0);
         else assert(kGuns[i].gunPrice > kGuns[i].ammoPrice && kGuns[i].ammoPrice > 0 && HasAmmo(kGuns[i]));
         for (int k = i + 1; k < kGunCount; ++k) {
             assert(std::strcmp(kGuns[i].key, kGuns[k].key) != 0);

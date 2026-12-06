@@ -16,6 +16,7 @@
 // session (PickupItem is a multiplayer class: packUpdate, NetCreate,
 // CreateItemOnRemotePickup).
 namespace escalation { bool PovertyRefuses(uint32_t npc); }   // runtime_coop_escalation.inc (0.191: Poverty's share leaves no loot)
+namespace semis { void NotePlaced(uint32_t entity, const uint32_t* guid, const float* pos); }   // runtime_coop_semis.inc (0.1.3.295: some of these drops come out as a semiconductor that pays credits)
 namespace drops {
 bool enabled = false, installed = false;
 constexpr uint32_t kDropItemRva = 0xCB44E0;
@@ -123,6 +124,10 @@ void OnPlaced(SafetyHookContext& ctx) {
     Read(entity + placement::kPlayerPosition, pos, 12);
     lastEntity = entity; lastVtable = vtable; std::memcpy(lastGuid, guid, 16);
     InterlockedIncrement(&placed);
+    // [Semiconductors]: 0.5% of these placed pickups are replaced by a
+    // semiconductor that pays credits; it only queues, nothing here changes the
+    // drop the game just made.
+    semis::NotePlaced(entity, guid, pos);
     if (enabled && gate::trace)
         gate::Event("coop_drops pickup placed entity=%08X vtable=%08X guid=%08X-%08X-%08X-%08X pos=(%.1f %.1f %.1f) host=%d",
                     entity, vtable, guid[0], guid[1], guid[2], guid[3], pos[0], pos[1], pos[2], IsHost() ? 1 : 0);

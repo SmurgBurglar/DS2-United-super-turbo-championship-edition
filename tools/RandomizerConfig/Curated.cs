@@ -798,6 +798,24 @@ namespace DS2CoopConfig
             add(C(Survival, "Shop", "PricePercent4", 100, 10, 300, "Prices with 4+ players (%)", "The store's prices in percent with four or more human players."));
             add(B(Survival, "Shop", "DuringWaves", 1, "Shop during waves",
                 "Off: the terminal opens only before the first wave and between waves."));
+            add(B(Survival, "Semiconductors", "Enabled", 1, "Semiconductors pay credits",
+                "A small share of the loot an enemy drops comes out as a semiconductor instead: it lies on the floor and collecting it pays RIG credits (Bronze 1,000, Gold 3,000, Ruby 10,000, Diamond 25,000). It never goes into an inventory. The four item ids are the GuidBronze/Gold/Ruby/Diamond keys in the INI; which game item is which tier is not known, and the log of the first drop says.")
+                .Under("Drop chance, the tier mix and what each tier pays"));
+            add(C(Survival, "Semiconductors", "DropChanceBasis", 50, 0, 10000, "Semiconductor drop chance (hundredths of %)",
+                "In hundredths of a percent: 50 = 0.5% of the drops an enemy leaves, 100 = 1%, 0 = none."));
+            add(C(Survival, "Semiconductors", "WeightBronze", 60, 0, 1000000, "Bronze weight",
+                "The tier mix, out of the four weights added together. As published: 60 Bronze, 27 Gold, 10 Ruby, 3 Diamond per 100."));
+            add(C(Survival, "Semiconductors", "WeightGold", 27, 0, 1000000, "Gold weight", "Out of the four weights added together."));
+            add(C(Survival, "Semiconductors", "WeightRuby", 10, 0, 1000000, "Ruby weight", "Out of the four weights added together."));
+            add(C(Survival, "Semiconductors", "WeightDiamond", 3, 0, 1000000, "Diamond weight", "Out of the four weights added together. A weight of 0 never drops that tier."));
+            add(C(Survival, "Semiconductors", "CreditsBronze", 1000, 0, 99999999, "Bronze pays (credits)", "What the collecting player gets for a Bronze semiconductor."));
+            add(C(Survival, "Semiconductors", "CreditsGold", 3000, 0, 99999999, "Gold pays (credits)", "What the collecting player gets for a Gold semiconductor."));
+            add(C(Survival, "Semiconductors", "CreditsRuby", 10000, 0, 99999999, "Ruby pays (credits)", "What the collecting player gets for a Ruby semiconductor."));
+            add(C(Survival, "Semiconductors", "CreditsDiamond", 25000, 0, 99999999, "Diamond pays (credits)", "What the collecting player gets for a Diamond semiconductor."));
+            add(C(Survival, "Semiconductors", "PickupRadiusCm", 120, 10, 1000, "Collect distance (cm)",
+                "How close the player has to come to collect a semiconductor."));
+            add(C(Survival, "Semiconductors", "ExpireSeconds", 180, 5, 3600, "Taken off the floor after (s)",
+                "A semiconductor nobody collected is deleted after this long."));
             add(B(Survival, "Respawn", "Enabled", 0, "Respawn on multiplayer maps",
                 "Isaac comes back at a spawn point instead of the level restarting. When every player is down, the run starts over from wave 1. Experimental."));
             add(C(Survival, "Respawn", "Lives", 1, 0, 99, "Lives per wave",
@@ -928,6 +946,7 @@ namespace DS2CoopConfig
             add(C(Curses, "Buffs", "PreferCanisters", 1, 0, 1, "Kinesis: canisters first", "1 = kinesis grabs explosive and stasis canisters before boxes in the same aim, as blades, on every grab. 0 = the game's own choice."));
             add(C(Curses, "Buffs", "PreferBladeDamage", 40, 1, 500, "Kinesis: blade threshold", "An object counts as a blade when its kinesis launch damage is at least this much."));
             add(B(Curses, "Buffs", "SuperKinesisGrabLiving", 1, "Super Kinesis: target living Crawlers and Pack", "Available solo and as the co-op host. With SuperKinesisKillSmall enabled, the mod kills the enemy and attempts a native ragdoll grab. When the game accepts the grab, fire to throw or release aim to drop."));
+            add(B(Curses, "Buffs", "SuperKinesisKillGrabbed", 1, "Super Kinesis: kill what it pulled from", "Under Super Kinesis, the enemy the press took a part from dies too (your kinesis kill): the blade, arm or head still goes into your kinesis and its body lies where it stood, dead for the next press. A part whose pull already killed it is not counted twice. 0 = the limb pulls only."));
             add(C(Curses, "Buffs", "MeleeDropBoost", 3, 1, 20, "Melee kill drop boost (x)", "A melee kill drops a power-up this many times as often (not a berserker's)."));
             add(B(Curses, "Buffs", "NameCard", 1, "Power-up name card", "A power-up taken shows its name and what it does on a tutorial card."));
             add(C(Curses, "Buffs", "AirTimerFlashSeconds", 5, 0, 60, "Timer box: flash for the last (s)", "The power-up and break timer box flashes its last seconds, faster toward zero. 0 = no flash."));

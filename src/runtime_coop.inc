@@ -63,6 +63,7 @@
 #include "coop_buff_air.h"     // [Buffs] AirTimer: a buff on the vacuum air counter (runtime_coop_buffs.inc)
 #include "coop_stats_sync.h"
 #include "coop_camfade.h"     // [Coop] FadeBlockingPlayers (runtime_coop_bot.inc)
+#include "semiconductors.h"   // [Semiconductors] an enemy's loot can pay credits instead of going into the inventory (runtime_coop_semis.inc)
 #include <algorithm>
 #include <memory>
 #include <xaudio2.h>
@@ -1055,6 +1056,7 @@ namespace shop { extern bool open; extern volatile LONG dbPageActionAt; bool DbP
 namespace gate { void Event(const char* format, ...); }   // runtime_coop_gate.inc (0.218: survnet's break store line)
 namespace escalation { namespace campaigncurse { void OnPacket(const char* text, size_t size); } namespace curselevel { void OnPacket(const char* text, size_t size); } }   // 0.1.3.271: runtime_coop_escalation.inc
 namespace cursepick { void OnPacket(const char* text, size_t size); }   // runtime_coop_cursepick.inc   // runtime_coop_shop.inc: the store panel, the RIG's store page
+namespace semis { void OnRemote(const coop_semis::Wire& w); }   // runtime_coop_semis.inc: the host's semiconductor, on each machine's own floor
 namespace survnet {
 constexpr uint32_t kMagic = 0x544E5653;   // 'SVNT'
 constexpr uint8_t kVersion = 1;
@@ -1297,6 +1299,27 @@ void QueueAdmin(int command, int value, const float* pos) {
         p.left = 3;
         InterlockedIncrement(&queued);
         InterlockedIncrement(&adminSent);
+        break;
+    }
+    ReleaseSRWLockExclusive(&lock);
+}
+// Kind 18: a semiconductor an enemy's loot turned into (coop_semis::Wire: drop id,
+// tier, the item GUID, where). A drop only exists on the machine that killed the
+// enemy (co-op gap 3), so the host says which tier where, and every machine puts
+// its own copy on its own floor for its own player to collect. Three sends, like
+// the rest: the drop id is paid once per machine (runtime_coop_semis.inc).
+volatile LONG semiSent = 0, semiReceived = 0;
+void QueueSemi(const coop_semis::Wire& w) {
+    if (!network || !IsHost()) return;
+    AcquireSRWLockExclusive(&lock);
+    for (auto& p : pending) {
+        if (p.left > 0) continue;
+        p.packet = Packet{kMagic, kVersion, 18, 0, 0, ++seqOut, {}};
+        std::memcpy(p.packet.text, &w, sizeof(w));
+        p.at = 0;
+        p.left = 3;
+        InterlockedIncrement(&queued);
+        InterlockedIncrement(&semiSent);
         break;
     }
     ReleaseSRWLockExclusive(&lock);
@@ -1582,6 +1605,14 @@ bool OnPacket(const Packet& p) {
         std::memcpy(&w, p.text, sizeof(w));
         debugmenu::OnAdmin(w.command, w.value, w.pos);
         InterlockedIncrement(&adminReceived);
+        return true;
+    }
+    if (p.kind == 18) {
+        coop_semis::Wire w{};
+        std::memcpy(&w, p.text, sizeof(w));
+        if (!coop_semis::ValidWire(w)) return false;
+        semis::OnRemote(w);
+        InterlockedIncrement(&semiReceived);
         return true;
     }
     if (p.kind == 7) {
@@ -3697,6 +3728,7 @@ namespace laserdiag { void OwnerStates(uint32_t actor, char* out, size_t size); 
 #include "runtime_coop_perks.inc"
 #include "runtime_coop_deadeye.inc"
 #include "runtime_coop_shop.inc"
+#include "runtime_coop_semis.inc"   // [Semiconductors]: 0.5% of an enemy's loot pays credits instead of entering the inventory
 #include "runtime_coop_hud.inc"
 #include "runtime_coop_nameplate.inc"
 #include "runtime_coop_laserdiag.inc"
@@ -4208,6 +4240,8 @@ void Poll() {
     buffs::LiveReload(GetTickCount());
     mpmap::Tick(GetTickCount());   // a multiplayer map in single player, on the double key press
     shop::Tick(GetTickCount());    // the supply terminal: keys, purchases, the panel's View
+    semis::Tick(GetTickCount());   // semiconductors: put them down, collect them, take the unpaid ones off
+
     perks::Tick(GetTickCount());
     perks::deadeye::Tick(GetTickCount());
     zone::Tick(GetTickCount());    // Hold the Zone: ring, locator line, the partners' copy

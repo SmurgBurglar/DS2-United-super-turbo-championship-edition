@@ -2526,12 +2526,15 @@ void EndRound(DWORD now) {
 // controller; the bots use 12 to 14) aimed at a living enemy within SuperKinesisRange metres:
 //  * a slasher: one arm comes off, a blade to grab; an exploder: both arms, the sac drops;
 //  * a pack member or a crawler: it dies.
+//  * 0.1.3.296 (the user: "when super kenisis grabs a living enemy, kill the enemy"): since the press took
+//  a part of it, the enemy it took from dies as well ([Buffs] SuperKinesisKillGrabbed); 0 = its limb pulls
+//  only, as before.
 // The cut is the game's own (26.11., from the code): the DismemberableHealthComponent's
 // 0x00F7CE50 thiscall(component, joint index, 0), as its own message handler 0x00F843B0 cuts the
 // zones of a mask, the joint index of a zone from the ragdoll's 0x00B961A0 thiscall(ragdoll, zone, 2)
 // (-1 when the body has no such zone). Zones: 1 and 2 the arms (bot_sense).
 namespace superk {
-bool pull = true, killSmall = true;
+bool pull = true, killSmall = true, killGrabbed = true;   // killGrabbed: 0.1.3.296 ([Buffs] SuperKinesisKillGrabbed)
 volatile LONG pressLines = 0;
 // The stagger after a pull ([Buffs] SuperKinesisStaggerMs): the enemy's animation playback (actor
 // +0x194 -> view inner, +0x134 its speed, which its moves follow; the variant runtime's and
@@ -3456,6 +3459,34 @@ bool GrabLikely(uint32_t me, uint32_t enemy, coop_bot::EnemyKind kind, float dis
                     KindName(kind), enemy, distance, blocker, blockerVt - static_cast<uint32_t>(base), blockerAt, blockerOff);
     return false;
 }
+// 0.1.3.296 (the user: "when 'super kenisis' grabs a living enemy, kill the enemy"): the press that took
+// a part of a living enemy takes its life with it. The quiet kill a crawler gets (its health set to 0: no
+// hit, so nothing but his own kinesis kill scores it), after the part is already going into the kinesis:
+// the part is what the press throws, the body (dead, so the next press's cast can see it as every dead
+// body is) lies where it stood. An enemy the pull has already killed (a Divider leg, a slasher whose both
+// arms came off) is read first: its health is 0, so nothing is counted twice.
+bool KillGrabbed(uint32_t me, uint32_t enemy, coop_bot::EnemyKind kind) {
+    const uint32_t chc = hits::FindHealthComponent(enemy);
+    if (!chc) {
+        if (InterlockedIncrement(&pressLines) <= 300)
+            gate::Event("super kinesis: the %s %08X it took has no health component: it is not killed", KindName(kind), enemy);
+        return false;
+    }
+    float left = 1.0f;
+    Read(chc + hits::kHealthCurrent, &left, 4);
+    if (!(left > 0.0f)) return false;   // already dead by this press (a Divider leg, both arms of a slasher): nothing to kill, nothing to count twice
+    if (!hits::CallSetHealth(chc, 0.0f)) {
+        if (InterlockedIncrement(&pressLines) <= 300)
+            gate::Event("super kinesis: the %s %08X it took: SetHealth(0) failed (its health %.1f): it is not killed", KindName(kind), enemy, left);
+        return false;
+    }
+    InterlockedIncrement(&killed);
+    killstats::Note(me, kTkInflictor, enemy);   // no hit to see it by: his kinesis kill
+    if (InterlockedIncrement(&pressLines) <= 300)
+        gate::Event("super kinesis: the %s %08X it took is killed (its health set to 0): its body lies for the next press", KindName(kind), enemy);
+    return true;
+}
+
 // Let the game's Kinesis machine own the hold and throw. Until it accepts
 // the target we only queue a grab, without driving an enemy's transform.
 struct WholeGrab {
@@ -3899,6 +3930,13 @@ void Tick() {
         regrabHasPoint = cutAtKnown; regrabPoint = cutAt;
         if (InterlockedIncrement(&pressLines) <= 300) gate::Event("super kinesis: an exploder's part cut: it goes into the kinesis");
     }
+    // 0.1.3.296 (the user: "when 'super kenisis' grabs a living enemy, kill the enemy"): the enemy the press
+    // took its part from dies as well. After both regrab blocks, so the part (never the corpse: too big for
+    // the hands) is what goes into the kinesis, and the body lies where it stood: dead, so the next press's
+    // cast can see it as it sees every dead body. A pregnant and a Divider go through their own death (the
+    // split); a Divider leg's pull that already killed it reads as dead and is not counted twice. [Buffs]
+    // SuperKinesisKillGrabbed = 0 goes back to the limb pulls alone.
+    if (cutNow && killGrabbed) KillGrabbed(me, enemy, kind);
     // a slasher with both arms gone dies (26.11. (2): the rule "no limb left" waited on its legs)
     if (slasher && !pregnant && (mask & 0x6u) == 0x6u) {
         const uint32_t hc = hits::FindHealthComponent(enemy);
@@ -3944,6 +3982,7 @@ void Install(const std::string& file) {
     padControls = GetPrivateProfileIntA("Buffs", "SuperKinesisPadZone", 1, file.c_str()) != 0;
     tearPercent = std::min(1000u, static_cast<unsigned>(GetPrivateProfileIntA("Buffs", "SuperKinesisTearPercent", 100, file.c_str())));
     killSmall = GetPrivateProfileIntA("Buffs", "SuperKinesisKillSmall", 1, file.c_str()) != 0;
+    killGrabbed = GetPrivateProfileIntA("Buffs", "SuperKinesisKillGrabbed", 1, file.c_str()) != 0;   // 0.1.3.296 (the user): the enemy whose part the press took dies too
     const int r = static_cast<int>(GetPrivateProfileIntA("Buffs", "SuperKinesisRange", 100, file.c_str()));   // 0.1.3.261: 100 (the user), at most 150
     range = static_cast<float>(r < 3 ? 3 : r > 150 ? 150 : r);
     {   // 0.1.3.278 (the user: "add ini option to set delay from killing enemy to grabbing with SK")

@@ -127,6 +127,23 @@ MaxAlive = 11
 MaxAlivePerPlayer = 3
 MaxAlivePerBot = 3
 
+[Semiconductors]
+Enabled = 1
+DropChanceBasis = 50
+WeightBronze = 60
+WeightGold = 27
+WeightRuby = 10
+WeightDiamond = 3
+CreditsBronze = 1000
+CreditsGold = 3000
+CreditsRuby = 10000
+CreditsDiamond = 25000
+PickupRadiusCm = 120
+ExpireSeconds = 180
+
+[Buffs]
+SuperKinesisKillGrabbed = 1
+
 [Display]
 IndependentFrameRate = 0
 

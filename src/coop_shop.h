@@ -135,9 +135,14 @@ inline const GunEntry kGuns[] = {
     {"ContactBeam", "Contact Beam", 0x1752CE0, {0x36C8BC3F, 0xF55615C8, 0x44455257, 0x34303245}, {0x30C87377, 0xE3BC55EA, 0x4C454D50, 0x4B534544}, 4000, 550},
     // the Foam Finger: class Gun (base vtable), no ammo use; profile level 60 (coop_progress.h)
     {"HandCannon", "Hand Cannon", 0x1750660, {0x38CB6750, 0x72BC9767, 0x54524542, 0x314D4152}, {}, 25000, 0},
+    // The Rivet Gun: the campaign twin of runtime_coop_loadout.inc (kRivetTwin), registered with
+    // the Quartermaster in every level; sold from profile level 5 ([Unlocks] RivetGun). Its spare
+    // pack has no global_assets SpareAmmo GUID here, so there is no ammo row for it.
+    {"RivetGun", "Rivet Gun", 0x1778A78, {0x33CB4867, 0x256213EC, 0x4E4F4F4E, 0x32304E41}, {}, 2000, 0},
 };
 constexpr int kGunCount = static_cast<int>(sizeof(kGuns) / sizeof(kGuns[0]));
 constexpr int kHandCannon = 10;
+constexpr int kRivetGun = 11;
 inline bool HasAmmo(const GunEntry& g) { return (g.ammo[0] | g.ammo[1] | g.ammo[2] | g.ammo[3]) != 0; }
 inline int GunByVtableRva(uint32_t rva) {
     for (int i = 0; i < kGunCount; ++i) if (kGuns[i].vtableRva == rva) return i;
