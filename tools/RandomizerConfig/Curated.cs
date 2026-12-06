@@ -69,6 +69,9 @@ namespace DS2CoopConfig
             });
         }
 
+        static Option T(string group, string section, string key, string def, string title, string desc)
+            { return T(group, section, key, def, title, desc, v => null); }
+
         static Option T(string group, string section, string key, string def, string title, string desc, Func<string, string> validate)
         {
             var o = Make(group, section, key, Kind.Text, 0, 0, 0, title, desc);
@@ -795,7 +798,9 @@ namespace DS2CoopConfig
             add(T(Survival, "Shop", "Font", "Bahnschrift SemiBold", "Font face",
                 "The GDI font used for the store's text (falls back to Bahnschrift, Segoe UI Semibold, Arial)."));
             add(T(Survival, "Shop", "CustomFontFile", "", "Custom font file",
-                "Path to a .ttf/.otf font file to load into the process. Overrides Font if specified."));
+                "Path to a .ttf/.otf file, installed for this process only (nothing is added to Windows). Its own family name replaces Font while it is on; DS2United.log shows the name it read."));
+            add(C(Survival, "Shop", "FontCycleSeconds", 0, 0, 60, "Custom font cycle (s)",
+                "0 keeps the custom face on. Seconds (2 or more) alternate between the custom face and Font, to compare them."));
             add(C(Survival, "Shop", "PricePercent1", 60, 10, 300, "Prices with 1 player (%)", "The store's prices in percent when you play alone (bots do not count)."));
             add(C(Survival, "Shop", "PricePercent2", 70, 10, 300, "Prices with 2 players (%)", "The store's prices in percent with two human players."));
             add(C(Survival, "Shop", "PricePercent3", 80, 10, 300, "Prices with 3 players (%)", "The store's prices in percent with three human players."));

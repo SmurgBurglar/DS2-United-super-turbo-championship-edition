@@ -157,3 +157,4 @@ RivetStasisMs = 400
 
 [Shop]
 CustomFontFile = ""
+FontCycleSeconds = 0

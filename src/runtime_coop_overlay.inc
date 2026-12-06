@@ -54,6 +54,8 @@ int scalePercent = 100;
 char fontFaces[4][48] = {"Bahnschrift SemiBold", "Bahnschrift", "Segoe UI Semibold", "Arial"};
 char customFontFile[260] = {};   // [Shop] CustomFontFile: path to a .ttf/.otf file
 char customFontFaceName[48] = {};
+char configuredFace[48] = "Bahnschrift SemiBold";   // [Shop] Font, kept so the cycle can go back to it
+DWORD fontCycleMs = 0;                              // [Shop] FontCycleSeconds * 1000; 0 = no cycling
 DWORD lastFontCycleTime = 0;
 bool useCustomFontNow = false;
 safetyhook::MidHook endSceneHook;
@@ -1860,19 +1862,14 @@ void DrawFrame(uint32_t device) {
         viewSerial = serial;
     }
     const int px = coop_shop::GlyphPixels(static_cast<int>(desc.height), scalePercent);
-    // Cycle fonts every 5 seconds
+    // [Shop] FontCycleSeconds > 0 alternates the custom file's face with [Shop] Font that often; 0 (the
+    // default) leaves the custom face on. Either way a change rebuilds the glyph atlas once.
     const DWORD nowTick = GetTickCount();
-    if (customFontFaceName[0] && (nowTick - lastFontCycleTime >= 5000 || lastFontCycleTime == 0)) {
+    if (customFontFaceName[0] && fontCycleMs && (nowTick - lastFontCycleTime >= fontCycleMs || !lastFontCycleTime)) {
         useCustomFontNow = !useCustomFontNow;
-        if (useCustomFontNow) {
-            // Use custom font
-            std::snprintf(fontFaces[0], sizeof(fontFaces[0]), "%s", customFontFaceName);
-        } else {
-            // Use default font
-            std::snprintf(fontFaces[0], sizeof(fontFaces[0]), "Bahnschrift SemiBold");
-        }
+        std::snprintf(fontFaces[0], sizeof(fontFaces[0]), "%s", useCustomFontNow ? customFontFaceName : configuredFace);
         lastFontCycleTime = nowTick;
-        Line("font cycle: %s", useCustomFontNow ? customFontFaceName : "default");
+        Line("font cycle: %s", fontFaces[0]);
         // Force rebuild on next frame
         font.px = 0;
     }
@@ -2031,6 +2028,114 @@ void OnEndScene(safetyhook::Context& ctx) {
     DrawGuarded(static_cast<uint32_t>(ctx.esi));
 }
 
+// --- custom font file ([Shop] CustomFontFile) ---
+// AddFontResourceExA takes three arguments: the path to a .ttf/.otf, the flags and a reserved NULL. It
+// returns how many faces it added (0 = failure), not a handle. FR_PRIVATE installs them for this process
+// only, which is all GDI needs here. What CreateFont wants in lfFaceName afterwards is the font's family
+// name; a file path there makes GDI substitute another face silently and GetTextFace then reports that
+// other face, so the name is read out of the file itself: sfnt table directory -> 'name' table -> record
+// 16 (typographic family) or 1 (family), Windows-platform strings first.
+namespace fontfile {
+
+constexpr uint32_t kMaxNameTable = 1u << 20;   // a bigger 'name' table is not a font worth reading
+
+bool ReadAt(HANDLE file, uint64_t offset, void* dst, DWORD size) {
+    LARGE_INTEGER pos{};
+    pos.QuadPart = static_cast<LONGLONG>(offset);
+    DWORD got = 0;
+    return SetFilePointerEx(file, pos, nullptr, FILE_BEGIN) && ReadFile(file, dst, size, &got, nullptr) && got == size;
+}
+
+uint16_t Be16(const unsigned char* p) { return static_cast<uint16_t>(p[0] << 8 | p[1]); }
+uint32_t Be32(const unsigned char* p) {
+    return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) | (static_cast<uint32_t>(p[2]) << 8) | p[3];
+}
+
+// The best record for one name id: Windows' UTF-16 first, then plain Unicode, then Mac Roman.
+int BestRecord(const unsigned char* table, uint32_t len, uint32_t count, uint32_t stringOffset, uint16_t nameId) {
+    int best = -1, bestScore = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const unsigned char* r = table + 6 + i * 6;
+        if (r + 6 > table + len) break;
+        if (Be16(r + 6) != nameId) continue;
+        const uint32_t length = Be16(r + 8), offset = Be16(r + 10);
+        if (!length || static_cast<uint64_t>(stringOffset) + offset + length > len) continue;
+        const uint16_t platform = Be16(r), encoding = Be16(r + 2);
+        int score = 1;
+        if (platform == 3 && encoding == 1) score = 4;   // Windows, Unicode BMP
+        else if (platform == 0) score = 3;               // Unicode
+        else if (platform == 1) score = 2;               // Mac Roman
+        if (score > bestScore) { bestScore = score; best = static_cast<int>(i); }
+    }
+    return best;
+}
+
+// The string from the table into the ANSI text CreateFontA takes.
+bool Decode(const unsigned char* src, uint32_t bytes, bool utf16, char* out, size_t outSize) {
+    wchar_t wide[64]{};
+    uint32_t n = 0;
+    if (utf16) {
+        for (uint32_t i = 0; i + 1 < bytes && n + 1 < static_cast<uint32_t>(sizeof(wide) / sizeof(wide[0])); i += 2) wide[n++] = static_cast<wchar_t>((src[i] << 8) | src[i + 1]);
+    } else {
+        for (uint32_t i = 0; i < bytes && n + 1 < static_cast<uint32_t>(sizeof(wide) / sizeof(wide[0])); ++i) wide[n++] = static_cast<wchar_t>(src[i]);
+    }
+    wide[n] = 0;
+    const int written = WideCharToMultiByte(CP_ACP, 0, wide, -1, out, static_cast<int>(outSize), nullptr, nullptr);
+    return written > 0 && out[0];
+}
+
+bool ReadFamilyName(const char* path, char* out, size_t outSize) {
+    if (!path || !path[0] || !out || outSize < 2) return false;
+    out[0] = 0;
+    const HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    bool ok = false;
+    do {   // one pass, so the handle is closed on every way out
+        unsigned char head[12]{};
+        if (!ReadAt(file, 0, head, sizeof(head))) break;
+        uint64_t headerOffset = 0;   // where this font's own sfnt header is
+        if (std::memcmp(head, "ttcf", 4) == 0) {   // TrueType collection: the first font in it
+            unsigned char first[4]{};
+            if (!ReadAt(file, 12, first, sizeof(first))) break;
+            headerOffset = Be32(first);
+            if (!ReadAt(file, headerOffset, head, sizeof(head))) break;   // that font's header again
+        } else if (std::memcmp(head, "\x00\x01\x00\x00", 4) != 0 && std::memcmp(head, "OTTO", 4) != 0 && std::memcmp(head, "true", 4) != 0) {
+            break;   // not an sfnt font file
+        }
+        const uint32_t numTables = Be16(head + 4);
+        if (!numTables || numTables > 128) break;
+        unsigned char dir[128 * 16]{};
+        if (!ReadAt(file, headerOffset + sizeof(head), dir, numTables * 16)) break;   // the directory follows the header
+        uint64_t nameOffset = 0;
+        uint32_t nameLength = 0;
+        for (uint32_t i = 0; i < numTables; ++i) {
+            if (std::memcmp(dir + i * 16, "name", 4) == 0) {
+                nameOffset = Be32(dir + i * 16 + 8);
+                nameLength = Be32(dir + i * 16 + 12);
+                break;
+            }
+        }
+        if (!nameLength || nameLength > kMaxNameTable) break;
+        std::vector<unsigned char> table(nameLength);
+        if (!ReadAt(file, nameOffset, table.data(), nameLength)) break;
+        const unsigned char* t = table.data();
+        const uint32_t count = Be16(t + 2), stringOffset = Be16(t + 4);
+        if (static_cast<uint64_t>(6) + static_cast<uint64_t>(count) * 6 > nameLength) break;
+        const uint16_t wantedIds[2] = {16, 1};   // typographic family, then plain family
+        for (const uint16_t nameId : wantedIds) {
+            const int rec = BestRecord(t, nameLength, count, stringOffset, nameId);
+            if (rec < 0) continue;
+            const unsigned char* r = t + 6 + static_cast<uint32_t>(rec) * 6;
+            const bool utf16 = Be16(r) == 3 || Be16(r) == 0;
+            if (Decode(t + stringOffset + Be16(r + 10), Be16(r + 8), utf16, out, outSize)) { ok = true; break; }
+        }
+    } while (false);
+    CloseHandle(file);
+    return ok;
+}
+
+}   // namespace fontfile
+
 // --- setup ---
 bool Install(FILE* log, const std::string& ini) {
     if (ready) return true;   // the shop, the debug menu and the HUD each ask for it
@@ -2038,40 +2143,31 @@ bool Install(FILE* log, const std::string& ini) {
     backBufferFix = GetPrivateProfileIntA("Shop", "OverlayBackBuffer", 0, ini.c_str()) != 0;
     char faceText[48]{};
     GetPrivateProfileStringA("Shop", "Font", "Bahnschrift SemiBold", faceText, sizeof(faceText), ini.c_str());
-    if (faceText[0]) std::snprintf(fontFaces[0], sizeof(fontFaces[0]), "%s", faceText);
+    if (faceText[0]) {
+        std::snprintf(fontFaces[0], sizeof(fontFaces[0]), "%s", faceText);
+        std::snprintf(configuredFace, sizeof(configuredFace), "%s", faceText);
+    }
 
-    // Custom font file: load it into the process so GDI can use it.
+    // Custom font file: install it for this process only and remember the family name GDI answers to.
     GetPrivateProfileStringA("Shop", "CustomFontFile", "", customFontFile, sizeof(customFontFile), ini.c_str());
+    fontCycleMs = static_cast<DWORD>(GetPrivateProfileIntA("Shop", "FontCycleSeconds", 0, ini.c_str())) * 1000;
+    if (fontCycleMs && fontCycleMs < 2000) fontCycleMs = 2000;   // a rebuild of the glyph atlas costs something
     if (customFontFile[0]) {
-        HANDLE hFont = AddFontResourceExA(customFontFile, FR_NO_DISPLAY_NOTIFICATION | FR_PRIVATE, nullptr);
-        if (!hFont) {
-            std::fprintf(log, "shop overlay: failed to load custom font file %s\n", customFontFile);
-        } else {
-            // Try to get the face name from the loaded font.
-            HDC dc = CreateCompatibleDC(nullptr);
-            if (dc) {
-                HFONT hFontGdi = CreateFontA(-12, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, customFontFile);
-                if (hFontGdi) {
-                    HGDIOBJ old = SelectObject(dc, hFontGdi);
-                    char faceName[64]{};
-                    GetTextFaceA(dc, sizeof(faceName), faceName);
-                    // If the face name differs from the file path, use it.
-                    if (faceName[0] && _stricmp(faceName, customFontFile) != 0) {
-                        std::snprintf(customFontFaceName, sizeof(customFontFaceName), "%s", faceName);
-                        fontFaces[0][0] = 0;
-                        std::snprintf(fontFaces[0], sizeof(fontFaces[0]), "%s", faceName);
-                        std::fprintf(log, "shop overlay: loaded custom font %s (face name '%s')\n", customFontFile, faceName);
-                    } else {
-                        // Fallback: use the file path directly.
-                        std::snprintf(customFontFaceName, sizeof(customFontFaceName), "%s", customFontFile);
-                        std::snprintf(fontFaces[0], sizeof(fontFaces[0]), "%s", customFontFile);
-                        std::fprintf(log, "shop overlay: loaded custom font %s (using file path as face name)\n", customFontFile);
-                    }
-                    SelectObject(dc, old);
-                    DeleteObject(hFontGdi);
-                }
-                DeleteDC(dc);
+        const int facesAdded = AddFontResourceExA(customFontFile, FR_PRIVATE, nullptr);   // path, flags, reserved NULL; returns faces added
+        if (!facesAdded) {
+            std::fprintf(log, "shop overlay: AddFontResourceExA(%s) added nothing (GetLastError %lu): the file must exist and be a .ttf/.otf\n", customFontFile,
+                         static_cast<unsigned long>(GetLastError()));
+        } else if (fontfile::ReadFamilyName(customFontFile, customFontFaceName, sizeof(customFontFaceName))) {
+            std::snprintf(fontFaces[0], sizeof(fontFaces[0]), "%s", customFontFaceName);
+            if (fontCycleMs) {
+                std::fprintf(log, "shop overlay: %s installed for this process (%d face(s)); GDI answers to '%s', alternated with [Shop] Font every %lu ms\n",
+                             customFontFile, facesAdded, customFontFaceName, static_cast<unsigned long>(fontCycleMs));
+            } else {
+                std::fprintf(log, "shop overlay: %s installed for this process (%d face(s)); GDI answers to '%s', used for the panel's text\n", customFontFile, facesAdded,
+                             customFontFaceName);
             }
+        } else {
+            std::fprintf(log, "shop overlay: %s was installed but its family name could not be read from it; put that name in [Shop] Font\n", customFontFile);
         }
     }
     const uint32_t inScene = static_cast<uint32_t>(base + kInSceneRva), device = static_cast<uint32_t>(base + kDeviceGlobalRva);
