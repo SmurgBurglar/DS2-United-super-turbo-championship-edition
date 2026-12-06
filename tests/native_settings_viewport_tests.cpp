@@ -47,31 +47,38 @@ void CheckQuickTurn() {
     assert(Yaw(Mode::Snap45, right, forward) == kPi / 4.0f);
 
     constexpr uint16_t run = 0x800, use = 0x20;
+    assert(ReadTrigger(0) == Trigger::Run);
+    assert(ReadTrigger(1) == Trigger::Use);
+    assert(ReadTrigger(2) == Trigger::Click);   // legacy "both" now selects Click.
+    assert(ReadTrigger(3) == Trigger::Locator);
+    assert(ReadTrigger(9) == Trigger::Run);
     assert(ButtonMask(ReadTrigger(0), run, use) == run);
     assert(ButtonMask(ReadTrigger(1), run, use) == use);
-    assert(ButtonMask(ReadTrigger(2), run, use) == (run | use));
+    assert(ButtonMask(ReadTrigger(2), run, use) == 0);   // Click and Locator watch a physical press.
+    assert(ButtonMask(ReadTrigger(3), run, use) == 0);
     assert(Pressed(run | use, run));
     assert(Pressed(run | use, use));
+    assert(Pressed(kStickClick, 0));
     assert(!Pressed(run | use, run | use));
     assert(!Pressed(use, run | use));
     assert(Pressed(use, 0));
 
     InputEdge edge;
     constexpr Selection run90{Mode::Snap90, Trigger::Run};
-    constexpr Selection both90{Mode::Snap90, Trigger::Both};
-    constexpr Selection both45{Mode::Snap45, Trigger::Both};
+    constexpr Selection click90{Mode::Snap90, Trigger::Click};
+    constexpr Selection locator45{Mode::Snap45, Trigger::Locator};
     assert(!edge.Update(run90, 1, 15, 0));
     assert(edge.Update(run90, 1, 15, run));
-    assert(!edge.Update(both90, 1, 15, run | use));
-    assert(!edge.Update(both90, 1, 15, run | use));
-    assert(!edge.Update(both90, 1, 15, run));
-    assert(edge.Update(both90, 1, 15, run | use));
-    assert(!edge.Update(both45, 1, 15, run | use));
-    assert(!edge.Update(both45, 1, 0, run | use));
-    edge = {}; // Disabled or unavailable input, then re-enabled with Use held.
-    assert(!edge.Update(both45, 1, 0, use));
-    assert(!edge.Update(both45, 1, 0, 0));
-    assert(edge.Update(both45, 1, 0, use));
+    assert(!edge.Update(click90, 1, 15, run | use));
+    assert(!edge.Update(click90, 1, 15, run | use));
+    assert(!edge.Update(click90, 1, 15, run));
+    assert(edge.Update(click90, 1, 15, kStickClick));
+    assert(!edge.Update(locator45, 1, 15, kStickClick));
+    assert(!edge.Update(locator45, 1, 0, kStickClick));
+    edge = {}; // Disabled or unavailable input, then re-enabled with the locator held.
+    assert(!edge.Update(locator45, 1, 0, kStickClick));
+    assert(!edge.Update(locator45, 1, 0, 0));
+    assert(edge.Update(locator45, 1, 0, kStickClick));
 }
 
 int main() {

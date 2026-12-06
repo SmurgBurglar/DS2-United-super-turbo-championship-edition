@@ -1,7 +1,14 @@
+// Dead Space 2 United by Richard Hafer.
 // Retail UpgradeTree: append before the engine builds directional navigation.
 // The engine owns the allocation, fill state, node cost, reset and serialization.
+// Two trees carry an appended "Special" cell in single-player story: the RIG
+// (permanent Super Kinesis once filled) and the RivetGun (its hits slow
+// enemies for [Loadout] RivetStasisMs). Every bail-out path logs, so a slot
+// missing in game is traceable in DS2United.log.
 namespace rigSpecial {
 constexpr uint32_t damage = 0x6577d6ef, hp = 0x00681a08, special = 0xe72d58f9;
+// RG12: authored in the RivetGun tree only, and its start point.
+constexpr uint32_t rivetStart = 0xEAF23E36u;
 struct Cell {
     uint32_t key, x, y, links[4], navigation[4], fill;
     float amount;
@@ -9,55 +16,139 @@ struct Cell {
 };
 static_assert(sizeof(Cell) == 64);
 safetyhook::InlineHook navigation;
-volatile LONG rigKey = 0, owned = 0;
+volatile LONG rigKey = 0, rivetKey = 0, owned = 0, rivetOwned = 0;
+
+// Log each tree's cells once, so the log shows the real bench topology.
+int dumped[16];
+bool DumpOnce(uint32_t key) {
+    for (int i = 0; i < 16; ++i) if (dumped[i] == int(key)) return false;
+    for (int i = 0; i < 16; ++i) if (!dumped[i]) { dumped[i] = int(key); break; }
+    return true;
+}
+void LogTree(uint32_t key, uint32_t count, const Cell* c) {
+    gate::Event("bench special: tree %08X dump (%u cells):", key, count);
+    for (uint32_t i = 0; i < count; ++i)
+        gate::Event("  [%02u] %08X at %d,%d fill=%u amt=%.2f links %08X %08X %08X %08X",
+                    i, c[i].key, int(c[i].x), int(c[i].y), c[i].fill, c[i].amount,
+                    c[i].links[0], c[i].links[1], c[i].links[2], c[i].links[3]);
+}
+
+// Append "Special" beside the anchor cell. Stay inside the authored rectangle
+// so the new cell cannot extend past the bench panel. backKey links the new
+// cell to its anchor (the final Damage for the RIG, the final rivet upgrade).
+bool Link(uint32_t tree, const uint32_t* ptr, Cell* c, int count,
+          int anchorIdx, uint32_t backKey, const char* what) {
+    const Cell& p = c[anchorIdx];
+    int xmin = 99, xmax = 0, ymin = 99, ymax = 0;
+    for (int i = 0; i < count; ++i) {
+        xmin = (std::min)(xmin, int(c[i].x)); xmax = (std::max)(xmax, int(c[i].x));
+        ymin = (std::min)(ymin, int(c[i].y)); ymax = (std::max)(ymax, int(c[i].y));
+    }
+    for (int ai = 0; ai < count; ++ai) for (int bi = 0; bi < count; ++bi) {
+        if (ai == bi) continue;
+        int dx = int(c[bi].x) - int(c[ai].x), dy = int(c[bi].y) - int(c[ai].y);
+        if (abs(dx) + abs(dy) != 1) continue;
+        int x = int(p.x) + dx, y = int(p.y) + dy;
+        if (x < xmin || x > xmax || y < ymin || y > ymax) continue;
+        bool empty = true;
+        for (int k = 0; k < count; ++k) if (int(c[k].x) == x && int(c[k].y) == y) empty = false;
+        if (!empty) continue;
+        // Learn both edge slots from actual reciprocal links.
+        int out = -1, back = -1;
+        for (int j = 0; j < 4; ++j) {
+            if (c[ai].links[j] == c[bi].key && !p.links[j]) out = j;
+            if (c[bi].links[j] == c[ai].key) back = j;
+        }
+        if (out < 0 || back < 0) continue;
+        using Add = Cell*(__thiscall*)(uint32_t, const char*, uint32_t);
+        auto node = reinterpret_cast<Add>(base + 0x776ed0)(tree, "Special", p.owner);
+        if (!node) { gate::Event("bench special: %s: Add returned null", what); return false; }
+        if (node->key != special || node->x != 0xbad || node->y != 0xbad) {
+            gate::Event("bench special: %s: Add gave key %08X at %d,%d, expected Special at -1,-1",
+                        what, node->key, int(node->x), int(node->y));
+            return false;
+        }
+        node->x = x; node->y = y;
+        node->amount = 1.0f;
+        node->links[back] = backKey;
+        reinterpret_cast<Cell*>(ptr[anchorIdx])->links[out] = special;
+        gate::Event("bench special: %s: linked to %08X at %d,%d", what, backKey, x, y);
+        return true;
+    }
+    gate::Event("bench special: %s: no free adjacent cell at %08X (%u,%u)", what, backKey, p.x, p.y);
+    return false;
+}
+
+int buildLogs = 0;
+template <typename... A>
+void Note(const char* fmt, A... a) { if (buildLogs++ < 60) gate::Event(fmt, a...); }
 
 void Extend(uint32_t tree) {
-    uint32_t count, key, ptr[18];
-    if (!Read(tree + 0x170, &count, 4) || count != 18 ||
-        !Read(tree, &key, 4) || !key || !Read(tree + 4, ptr, sizeof(ptr))) return;
-    Cell c[18];
-    int parent = -1;
-    bool rig = false;
-    int xmin=99, xmax=0, ymin=99, ymax=0;
-    for (int i=0; i<18; ++i) {
-        if (!Read(ptr[i], &c[i], sizeof(Cell)) || c[i].key == special ||
-            c[i].x > 30 || c[i].y > 30) return;
-        if (c[i].key == hp) rig = true;
-        if (c[i].key == damage) parent = i;
-        xmin=(std::min)(xmin,int(c[i].x)); xmax=(std::max)(xmax,int(c[i].x));
-        ymin=(std::min)(ymin,int(c[i].y)); ymax=(std::max)(ymax,int(c[i].y));
+    uint32_t count = 0, key = 0, ptr[32];
+    if (!Read(tree + 0x170, &count, 4)) { Note("bench special: build: count unreadable at %08X", tree); return; }
+    if (!Read(tree, &key, 4) || !key) { Note("bench special: build: tree id unreadable at %08X", tree); return; }
+    if (count < 2 || count > 32) { Note("bench special: tree %08X has %u cells (expected 2..32), skipped", key, count); return; }
+    if (!Read(tree + 4, ptr, count * 4)) { Note("bench special: tree %08X: cell pointers unreadable", key); return; }
+    Cell c[32];
+    for (uint32_t i = 0; i < count; ++i)
+        if (!Read(ptr[i], &c[i], sizeof(Cell))) { Note("bench special: tree %08X: cell %u unreadable", key, i); return; }
+    for (uint32_t i = 0; i < count; ++i)
+        if (c[i].x > 30 || c[i].y > 30) { Note("bench special: tree %08X: cell %u at %u,%u out of range, skipped", key, i, c[i].x, c[i].y); return; }
+    bool hasSpecial = false, hasHp = false, hasRivet = false;
+    int damageIdx = -1;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (c[i].key == special) hasSpecial = true;
+        if (c[i].key == hp) hasHp = true;
+        if (c[i].key == damage) damageIdx = int(i);
+        if (c[i].key == rivetStart) hasRivet = true;
     }
-    if (!rig || parent < 0 || NetRole()!=0 || play::VersusMode() || play::SurvivalMode()) return;
-    const auto& p = c[parent];
-    // Learn both edge slots from actual reciprocal links. Stay inside the
-    // authored rectangle so the new cell cannot extend past the bench panel.
-    for (const auto& a : c) for (const auto& b : c) {
-        int dx=int(b.x)-int(a.x), dy=int(b.y)-int(a.y);
-        if (abs(dx)+abs(dy)!=1) continue;
-        int x=int(p.x)+dx, y=int(p.y)+dy;
-        if (x<xmin || x>xmax || y<ymin || y>ymax) continue;
-        bool empty=true;
-        for (const auto& other:c) if (int(other.x)==x && int(other.y)==y) empty=false;
-        if (!empty) continue;
-        int out=-1, back=-1;
-        for (int j=0;j<4;++j) {
-            if (a.links[j]==b.key && !p.links[j]) out=j;
-            if (b.links[j]==a.key) back=j;
-        }
-        if (out<0 || back<0) continue;
-        using Add = Cell*(__thiscall*)(uint32_t,const char*,uint32_t);
-        auto node = reinterpret_cast<Add>(base+0x776ed0)(tree,"Special",p.owner);
-        if (!node || node->key!=special || node->x!=0xbad || node->y!=0xbad) return;
-        node->x=x; node->y=y;
-        node->amount=1.0f;
-        node->links[back]=damage;
-        reinterpret_cast<Cell*>(ptr[parent])->links[out]=special;
-        InterlockedExchange(&rigKey,static_cast<LONG>(key));
-        gate::Event("RIG special: Super Kinesis linked to final Damage at %d,%d",x,y);
+    if (hasSpecial) { Note("bench special: tree %08X already extended", key); return; }
+    if (!hasHp && !hasRivet) {
+        if (DumpOnce(key)) Note("bench special: tree %08X (%u cells) is neither RIG nor RivetGun, skipped", key, count);
         return;
     }
-    gate::Event("RIG special: no free adjacent cell at final Damage (%u,%u)",p.x,p.y);
+    if (DumpOnce(key)) LogTree(key, count, c);
+    if (NetRole() != 0 || play::VersusMode() || play::SurvivalMode()) {
+        Note("bench special: tree %08X skipped (role %d, versus %d, survival %d)",
+             key, NetRole(), play::VersusMode(), play::SurvivalMode());
+        return;
+    }
+    if (hasHp) {
+        if (damageIdx < 0) { gate::Event("bench special: RIG tree %08X has no Damage cell", key); return; }
+        if (Link(tree, ptr, c, int(count), damageIdx, damage, "RIG special"))
+            InterlockedExchange(&rigKey, LONG(key));
+        return;
+    }
+    // RivetGun: the final upgrade is the deepest cell from RG12 (its start).
+    int dist[32] = {};
+    for (int i = 0; i < 32; ++i) dist[i] = -1;
+    int start = -1;
+    for (int i = 0; i < int(count); ++i) if (c[i].key == rivetStart) start = i;
+    dist[start] = 0;
+    for (bool more = true; more;) {
+        more = false;
+        for (int i = 0; i < int(count); ++i) {
+            if (dist[i] < 0) continue;
+            for (int k = 0; k < int(count); ++k) {
+                if (dist[k] >= 0) continue;
+                int dx = int(c[k].x) - int(c[i].x), dy = int(c[k].y) - int(c[i].y);
+                if (abs(dx) + abs(dy) != 1) continue;
+                dist[k] = dist[i] + 1; more = true;
+            }
+        }
+    }
+    int anchor = start;
+    for (int i = 0; i < int(count); ++i) {
+        if (dist[i] < 0 || dist[i] < dist[anchor]) continue;
+        if (dist[i] > dist[anchor] || c[i].amount > c[anchor].amount ||
+            (c[i].amount == c[anchor].amount && c[i].key > c[anchor].key)) anchor = i;
+    }
+    gate::Event("bench special: RivetGun tree %08X: deepest cell %08X at %u,%u (dist %d, amt %.2f)",
+                key, c[anchor].key, c[anchor].x, c[anchor].y, dist[anchor], c[anchor].amount);
+    if (Link(tree, ptr, c, int(count), anchor, c[anchor].key, "rivet special"))
+        InterlockedExchange(&rivetKey, LONG(key));
 }
+
 void __fastcall Build(uint32_t tree, void*) {
     Extend(tree);
     navigation.thiscall<void>(tree);
@@ -70,28 +161,47 @@ void Install(FILE* log) {
         hook_site::Install(log,"RIG special bench navigation",base+0x777210,nav,sizeof(nav),
                            reinterpret_cast<void*>(Build),navigation);
 }
+
+struct ScanState { uint32_t shown = 0; };
+ScanState rigState, rivetState;
+void Scan(volatile LONG* keyPtr, volatile LONG* ownedPtr, ScanState& st,
+          const char* title, const char* activeText, const char* hint, uint32_t color) {
+    const LONG key = *keyPtr;
+    if (!key) return;
+    uint32_t count = 0, ptr[32];
+    bool valid = false, bought = false;
+    Cell cell{};
+    const uint32_t tree = bot::TreeFor(uint32_t(key));
+    if (tree && Read(tree + 0x170, &count, 4) && count >= 1 && count <= 32 &&
+        Read(tree + 4, ptr, count * 4)) {
+        for (uint32_t i = 0; i < count; ++i) {
+            Cell cc{};
+            if (!Read(ptr[i], &cc, sizeof(cc))) continue;
+            if (cc.key == special) { cell = cc; valid = true; break; }
+        }
+    }
+    if (valid) bought = cell.fill == 1;
+    const bool changed = InterlockedExchange(ownedPtr, int(bought)) != int(bought);
+    if (valid && (changed || st.shown != tree)) {
+        gate::Event("bench special: %s %s", title, bought ? "active" : "unfilled");
+        overlay::ShowCornerNotice(title, bought ? activeText : hint, color, 5500);
+    }
+    st.shown = valid ? tree : 0;
+}
 void Tick(DWORD now) {
-    static DWORD checked=0;
-    static uint32_t shown=0;
-    if (!rigKey || !inLevel || NetRole()!=0 || !play::StoryCoop() || !LocalCampaignPlayer()) {
-        InterlockedExchange(&owned,0);
-        shown=0;
+    static DWORD checked = 0;
+    if ((!rigKey && !rivetKey) || !inLevel || NetRole() != 0 || !play::StoryCoop() || !LocalCampaignPlayer()) {
+        InterlockedExchange(&owned, 0);
+        InterlockedExchange(&rivetOwned, 0);
+        rigState.shown = 0;
+        rivetState.shown = 0;
         return;
     }
-    if (now-checked<200) return;
-    checked=now;
-    const uint32_t tree=bot::TreeFor(static_cast<uint32_t>(rigKey));
-    uint32_t count=0, node=0;
-    Cell cell{};
-    const bool valid=tree && Read(tree+0x170,&count,4) && count==19 &&
-        Read(tree+4+18*4,&node,4) && Read(node,&cell,sizeof(cell)) && cell.key==special;
-    const bool bought=valid && cell.fill==1;
-    const bool changed=InterlockedExchange(&owned,bought)!=int(bought);
-    if (valid && (changed || shown!=tree)) {
-        gate::Event("RIG special: Super Kinesis %s",bought?"active":"unfilled");
-        overlay::ShowCornerNotice("RIG SPECIAL",bought?"Super Kinesis active":
-            "Super Kinesis: fill SP after lower-right Damage",survival_buffs::Color(survival_buffs::kSuperKinesis),5500);
-    }
-    shown=valid?tree:0;
+    if (now - checked < 200) return;
+    checked = now;
+    Scan(&rigKey, &owned, rigState, "RIG SPECIAL", "Super Kinesis active",
+         "Super Kinesis: fill SP after lower-right Damage", survival_buffs::Color(survival_buffs::kSuperKinesis));
+    Scan(&rivetKey, &rivetOwned, rivetState, "RIVET STASIS", "Rivet Stasis active",
+         "Rivet Stasis: fill SP at the final rivet upgrade", survival_buffs::Color(survival_buffs::kSuperKinesis));
 }
 }

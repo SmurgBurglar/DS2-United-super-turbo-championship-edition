@@ -449,9 +449,9 @@ namespace DS2CoopConfig
             add(I(DisplayControls, "Controls", "QuickTurn", 0, 0, 360, "Quick turn while aiming",
                 "0 = off, 360 = input direction, 180 = about-face, 90 or 45 = angle steps. Applies live from either the configurator or the game's Controls menu.")
                 .Adjust(v => v == 1 ? 360 : (v == 360 || v == 180 || v == 90 || v == 45) ? v : 0));
-            add(I(DisplayControls, "Controls", "QuickTurnButton", 0, 0, 2, "Quick turn button",
-                "0 = Run, 1 = Use, 2 = both. Press the selected button while aiming with a movement direction. Applies live.")
-                .Adjust(v => v == 1 || v == 2 ? v : 0));
+            add(I(DisplayControls, "Controls", "QuickTurnButton", 0, 0, 3, "Quick turn button",
+                "0 = Run, 1 = Use, 2 = right stick click (middle mouse on keyboard), 3 = locator (right stick click on gamepad, B key on keyboard). Press the selected button while aiming with a movement direction. Applies live.")
+                .Adjust(v => v >= 1 && v <= 3 ? v : 0));
             add(I(DisplayControls, "Controls", "UIInputDevice", 0, 0, 2, "UI button prompts",
                 "0 = automatic, 1 = keyboard and mouse prompts, 2 = controller prompts. Applies live."));
             add(I(Loading, Main, "NavPowerPoolKiB", 4608, 0, 65536, "Pathfinding memory (KiB)",

@@ -945,7 +945,7 @@ namespace DS2CoopConfig
             add(C(Curses, "Buffs", "PreferBlades", 1, 0, 1, "Kinesis: blades first", "1 = kinesis grabs blades, spikes and loose exploder sacs before boxes in the same aim, on every grab (not only with Super Kinesis). 0 = the game's own choice."));
             add(C(Curses, "Buffs", "PreferCanisters", 1, 0, 1, "Kinesis: canisters first", "1 = kinesis grabs explosive and stasis canisters before boxes in the same aim, as blades, on every grab. 0 = the game's own choice."));
             add(C(Curses, "Buffs", "PreferBladeDamage", 40, 1, 500, "Kinesis: blade threshold", "An object counts as a blade when its kinesis launch damage is at least this much."));
-            add(B(Curses, "Buffs", "SuperKinesisGrabLiving", 1, "Super Kinesis: target living Crawlers and Pack", "Available solo and as the co-op host. With SuperKinesisKillSmall enabled, the mod kills the enemy and attempts a native ragdoll grab. When the game accepts the grab, fire to throw or release aim to drop."));
+            add(B(Curses, "Buffs", "SuperKinesisGrabLiving", 1, "Super Kinesis: target living Crawlers and Pack", "Available solo and as the co-op host. With SuperKinesisKillSmall enabled, the mod kills only after a confirmed live hold and retries once if death detaches the body. When the game accepts the grab, fire to throw or release aim to drop."));
             add(B(Curses, "Buffs", "SuperKinesisKillGrabbed", 1, "Super Kinesis: kill what it pulled from", "Under Super Kinesis, the enemy the press took a part from dies too (your kinesis kill): the blade, arm or head still goes into your kinesis and its body lies where it stood, dead for the next press. A part whose pull already killed it is not counted twice. 0 = the limb pulls only."));
             add(C(Curses, "Buffs", "MeleeDropBoost", 3, 1, 20, "Melee kill drop boost (x)", "A melee kill drops a power-up this many times as often (not a berserker's)."));
             add(B(Curses, "Buffs", "NameCard", 1, "Power-up name card", "A power-up taken shows its name and what it does on a tutorial card."));
@@ -989,7 +989,7 @@ namespace DS2CoopConfig
             add(B(Multiplayer, "Loadout", "RivetGun", 1, "Rivet Gun",
                 "Unlocks the Rivet Gun."));
             add(C(Multiplayer, "Loadout", "RivetStasisMs", 400, 0, 2000, "Rivet Gun Stasis (ms)",
-                "Slows enemies to half speed on your Rivet Gun hits. 0 disables it. Save to apply on the next eligible hit."));
+                "Slows enemies to half speed on your Rivet Gun hits. 0 disables it. In single-player story the Rivet Gun bench's new Special upgrade must be filled first; elsewhere this setting alone drives it."));
             add(B(Multiplayer, "MpMap", "Enabled", 0, "Multiplayer map visit",
                 "Plays a multiplayer map in single player: press the key below twice within 3 seconds in the campaign, and again on the map to go back to your checkpoint. Survival and the main menu entries build on it. Back up your save first.")
                 .Under("Multiplayer map visit")

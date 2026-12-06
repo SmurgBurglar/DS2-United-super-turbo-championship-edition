@@ -1,3 +1,4 @@
+// Dead Space 2 United by Richard Hafer.
 namespace rivet {
 // Inspect the shot itself. The player may switch guns before impact.
 uint32_t Target(const void* damage, uint32_t component) {
@@ -22,6 +23,9 @@ void Slow(uint32_t enemy, uint32_t component) {
     // Only read on eligible impacts. Never replace a stronger or ongoing slow.
     const unsigned ms = GetPrivateProfileIntA("Loadout", "RivetStasisMs", 400, loadout::iniPath.c_str());
     if (!ms || ms > 2000) return;
+    // Single-player story: the RivetGun bench Special upgrade must be filled
+    // first. Outside single-player story the INI alone drives it (0.1.3.317).
+    if (NetRole() == 0 && play::StoryCoop() && !buffs::rigSpecial::rivetOwned) return;
     const float seconds = ms * 0.001f * escalation::StasisFactor(enemy);
     if (!(seconds > 0) || !std::isfinite(seconds)) return;
     const bool applied = bot::ApplyKongStasis(enemy, 0.5f, seconds);

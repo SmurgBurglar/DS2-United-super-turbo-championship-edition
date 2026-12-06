@@ -1,3 +1,4 @@
+// Dead Space 2 United by Richard Hafer.
 #include <cassert>
 #include <cmath>
 #include <cstring>
@@ -22,6 +23,10 @@ namespace progress { bool VictimCounts(uint32_t,uint32_t* e){*e=victim; return v
 namespace gadgets { float TimeMultiplier(uint32_t){return speed;} }
 namespace escalation { float StasisFactor(uint32_t){return 1;} }
 namespace gate { void Event(const char*,...){} }
+int netRole=0;
+int NetRole(){return netRole;}
+namespace play { bool StoryCoop(){return true;} }
+namespace buffs { namespace rigSpecial { volatile long rivetOwned=0; } }
 namespace bot {
 uint32_t HumanBehind(const void*){return shooter;}
 bool ApplyKongStasis(uint32_t e,float scale,float seconds){
@@ -30,6 +35,7 @@ bool ApplyKongStasis(uint32_t e,float scale,float seconds){
 }
 #include "../src/runtime_coop_rivet.inc"
 int main(){
+    buffs::rigSpecial::rivetOwned=1;  // base cases assume the bench slot is filled
     auto hit=[](){
         duration=0;
         auto e=rivet::Target(reinterpret_cast<void*>(0x1000),42);
@@ -44,5 +50,10 @@ int main(){
     speed=0.2f; assert(!hit()); speed=1;
     shooter=3; assert(!hit()); shooter=1;
     victim=1; assert(!hit()); victim=2;
-    health=0; assert(!hit());
+    health=0; assert(!hit()); health=5;
+    // Single-player story: the bench slot must be filled first.
+    buffs::rigSpecial::rivetOwned=0; assert(!hit());
+    buffs::rigSpecial::rivetOwned=1; assert(hit()==1);
+    // Outside single-player story the INI alone drives it (0.1.3.317).
+    buffs::rigSpecial::rivetOwned=0; netRole=1; assert(hit()==1); netRole=0;
 }

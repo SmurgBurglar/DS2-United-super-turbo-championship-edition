@@ -19,7 +19,7 @@ constexpr Option kOptions[] = {
     {"Frame Rate Cap", "DS2Randomizer", "FpsCap", 60, 240, true},
     {"Independent FPS (Restart)", "Display", "IndependentFrameRate", 0, 1, true},
     {"Aimed Quick Turn", "Controls", "QuickTurn", 0, 4, false},
-    {"Quick Turn Button", "Controls", "QuickTurnButton", 0, 2, false},
+    {"Quick Turn Button", "Controls", "QuickTurnButton", 0, 3, false},
     {"UI Button Prompts", "Controls", "UIInputDevice", 0, 2, false}
 };
 

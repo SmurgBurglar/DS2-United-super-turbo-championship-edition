@@ -17,6 +17,38 @@ void EnsureAim() {
     bot_aim::Install(aimLog, true);
 }
 
+// --- the right stick click (the Click and Locator triggers) ---
+// The game's pad record (device manager 0x0201C0A8, +0x2C, 0x44 per pad,
+// buttons at +0x10) holds action bits only -- stasis 0x10, use 0x20, reload 0x40, medpack/back
+// 0x80, aim 0x100, run 0x200, fire 0x400, alt fire/stomp 0x800, zero-G jump
+// 0x4000 -- and no stick click, so XInput is read directly (the same R3 bit
+// coop_camtools uses). Every connected user is asked each time: campaign co-op
+// has one local human per machine, and this keeps a pad unplugged or plugged in
+// mid-game working without any user mapping. Keyboard and mouse players have no
+// stick to press; their click is the middle mouse button, and their locator --
+// the game's own locator action, "Breadcrumbs" -- is the B key, the game's
+// default binding for it on a keyboard.
+using XInputGetStateFn = DWORD(WINAPI*)(DWORD, void*);
+XInputGetStateFn xinputGetState = nullptr;
+bool xinputTried = false;
+
+bool RightStickClick() {
+    if (!xinputTried) {
+        xinputTried = true;
+        for (const char* dll : {"xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll"})
+            if (HMODULE mod = LoadLibraryA(dll)) {
+                xinputGetState = reinterpret_cast<XInputGetStateFn>(GetProcAddress(mod, "XInputGetState"));
+                if (xinputGetState) break;
+            }
+    }
+    if (!xinputGetState) return false;
+    alignas(4) unsigned char state[32]{};   // XINPUT_STATE: the button word sits at +0x10
+    for (DWORD user = 0; user < 4; ++user)
+        if (xinputGetState(user, state) == 0 && (reinterpret_cast<uint16_t*>(state)[8] & 0x0080) != 0)
+            return true;                    // R3 down on any connected pad
+    return false;
+}
+
 void Install(FILE* log) {
     aimLog = log;
     const auto selection = quickTurn.load(std::memory_order_relaxed);
@@ -50,11 +82,17 @@ void QuickTurnInput() {
         turnEdge = {};
         return;
     }
-    const auto down = static_cast<uint16_t>(buttons & ButtonMask(selection.trigger, bot::kRun, bot::kUse));
+    const bool keyboard = controller == 15;
+    // The Run and Use triggers watch the pad's action bits; Click and Locator
+    // watch a physical press carried in a synthetic bit: the stick click, with
+    // the middle mouse for Click and the B key for Locator on keyboard and mouse.
+    const auto down = selection.trigger == Trigger::Click || selection.trigger == Trigger::Locator
+                          ? static_cast<uint16_t>((keyboard ? ((GetAsyncKeyState(selection.trigger == Trigger::Locator ? 0x42 /* VK_B */ : VK_MBUTTON) & 0x8000) != 0)
+                                                            : RightStickClick()) ? kStickClick : 0)
+                          : static_cast<uint16_t>(buttons & ButtonMask(selection.trigger, bot::kRun, bot::kUse));
     const bool pressed = turnEdge.Update(selection, me, controller, down);
     if (!pressed || !(buttons & bot::kAim) || !inLevel || !levelSettled || LevelChangePending() ||
         !focusrate::GameSees() || cutscene::SequenceRunningNow() || !bot::Alive(me)) return;
-    const bool keyboard = controller == 15;
     float stick[2]{};
     if (!Read(pad, stick, sizeof(stick)) || !std::isfinite(stick[0]) || !std::isfinite(stick[1]) ||
         std::fabs(stick[0]) > 1.1f || std::fabs(stick[1]) > 1.1f) return;
