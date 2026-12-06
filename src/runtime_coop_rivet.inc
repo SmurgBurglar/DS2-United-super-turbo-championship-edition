@@ -41,6 +41,7 @@ void Slow(uint32_t enemy, uint32_t component) {
 // for one frame every [Loadout] RivetFullAutoMs; the device layer writes it back from live input
 // next frame, which is a fresh press. Only ever clears the bit, so Super Kinesis' mask still wins.
 constexpr uint32_t kRivetVtableRva = 0x1778A78;   // runtime_stats.inc: Rivet Gun gun class
+volatile LONG force = 0;   // the TEST tab forces full-auto on even with [Loadout] RivetFullAuto off
 
 void PadTick() {
     if (loadout::iniPath.empty()) return;
@@ -55,7 +56,7 @@ void PadTick() {
         if (delayMs < 60) delayMs = 60;
         if (delayMs > 400) delayMs = 400;
     }
-    if (!want || !inLevel) return;
+    if (!(want || force) || !inLevel) return;
     const uint32_t me = LocalCampaignPlayer();
     uint32_t activeRef = 0, vt = 0;
     if (!me || !Read(me + bot::kActiveItem, &activeRef, 4) || activeRef <= 0x10010) return;

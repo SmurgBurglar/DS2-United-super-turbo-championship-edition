@@ -17,6 +17,7 @@ constexpr float kLinkRange = 20.0f;    // a mine links to its nearest neighbour 
 constexpr float kWatchRadius = 15.0f;  // discovery: new objects this close to Isaac are watched
 
 bool enabled = true;
+volatile LONG force = 0;   // the TEST tab shows the lasers even without the bench Special filled
 uint32_t mineVtableRva = 0;   // the learned class, file-backed; 0 while unknown
 std::string kindFile;
 LONG logLines = 0;
@@ -278,7 +279,7 @@ void PlanBeams() {
 
 void RenderTick(DWORD now) {
     const uint32_t me = LocalCampaignPlayer();
-    if (!enabled || !rigSpecial::lineOwned || !inLevel || !me) { ReleaseAll("off"); return; }
+    if (!enabled || !(rigSpecial::lineOwned || force) || !inLevel || !me) { ReleaseAll("off"); return; }
     if (static_cast<LONG>(now - refreshAt) < 500) return;
     refreshAt = now;
 

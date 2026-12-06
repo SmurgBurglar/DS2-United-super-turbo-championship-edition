@@ -204,6 +204,8 @@ namespace buffs { namespace pick { bool ProbeReady(); bool ProbeActive(); bool T
 namespace buffs { namespace rider { extern int pose; const char* PoseName(int p); const char* NextPose(char* out, size_t size); } }   // runtime_coop_buffs.inc: the riders' pose (0.1.3.257)   // runtime_coop_buffs.inc: limb bombs (0.1.3.248)
 namespace buffs { namespace cystmine { bool Ready(); bool Running(); const char* Stick(char* out, size_t size); } }   // runtime_coop_buffs.inc: the cyst mine test (0.1.3.240)
 namespace buffs { namespace fxtest { extern int pick; int Count(); const char* Next(char* out, size_t size); const char* NextColour(char* out, size_t size); const char* ColourName(); } }   // runtime_coop_buffs.inc: the effect test
+namespace rivet { extern volatile LONG force; }   // runtime_coop_rivet.inc: Rivet Gun full-auto forced on from the TEST tab (0.1.3.330)
+namespace buffs { namespace lineLasers { extern volatile LONG force; extern uint32_t mineVtableRva; } }   // runtime_coop_linegun.inc: Line Gun mine lasers forced on from the TEST tab (0.1.3.330)
 namespace debugmenu {
 void AskDirector(int command, int value, const char* what);   // below: the director through DS2Survival_Admin
 extern int familyCount;   // below: the director's enemy families (the crawler rider looks for the crawler)
@@ -1351,7 +1353,9 @@ void MarkerUse(uint32_t player) {
 // Rows: SCAN, MENU MARKER, SPAWN ALL ALWAYS, SPAWN ALL, EFFECT TEST, EFFECT COLOUR, then one per type.
 constexpr int kLagRow = 19;
 constexpr int kLiveKinesisRow = 20;
-constexpr int kFixedRows = 21;
+constexpr int kRivetAutoRow = 21;   // 0.1.3.330: Rivet Gun full-auto without waiting for the setting
+constexpr int kLineLaserRow = 22;   // 0.1.3.330: Line Gun mine lasers without the bench Special
+constexpr int kFixedRows = 23;
 int Rows() { return kFixedRows + typeCount; }
 void QueueAll(bool alwaysOnly) {
     queueHead = queueTail = 0;
@@ -1376,6 +1380,20 @@ void RowText(int row, uint32_t player, coop_shop::Row& r, char* detail, size_t d
         std::snprintf(r.right, sizeof(r.right), "%s", !ready ? "UNAVAILABLE" : buffs::pick::ProbeActive() ? "ARMED" : "ARM");
         if (!ready || !player) r.style = coop_shop::kRowUnavailable;
         std::snprintf(detail, detailSize, "Arm for 30 s, close Debug, then aim and grab a living Pack member or Crawler. Check DS2United.log for 'kinesis live probe'.");
+        return;
+    }
+    if (row == kRivetAutoRow) {   // 0.1.3.330: try the Rivet Gun's full-auto without the INI or the bench
+        std::snprintf(r.label, sizeof(r.label), "Rivet Gun full auto");
+        std::snprintf(r.right, sizeof(r.right), "%s", rivet::force ? "FORCED" : "AUTO");
+        if (!player) r.style = coop_shop::kRowUnavailable;
+        std::snprintf(detail, detailSize, "Hold the Rivet Gun trigger: a fresh press every [Loadout] RivetFullAutoMs (120). Press to force it on even with the setting off; again to go back to the setting.");
+        return;
+    }
+    if (row == kLineLaserRow) {   // 0.1.3.330: try the Line Gun mine lasers without the bench Special
+        std::snprintf(r.label, sizeof(r.label), "Line Gun mine lasers");
+        std::snprintf(r.right, sizeof(r.right), "%s", !buffs::lineLasers::mineVtableRva ? "LEARNING" : buffs::lineLasers::force ? "FORCED" : "AUTO");
+        if (!player) r.style = coop_shop::kRowUnavailable;
+        std::snprintf(detail, detailSize, "Place two Line Gun mines: glowing dots link them. The first run learns the mine class (log 'linegun', file DS2LineGunMine.txt). Press to show them without the bench Special.");
         return;
     }
     if (row == kLagRow) {
@@ -1522,6 +1540,20 @@ void Use(int row, uint32_t player) {
         }
         const bool armed = buffs::pick::ToggleProbe();
         SetStatus(coop_shop::kStatusGood, armed ? "Armed for 30 s. Aim and grab a living enemy." : "Live Kinesis probe off");
+        return;
+    }
+    if (row == kRivetAutoRow) {   // 0.1.3.330: force the Rivet Gun's full-auto for testing
+        const bool on = rivet::force == 0;
+        InterlockedExchange(&rivet::force, on ? 1 : 0);
+        SetStatus(on ? coop_shop::kStatusGood : coop_shop::kStatusInfo, on ? "Rivet full auto forced on: hold the trigger" : "Rivet full auto back to [Loadout] RivetFullAuto");
+        Line("debug: rivet full auto %s", on ? "forced on" : "back to setting");
+        return;
+    }
+    if (row == kLineLaserRow) {   // 0.1.3.330: force the mine lasers without the bench Special filled
+        const bool on = buffs::lineLasers::force == 0;
+        InterlockedExchange(&buffs::lineLasers::force, on ? 1 : 0);
+        SetStatus(on ? coop_shop::kStatusGood : coop_shop::kStatusInfo, on ? "Line Gun mine lasers forced on: place two mines" : "Line Gun mine lasers back to the bench Special");
+        Line("debug: line gun mine lasers %s", on ? "forced on" : "back to bench Special");
         return;
     }
     if (row == kLagRow) {
