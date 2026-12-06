@@ -52,6 +52,7 @@ constexpr uint32_t kFvf = 0x004 | 0x040 | 0x100;   // XYZRHW | DIFFUSE | TEX1
 bool wanted = false, ready = false;
 int scalePercent = 100;
 char fontFaces[4][48] = {"Bahnschrift SemiBold", "Bahnschrift", "Segoe UI Semibold", "Arial"};
+char customFontFile[260] = {};   // [Shop] CustomFontFile: path to a .ttf/.otf file
 safetyhook::MidHook endSceneHook;
 volatile LONG visible = 0, disabled = 0;
 // Players saw the overlay vanish for the rest of a session (reported 02.11.): three draw
@@ -2019,6 +2020,39 @@ bool Install(FILE* log, const std::string& ini) {
     char faceText[48]{};
     GetPrivateProfileStringA("Shop", "Font", "Bahnschrift SemiBold", faceText, sizeof(faceText), ini.c_str());
     if (faceText[0]) std::snprintf(fontFaces[0], sizeof(fontFaces[0]), "%s", faceText);
+
+    // Custom font file: load it into the process so GDI can use it.
+    GetPrivateProfileStringA("Shop", "CustomFontFile", "", customFontFile, sizeof(customFontFile), ini.c_str());
+    if (customFontFile[0]) {
+        HANDLE hFont = AddFontResourceExA(customFontFile, FR_NO_DISPLAY_NOTIFICATION | FR_PRIVATE, nullptr);
+        if (!hFont) {
+            std::fprintf(log, "shop overlay: failed to load custom font file %s\n", customFontFile);
+        } else {
+            // Try to get the face name from the loaded font.
+            HDC dc = CreateCompatibleDC(nullptr);
+            if (dc) {
+                HFONT hFontGdi = CreateFontA(-12, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, customFontFile);
+                if (hFontGdi) {
+                    HGDIOBJ old = SelectObject(dc, hFontGdi);
+                    char faceName[64]{};
+                    GetTextFaceA(dc, sizeof(faceName), faceName);
+                    // If the face name differs from the file path, use it.
+                    if (faceName[0] && _stricmp(faceName, customFontFile) != 0) {
+                        fontFaces[0][0] = 0;
+                        std::snprintf(fontFaces[0], sizeof(fontFaces[0]), "%s", faceName);
+                        std::fprintf(log, "shop overlay: loaded custom font %s (face name '%s')\n", customFontFile, faceName);
+                    } else {
+                        // Fallback: use the file path directly.
+                        std::snprintf(fontFaces[0], sizeof(fontFaces[0]), "%s", customFontFile);
+                        std::fprintf(log, "shop overlay: loaded custom font %s (using file path as face name)\n", customFontFile);
+                    }
+                    SelectObject(dc, old);
+                    DeleteObject(hFontGdi);
+                }
+                DeleteDC(dc);
+            }
+        }
+    }
     const uint32_t inScene = static_cast<uint32_t>(base + kInSceneRva), device = static_cast<uint32_t>(base + kDeviceGlobalRva);
     // sub esp,18h / push ebx / xor ebx,ebx / cmp [in-scene flag],bl / jz
     const unsigned char kEntry[] = {0x83, 0xEC, 0x18, 0x53, 0x33, 0xDB, 0x38, 0x1D, static_cast<unsigned char>(inScene), static_cast<unsigned char>(inScene >> 8),

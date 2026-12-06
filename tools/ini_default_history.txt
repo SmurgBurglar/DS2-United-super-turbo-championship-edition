@@ -154,3 +154,6 @@ UIInputDevice = 0
 
 [Loadout]
 RivetStasisMs = 400
+
+[Shop]
+CustomFontFile = ""

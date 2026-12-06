@@ -794,6 +794,8 @@ namespace DS2CoopConfig
                 "Size of the supply terminal's panel and text. Larger helps on big screens."));
             add(T(Survival, "Shop", "Font", "Bahnschrift SemiBold", "Font face",
                 "The GDI font used for the store's text (falls back to Bahnschrift, Segoe UI Semibold, Arial)."));
+            add(T(Survival, "Shop", "CustomFontFile", "", "Custom font file",
+                "Path to a .ttf/.otf font file to load into the process. Overrides Font if specified."));
             add(C(Survival, "Shop", "PricePercent1", 60, 10, 300, "Prices with 1 player (%)", "The store's prices in percent when you play alone (bots do not count)."));
             add(C(Survival, "Shop", "PricePercent2", 70, 10, 300, "Prices with 2 players (%)", "The store's prices in percent with two human players."));
             add(C(Survival, "Shop", "PricePercent3", 80, 10, 300, "Prices with 3 players (%)", "The store's prices in percent with three human players."));
