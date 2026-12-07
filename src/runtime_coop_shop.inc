@@ -648,11 +648,35 @@ void Paid(uint32_t amount) {
     InterlockedExchangeAdd(&spent, static_cast<LONG>(amount));
     ++visitBuys;
 }
+// A gun's spare ammo pack. The catalogue holds the global_assets SpareAmmo GUID of
+// every gun but the Rivet Gun; its pack (0.1.3.333) is the drop GUID of its
+// Quartermaster entry, read live (the same entry the MP loadout's GiveAmmo uses).
+uint32_t rivetDrop[4]{};
+const uint32_t* AmmoGuid(int ref) {
+    if (ref < 0 || ref >= coop_shop::kGunCount) return nullptr;
+    if (coop_shop::HasAmmo(coop_shop::kGuns[ref])) return coop_shop::kGuns[ref].ammo;
+    if (ref != coop_shop::kRivetGun) return nullptr;
+    uint32_t qm = 0, drop[4]{};
+    if (!Read(base + bot::kQuartermasterRva, &qm, 4) || !qm) return nullptr;
+    const uint32_t entry = bot::GunEntryRaw(qm, reinterpret_cast<const unsigned char*>(coop_shop::kGuns[ref].proxy));
+    if (!entry || !Read(entry + bot::kGunEntryDrop, drop, 16) || !(drop[0] | drop[1] | drop[2] | drop[3])) return nullptr;
+    std::memcpy(rivetDrop, drop, 16);
+    static LONG logged = 0;
+    if (InterlockedIncrement(&logged) <= 3)
+        gate::Event("shop: Rivet Gun ammo pack %08X-%08X-%08X-%08X (Quartermaster entry %08X)", drop[0], drop[1], drop[2], drop[3], entry);
+    return rivetDrop;
+}
 void BuySupply(const Item& it, uint32_t player, int32_t before) {
-    const uint32_t* guid = it.kind == Kind::Ammo ? coop_shop::kGuns[it.ref].ammo : it.kind == Kind::MedSmall ? coop_shop::kMedSmall
+    const uint32_t* guid = it.kind == Kind::Ammo ? AmmoGuid(it.ref) : it.kind == Kind::MedSmall ? coop_shop::kMedSmall
                          : it.kind == Kind::MedMedium ? coop_shop::kMedMedium : it.kind == Kind::MedLarge ? coop_shop::kMedLarge : coop_shop::kStasisPack;
     unsigned percent = 100;
     char why[120];
+    if (!guid) {   // the Rivet Gun with no Quartermaster entry on this map
+        InterlockedIncrement(&failed);
+        SetStatus(coop_shop::kStatusBad, "%s: no ammo pack known on this map", it.label);
+        LogBuy(it, it.price, before, before, "no ammo pack GUID (no Quartermaster entry), nothing charged");
+        return;
+    }
     const Got got = Deliver(player, guid, 0, percent, why, sizeof(why));
     int32_t after = before;
     char result[200];

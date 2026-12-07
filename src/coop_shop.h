@@ -137,7 +137,8 @@ inline const GunEntry kGuns[] = {
     {"HandCannon", "Hand Cannon", 0x1750660, {0x38CB6750, 0x72BC9767, 0x54524542, 0x314D4152}, {}, 25000, 0},
     // The Rivet Gun: the campaign twin of runtime_coop_loadout.inc (kRivetTwin), registered with
     // the Quartermaster in every level; sold from profile level 5 ([Unlocks] RivetGun). Its spare
-    // pack has no global_assets SpareAmmo GUID here, so there is no ammo row for it.
+    // pack has no global_assets SpareAmmo GUID here; shop::AmmoGuid reads it from the
+    // Quartermaster entry (0.1.3.333, the debug menu's SUPPLIES row).
     {"RivetGun", "Rivet Gun", 0x1778A78, {0x33CB4867, 0x256213EC, 0x4E4F4F4E, 0x32304E41}, {}, 2000, 0},
 };
 constexpr int kGunCount = static_cast<int>(sizeof(kGuns) / sizeof(kGuns[0]));

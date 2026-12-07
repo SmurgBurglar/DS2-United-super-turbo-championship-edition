@@ -675,7 +675,7 @@ constexpr int kSupplyExtras = 5;
 int SupplyCount() { return coop_shop::kGunCount + kSupplyExtras; }
 void SupplyLabel(int row, char* out, size_t size) {
     static const char* const kExtras[kSupplyExtras] = {"Small med pack", "Medium med pack", "Large med pack", "Stasis pack", "Supply drop (ammo for every gun)"};
-    if (row < coop_shop::kGunCount && !coop_shop::HasAmmo(coop_shop::kGuns[row])) std::snprintf(out, size, "%s (needs no ammo)", coop_shop::kGuns[row].name);
+    if (row < coop_shop::kGunCount && row != coop_shop::kRivetGun && !coop_shop::HasAmmo(coop_shop::kGuns[row])) std::snprintf(out, size, "%s (needs no ammo)", coop_shop::kGuns[row].name);
     else if (row < coop_shop::kGunCount) std::snprintf(out, size, "%s ammo", coop_shop::kGuns[row].name);
     else std::snprintf(out, size, "%s", kExtras[row - coop_shop::kGunCount]);
 }
@@ -685,7 +685,8 @@ void GiveSupply(int row, uint32_t player) {
     if (const char* why = ShopMissing(shop::deliveryOk)) { SetStatus(coop_shop::kStatusBad, "%s", why); return; }
     char label[48];
     SupplyLabel(row, label, sizeof(label));
-    if (row < coop_shop::kGunCount && !coop_shop::HasAmmo(coop_shop::kGuns[row])) { SetStatus(coop_shop::kStatusInfo, "%s", label); return; }
+    // 0.1.3.333: the Rivet Gun's pack comes from its Quartermaster entry (shop::AmmoGuid)
+    if (row < coop_shop::kGunCount && row != coop_shop::kRivetGun && !coop_shop::HasAmmo(coop_shop::kGuns[row])) { SetStatus(coop_shop::kStatusInfo, "%s", label); return; }
     if (row < coop_shop::kGunCount) { shop::BuySupply(Free(coop_shop::Kind::Ammo, row, label), player, shop::Credits(player)); return; }
     static const coop_shop::Kind kKinds[kSupplyExtras] = {coop_shop::Kind::MedSmall, coop_shop::Kind::MedMedium, coop_shop::Kind::MedLarge,
                                                           coop_shop::Kind::StasisPack, coop_shop::Kind::SupplyDrop};
