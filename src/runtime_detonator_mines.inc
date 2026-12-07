@@ -134,7 +134,51 @@ bool InList(uint32_t mine) {
     return false;
 }
 
+// 0.1.3.339 (the user: "change the line gun mines to stop them from exploding for at least 10
+// seconds"): the arm hold. The game's trigger (kTriggerRva; the laser and a moved mine ask it)
+// sets the requested state 2 and the frame acts on it. Hooked here: a mine planted within the
+// last kArmHoldMs is not triggered at all. The born table says when each mine on the level's
+// list first stood (the Tick's scan every kCheckMs) and when a planted delegate tagged it;
+// game thread only, like proximity[]. An address gone from the list loses its entry.
+constexpr DWORD kArmHoldMs = 10000;
+struct Born { uint32_t obj; DWORD at; };
+Born bornTab[kMineSlots]{};
+volatile LONG armHeld = 0, armLet = 0;
+safetyhook::InlineHook triggerHook;
+void MarkBorn(uint32_t mine, DWORD now) {
+    if (!mine) return;
+    for (int i = 0; i < static_cast<int>(kMineSlots); ++i) if (bornTab[i].obj == mine) return;
+    for (int i = 0; i < static_cast<int>(kMineSlots); ++i) if (!bornTab[i].obj) { bornTab[i] = Born{mine, now}; return; }
+}
+void ScanBorn(DWORD now) {
+    uint32_t count = 0;
+    if (!Read(base + kMineCountRva, &count, 4) || count > kMineSlots) return;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t ref = 0;
+        if (!Read(base + kMineListRva + i * kMineEntry, &ref, 4)) continue;
+        MarkBorn(Deref(ref), now);
+    }
+    bool seen[kMineSlots]{};
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t ref = 0;
+        if (!Read(base + kMineListRva + i * kMineEntry, &ref, 4)) continue;
+        const uint32_t o = Deref(ref);
+        for (int k = 0; k < static_cast<int>(kMineSlots); ++k) if (bornTab[k].obj == o) { seen[k] = true; break; }
+    }
+    for (int k = 0; k < static_cast<int>(kMineSlots); ++k) if (bornTab[k].obj && !seen[k]) bornTab[k] = Born{};
+}
+void __fastcall OnMineTrigger(uint32_t mine, void*) {
+    const DWORD now = GetTickCount();
+    for (int i = 0; i < static_cast<int>(kMineSlots); ++i)
+        if (bornTab[i].obj == mine) {
+            if (now - bornTab[i].at < kArmHoldMs) { InterlockedIncrement(&armHeld); return; }   // held: no state 2
+            break;
+        }
+    InterlockedIncrement(&armLet);
+    triggerHook.thiscall<void>(reinterpret_cast<void*>(mine));
+}
 void Remember(uint32_t mine) {
+    MarkBorn(mine, GetTickCount());
     for (uint32_t& m : proximity) if (m == mine) return;
     for (uint32_t& m : proximity) if (!m) { m = mine; InterlockedIncrement(&tagged); return; }
     InterlockedIncrement(&dropped);   // 64 already: an ordinary mine
@@ -466,6 +510,7 @@ void Tick() {
     const DWORD now = GetTickCount();
     if (now - last < kCheckMs) return;
     last = now;
+    ScanBorn(now);
     uint32_t armed[kMineSlots]{};
     float where[kMineSlots][3]{};
     int count = 0;
@@ -513,6 +558,10 @@ bool InstallAltFire(FILE* log) {
     std::fprintf(log, "detonator_mines alt fire %s at %08X (proximity mine, %.1f m)\n", installed ? "lays a proximity mine" : "hook FAILED",
                  static_cast<unsigned>(base + kAltEventRva), kRadius);
     if (!installed) return false;
+    // 0.1.3.339: the arm hold gate; the bytes at kTriggerRva are the ones the sites check above
+    triggerHook = safetyhook::create_inline(reinterpret_cast<void*>(base + kTriggerRva), reinterpret_cast<void*>(OnMineTrigger));
+    std::fprintf(log, "detonator_mines arm hold %s at %08X (%u s)\n", triggerHook ? "installed" : "FAILED",
+                 static_cast<unsigned>(base + kTriggerRva), static_cast<unsigned>(kArmHoldMs / 1000u));
     shootHook = safetyhook::create_inline(reinterpret_cast<void*>(base + kShootRva), reinterpret_cast<void*>(OnShoot));
     // A proximity mine stays shut and has no laser.
     static const unsigned char stepExpected[] = {0x56, 0x8B, 0xF1, 0xE8};
