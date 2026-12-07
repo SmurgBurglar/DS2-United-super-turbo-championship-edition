@@ -57,7 +57,7 @@ int32_t NodesOf(uint32_t player) {
 bool deliveryOk = false, gunsOk = false, upgradesOk = false, suitsOk = false;
 int key = 'V';
 bool campaignAllowed = false, duringWaves = false, escapeCloses = true, notices = true, requestStreams = false, intoInventory = true, replaceHeld = true;
-volatile LONG storeCampaignForce = 0;   // the TEST tab's "RIG store in Campaign" row (0.1.3.339): forces the store open on a campaign map; [Shop] Campaign stays the default
+extern volatile LONG storeCampaignForce = 0;   // the TEST tab's "RIG store in Campaign" row (0.1.3.339): forces the store open on a campaign map; [Shop] Campaign stays the default
 int rowsWanted = 10;
 int pauseSeconds = 20, startDelaySeconds = 20;
 uint32_t priceGun[coop_shop::kGunCount]{}, priceAmmo[coop_shop::kGunCount]{}, priceSuitOf[bot::kSuitKinds]{};
