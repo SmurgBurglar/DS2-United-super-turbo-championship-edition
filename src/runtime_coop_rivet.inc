@@ -37,7 +37,7 @@ void Slow(uint32_t enemy, uint32_t component) {
     }
 }
 
-// Full-auto trigger (0.1.3.329): hold the Rivet Gun's trigger and we blank his own pad's fire bit
+// Full-auto trigger (0.1.3.329; with the Rivet Special since 0.1.3.331): hold the Rivet Gun's trigger and we blank his own pad's fire bit
 // for one frame every [Loadout] RivetFullAutoMs; the device layer writes it back from live input
 // next frame, which is a fresh press. Only ever clears the bit, so Super Kinesis' mask still wins.
 constexpr uint32_t kRivetVtableRva = 0x1778A78;   // runtime_stats.inc: Rivet Gun gun class
@@ -57,6 +57,9 @@ void PadTick() {
         if (delayMs > 400) delayMs = 400;
     }
     if (!(want || force) || !inLevel) return;
+    // 0.1.3.331: full-auto is part of the Rivet Gun bench Special, the same cell as the stasis.
+    // Single-player story needs that cell filled; elsewhere the INI alone drives it. TEST forces it.
+    if (!force && NetRole() == 0 && play::StoryCoop() && !buffs::rigSpecial::rivetOwned) return;
     const uint32_t me = LocalCampaignPlayer();
     uint32_t activeRef = 0, vt = 0;
     if (!me || !Read(me + bot::kActiveItem, &activeRef, 4) || activeRef <= 0x10010) return;

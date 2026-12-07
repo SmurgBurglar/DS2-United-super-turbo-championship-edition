@@ -102,14 +102,14 @@ void Extend(uint32_t tree) {
     int damageIdx = -1;
     for (uint32_t i = 0; i < count; ++i) {
         if (c[i].key == special) hasSpecial = true;
-        if (c[i].key == hp) hasHp = true;
+        if (c[i].key == hp && key == coop_shop::kRigTree) hasHp = true;   // not MP_Human
         if (c[i].key == damage) damageIdx = int(i);
         if (c[i].key == rivetStart) hasRivet = true;
         if (c[i].key == lineWidth) hasWidth = true;
     }
     if (hasSpecial) { Note("bench special: tree %08X already extended", key); return; }
     if (!hasHp && !hasRivet && !hasWidth) {
-        if (DumpOnce(key)) Note("bench special: tree %08X (%u cells) is neither RIG nor RivetGun, skipped", key, count);
+        if (DumpOnce(key)) Note("bench special: tree %08X (%u cells) is neither RIG, RivetGun nor LineGun, skipped", key, count);
         return;
     }
     if (DumpOnce(key)) LogTree(key, count, c);
@@ -125,6 +125,9 @@ void Extend(uint32_t tree) {
         return;
     }
     // RivetGun: the final upgrade is the deepest cell from RG12 (its start).
+    // 0.1.3.331: only for the RivetGun tree; a LineGun tree used to fall in here
+    // with start = -1 and write dist[-1].
+    if (hasRivet) {
     int dist[32] = {};
     for (int i = 0; i < 32; ++i) dist[i] = -1;
     int start = -1;
@@ -150,9 +153,9 @@ void Extend(uint32_t tree) {
     }
     gate::Event("bench special: RivetGun tree %08X: deepest cell %08X at %u,%u (dist %d, amt %.2f)",
                 key, c[anchor].key, c[anchor].x, c[anchor].y, dist[anchor], c[anchor].amount);
-    if (Link(tree, ptr, c, int(count), anchor, c[anchor].key, "rivet special")) {
+    if (Link(tree, ptr, c, int(count), anchor, c[anchor].key, "rivet special"))
         InterlockedExchange(&rivetKey, LONG(key));
-        return;
+    return;
     }
 
     // LineGun: root the search at the tree's own start cell (the Cell.start flag);
@@ -204,6 +207,73 @@ void __fastcall Build(uint32_t tree, void*) {
     Extend(tree);
     navigation.thiscall<void>(tree);
 }
+// 0.1.3.331: retail builds every tree from player_upgrades.lua at start-up, before
+// this plugin's hooks go in, and nothing in the running game calls the navigation
+// builder above, Add or the tree constructor (read from memory: no call and no
+// reference to any of them; 0.1.3.324-330 logged not one `bench special` line in
+// four story sessions). So the live trees are extended from the game thread
+// (buffs::Tick runs from Poll, menu included, so before a save's fills land): each
+// RIG/RivetGun/LineGun tree without a Special gets one, then the engine's own
+// navigation builder runs on it. A New Game+ rebuild gives new trees; they are seen
+// the same way. Each tree pointer is tried once.
+uint32_t tried[64];
+bool Tried(uint32_t tree) {
+    for (uint32_t t : tried) if (t == tree) return true;
+    for (uint32_t& t : tried) if (!t) { t = tree; return false; }
+    tried[0] = tree;   // full: reuse a slot (trees are rebuilt rarely)
+    return false;
+}
+bool ExtendGuarded(uint32_t tree) {
+    __try {
+        Extend(tree);
+        if (navigation) navigation.thiscall<void>(tree);
+        else reinterpret_cast<void(__thiscall*)(uint32_t)>(base + 0x777210)(tree);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+void ExtendLive(DWORD now) {
+    static DWORD at = 0;
+    static bool reported = false;
+    if (now - at < 1000) return;
+    at = now;
+    if (NetRole() != 0 || play::VersusMode() || play::SurvivalMode()) return;   // retried when back
+    uint32_t manager = 0, count = 0;
+    if (!Read(base + 0x1C21438, &manager, 4) || !manager || !Read(manager + 0x18 + 0xC8, &count, 4) || !count || count > 64) return;
+    unsigned extended = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t tree = 0, n = 0, ptr[32];
+        if (!Read(manager + 0x18 + i * 4, &tree, 4) || !tree || Tried(tree)) continue;
+        if (!Read(tree + 0x170, &n, 4) || n < 2 || n > 32 || !Read(tree + 4, ptr, n * 4)) continue;
+        uint32_t id = 0;
+        if (!Read(tree, &id, 4) || !id) continue;
+        bool hasSpecial = false;
+        volatile LONG* kind = nullptr;
+        for (uint32_t k = 0; k < n; ++k) {
+            uint32_t key = 0;
+            if (!Read(ptr[k], &key, 4)) continue;
+            if (key == special) hasSpecial = true;
+            if (key == hp && id == coop_shop::kRigTree) kind = &rigKey;
+            if (key == rivetStart) kind = &rivetKey;
+            if (key == lineWidth) kind = &lineKey;
+        }
+        if (!kind) continue;
+        if (hasSpecial) {   // already there (a rebuild that kept it): just remember the tree
+            InterlockedExchange(kind, LONG(id));
+            gate::Event("bench special: live tree %08X already has its Special", id);
+            continue;
+        }
+        if (!ExtendGuarded(tree)) gate::Event("bench special: live tree %08X faulted while extending", id);
+        else { ++extended; gate::Event("bench special: live tree %08X extended (%u cells before)", id, n); }
+    }
+    if (extended && !reported) {
+        reported = true;
+        gate::Event("bench special: live trees extended %u (RIG %08X, RivetGun %08X, LineGun %08X)",
+                    extended, unsigned(rigKey), unsigned(rivetKey), unsigned(lineKey));
+    }
+}
+
 void Install(FILE* log) {
     constexpr unsigned char add[]={0x53,0x55,0x56,0x57,0x8b,0x7c,0x24,0x14,0x57,0x8b,0xf1};
     constexpr unsigned char nav[]={0x83,0xec,0x18,0x53,0x8b,0xd9,0x8b,0x83,0x70,1,0,0};
@@ -241,6 +311,7 @@ void Scan(volatile LONG* keyPtr, volatile LONG* ownedPtr, ScanState& st,
 }
 void Tick(DWORD now) {
     static DWORD checked = 0;
+    ExtendLive(now);
     if ((!rigKey && !rivetKey && !lineKey) || !inLevel || NetRole() != 0 || !play::StoryCoop() || !LocalCampaignPlayer()) {
         InterlockedExchange(&owned, 0);
         InterlockedExchange(&rivetOwned, 0);
@@ -254,8 +325,8 @@ void Tick(DWORD now) {
     checked = now;
     Scan(&rigKey, &owned, rigState, "RIG SPECIAL", "Super Kinesis active",
          "Super Kinesis: fill SP after lower-right Damage", survival_buffs::Color(survival_buffs::kSuperKinesis));
-    Scan(&rivetKey, &rivetOwned, rivetState, "RIVET STASIS", "Rivet Stasis active",
-         "Rivet Stasis: fill SP at the final rivet upgrade", survival_buffs::Color(survival_buffs::kSuperKinesis));
+    Scan(&rivetKey, &rivetOwned, rivetState, "RIVET SPECIAL", "Rivet Stasis + full auto active",
+         "Rivet Stasis + full auto: fill SP at the final rivet upgrade", survival_buffs::Color(survival_buffs::kSuperKinesis));
     Scan(&lineKey, &lineOwned, lineState, "LINE LASERS", "Mine lasers active",
          "Line Lasers: fill SP at the final line gun upgrade", survival_buffs::Color(survival_buffs::kSuperKinesis));
 }
