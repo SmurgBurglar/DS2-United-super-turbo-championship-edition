@@ -1,0 +1,187 @@
+# DS2 United: change catalog
+
+Generated from `git log` (oldest first). Every commit message is one change; version numbers
+are in the messages (`DS2 United 0.1.3.NNN: ...`). Source of truth: this repository's history.
+
+- `9beb0fa` Dead Space 2 Randomizer: first public release
+- `d1d8d58` Update README.md
+- `b47ff8a` Configurator, zone unload heal and review fixes
+- `14dde58` Review fixes, configurator hardening and a complete INI template
+- `9e9eff5` Dead Space 2 United: one repository for the whole mod
+- `3e90378` Credit Richard Hafer in every source file
+- `63d20f3` Tidy comment banners and filler words
+- `5668340` Merge the README link fix from GitHub
+- `09d3d71` Leave enemies alone that the level kills or animates by script
+- `00f668d` United texts in the game: credits, title logo tool, version warnings
+- `3b03ca4` Configurator: the network switch moves to the end of the Co-op page
+- `c4384f6` Configurator: the per-kind More Enemies table sits right under its switch
+- `999f282` README: feature overview for the experimental release
+- `49d94be` More Enemies: Brutes stay at one, configurator warns above 2 for Pregnant and Infector
+- `bc573d0` More Enemies: Brutes multiply again, as the owner decided
+- `28af39d` Co-op: stop the skin scale pass writing into a freed ghost pose buffer
+- `bc0db79` Run the queued game-thread work from the frame tick, not inside an NPC update
+- `1350d9a` Configurator page for looks and extras, stock main menu colours, smaller crash dumps
+- `744722f` Outbreak archive and frontend copy no longer count as must-match files
+- `210f444` Configurator warns about an Outbreak survival map without DS2DAT12.DAT
+- `eebe5bb` Release package: the frontend and menu copies ship with the mod
+- `97a156a` Ship the United edition of MarkerPatch and stay off beside the official one
+- `143af2d` Game mode row on by default
+- `e71e6f7` Watchdogs spare enemies in a fight
+- `1594bf3` Survival enemies track the players beyond 30 m
+- `cb08b0a` Release 0.1: Versus out, experimental notice, clean template
+- `848e940` Title screen line says fan made mod
+- `da99235` Frozen laser cleanup, coloured help page, 12 s release notice
+- `7a0c9b5` Laser diagnostics report frozen lasers without the cleanup
+- `4a9e737` Laser diagnostics log who switches the laser off
+- `ee54953` Survival spawns keep their distance
+- `b63c7f9` FEATURES: spawn distances and laser tracing
+- `6951979` Pool copies of story scene actors are offered again
+- `ff0d4de` United logo without the old letter cut-outs, README warning on top
+- `9c2e03b` README: story co-op warning
+- `5a11117` Trailer camera: every key and pad button configurable, tilt on LB/RB
+- `b94c176` Build and helper scripts move to scripts\; plugin, configurator and MarkerPatch builds stay at the root
+- `3b90c1f` Remove two old randomizer test INIs
+- `a9893d4` Release INI from a played INI plus the template's newer keys
+- `e3713f5` Survival: no enhanced stand-in before the escalation allows one
+- `0bd36bc` Survival: 11 alive solo, 10 % twitchers and none before wave 6
+- `b2bcab7` Version 0.1.1
+- `67e12a5` README: title screen, story menu and suit select screenshots
+- `03ff947` README: settings window screenshot
+- `2716783` Release ships MarkerPatch.ini with the MarkerPatch defaults (#5)
+- `1bd1bf5` Version 0.1.2
+- `c00a155` MarkerPatch United edition writes a missing MarkerPatch.ini with the defaults (#5)
+- `0e4408d` DS2 United 0.206
+- `441b5bf` DS2 United 0.207: the auto-update script logs every error, -UseBasicParsing
+- `244f693` DS2 United 0.208: effect test resumes after the effect tried last
+- `791a23d` DS2 United 0.209: effect 14 (92350E2A-9A4CBD11) left out of the effect test
+- `5354794` DS2 United 0.210: the effect test's colour row paints the effect's own colours
+- `cee628a` DS2 United 0.211: an open RIG store page keeps the break going; curse icon store test sets the icon at its spawn
+- `f2597fb` DS2 United 0.212: CLAUDE.md handoff notes and Linux check tools
+- `13a3f8d` DS2 United 0.213: the air timer's break countdown stands while paused; Super Kinesis AUTO takes an exploder's zone 4; RIG probe for the break
+- `c81286f` DS2 United 0.214: the director's hold holds the break; store open during waves by default; unknown enemies documented
+- `8aa65f9` DS2 United 0.215: a Super Kinesis limb pull carries the whole gun hit (a stagger test)
+- `2db9d5f` DS2 United 0.216: no repeated Super Kinesis presses after its own grab; research image dump
+- `cdd40bb` DS2 United 0.217: an open RIG keeps the break going; a Super Kinesis pull ends as a gun hit does (the stagger)
+- `156b6b4` DS2 United 0.218: the RIG counts as open while its menu object lives; the break's store link logged
+- `973f07f` DS2 United 0.219: the break holds while the RIG (or the store) is open
+- `77bcb9e` DS2 United 0.220: no crash when a Divider has no attack variant (crash 8560)
+- `13d6c3e` DS2 United 0.221: show all enemies and Super Kinesis see the director's enemies missing from the SimManager list
+- `c16b046` DS2 United 0.222: the REPELLANT power-up
+- `21fb5b1` DS2 United 0.223: the Pregnant is a known enemy (Repellant, Super Kinesis pulls, marks)
+- `8850459` DS2 United 0.224: Repellant reaches 100 m, tears the Ubermorph's limbs, and always throws
+- `9cc8e91` DS2 United 0.225: Super Kinesis pulls Pukers' and Dividers' limbs; Divider parts killed and grabbed
+- `32bd104` update_ds2united.cmd: unzip with .NET's ZipFile instead of Expand-Archive
+- `fe4ea12` DS2 United 0.226: Super Kinesis's grab after a kill makes one try
+- `fe56797` install_ds2united.cmd: call its build helpers by their full path
+- `2c11910` Version 0.1.3 (upstream release zip DS2-United-0.1.3.zip, on main c00a155)
+- `45b7148` DS2 United 0.227: merge the base mod's 0.1.3 release
+- `8f4a2ab` DS2 United 0.1.3.227: the version follows the base mod
+- `ca37e67` DS2 United 0.1.3.228: the server browser is the overlay panel again by default
+- `02cafd8` DS2 United 0.1.3.229: the Marker script over a buffed Isaac is off by default
+- `4c0567a` DS2 United 0.1.3.230: store prices by how many play
+- `1b548d3` DS2 United 0.1.3.231: the key left of 1 opens the server browser on every keyboard layout
+- `2a7bb97` DS2 United 0.1.3.232: release zips carry the whole settings file; a box for each curse
+- `835bc4d` DS2 United 0.1.3.233: Repellant takes exactly what Super Kinesis can take
+- `7578066` Repellant: correct the comments (phantom::Is is the Dementia hallucinations, not the PHANTOM curse)
+- `c1b4239` DS2 United 0.1.3.234: the effect probe ([Debug] FxProbe)
+- `fc6fdf6` DS2 United 0.1.3.235: Divider parts for Super Kinesis and Repellant; the effect test 2 per actor; the probe reads at the spawn's end
+- `f171eec` DS2 United 0.1.3.236: the effect test tries the effects that crashed again
+- `5305786` DS2 United 0.1.3.237: Divider parts always hit; the probe looks for colour fields
+- `ea01921` DS2 United 0.1.3.238: red kinesis for the Super Kinesis taker only ([Buffs] SuperKinesisRed)
+- `ea7574f` DS2 United 0.1.3.239: a cheat-held buff cannot run out; SuperKinesisRed read between matches
+- `00b8ee9` DS2 United 0.1.3.240: cyst mine probe and a TEST row that sticks a copy to the nearest enemy
+- `b7a494c` DS2 United 0.1.3.241: the cyst mine copy is shown and compared with a real pod
+- `6449bb2` DS2 United 0.1.3.242: the cyst mine copy shown every frame; a thrown pod's state kept for the comparison
+- `a62035b` DS2 United 0.1.3.243: the cyst mine comparison names what each differing pointer points at
+- `c602a8c` DS2 United 0.1.3.244: Endless stasis cheat (stasis on enemies lasts an hour)
+- `e7a2cea` DS2 United 0.1.3.245: the cyst mine copy keeps its glow (no show calls)
+- `c97976b` DS2 United 0.1.3.246: the cyst mine row loads the cyst's package (landminelauncher) and spawns its pod
+- `a11e293` DS2 United 0.1.3.247: the cyst mine row falls back to the cyst package's landmine launcher template
+- `4e09db5` DS2 United 0.1.3.248: Limb bombs test cheat (a glowing limb on every enemy blows up when hit)
+- `7d36463` DS2 United 0.1.3.249: limb bombs use the effect test's effect 18
+- `5d44c38` DS2 United 0.1.3.250: limb bombs on the right bone, the blast at the limb, every zone tried
+- `1ba318c` DS2 United 0.1.3.251: Limb bombs moved from CHEATS to the TEST tab
+- `ebd3ded` DS2 United 0.1.3.252: voice, tutorial box, icon and limb glow tests moved from CHEATS to the TEST tab
+- `2ac4a08` DS2 United 0.1.3.253: crawler riders don't collide with their carrier; the row moved to the TEST tab
+- `290fbc2` DS2 United 0.1.3.254: crawler riders: one crawler per enemy, ever; the director asked again only when the last ones came
+- `8754c86` DS2 United 0.1.3.255: the crawler rider fix builds (0.1.3.254 did not)
+- `59e4902` DS2 United 0.1.3.256: crawler riders sit on the limb's animated bone
+- `95eeff2` DS2 United 0.1.3.257: crawler riders turned along the limb and sunk in (TEST row: pose); none on the infector's proboscis
+- `0eab882` DS2 United 0.1.3.258: crawler riders placed by bone or hit volume, no collision at all, none on swarmers, three on brutes and pregnants; show all enemies lists Divider parts
+- `2f8df73` DS2 United 0.1.3.259: the Repellant removes Divider parts
+- `1afa0ca` DS2 United 0.1.3.260: Super Kinesis kills only what its grab can reach (kinesis reach, nothing loose in front)
+- `92483fc` DS2 United 0.1.3.261: Super Kinesis range 100 m (SuperKinesisRange, up to 150)
+- `a7df3b0` DS2 United 0.1.3.262: Super Kinesis's pre-kill check ignores what Isaac carries (it refused every kill)
+- `61f520e` DS2 United 0.1.3.263: a published game gives the home card's address to joiners behind the same router, also with a VPN on
+- `4c423b0` DS2 United 0.1.3.264: Hand Cannon kills no longer level up the Contact Beam
+- `bc4f918` DS2 United 0.1.3.265: Repellant radius 4 m
+- `d34d761` DS2 United 0.1.3.266: debug menu: one press for everything but checkpoint loads
+- `e93a1dc` DS2 United 0.1.3.267: browser: games named after the player, public by default, Host Co-op publishes by itself, one press joins, a main-menu hint
+- `5cf0843` DS2 United 0.1.3.268: settings app: [Suits] DlcLikeEngineering on the Player Stats tab
+- `5d670ae` DS2 United 0.1.3.269: [Sources] are per-kind replacement percentages (of Chance) instead of on/off
+- `1562eff` DS2 United 0.1.3.270: [Sources] percentages in the configurator's template too (0.1.3.269 left them at 1)
+- `3b94649` DS2 United 0.1.3.271: buffs drop and curses cycle in the campaign (both on by default); the user's settings are the defaults
+- `1124b7a` DS2 United 0.1.3.272: debug menu GAMEPLAY tab sets each curse's level (survival and campaign); the CHEATS Curse row is gone
+- `b25684f` DS2 United 0.1.3.273: Super Kinesis: no refusal for objects near the line, the press's own kinesis pick held back so the grab takes the enemy's part, stalkers' limbs pull
+- `8c09e80` DS2 United 0.1.3.274: settings app: Mortal bots (and their respawn time) on the Bots page
+- `719c5d7` DS2 United 0.1.3.275: POP! puts a crawler on its share of the wave's enemies instead of an exploder and crawler round
+- `3c90e7e` DS2 United 0.1.3.276: restored from the earlier fixed9 build: spawn points that come back (no vents), Infectors go for corpses, mixed kinds in More enemies (a slasher's copies can be a puker, a twitcher and a slasher), EnhancedChance, EmptyMagazineOnReload, [SourceChance]; settings app: Enemy Speed is Enemy Stats
+- `c767ec4` DS2 United 0.1.3.277: settings app: pregnant brood settings on the Enemy Stats tab
+- `d1b1325` DS2 United 0.1.3.278: [Buffs] SuperKinesisGrabDelayMs: the time from a Super Kinesis kill or pull to the grab
+- `8c111eb` DS2 United 0.1.3.279: kinesis takes explosive and stasis canisters first too ([Buffs] PreferCanisters), on every grab like blades
+- `82bea9d` Stream tools ship with the repository
+- `6ad20f9` DS2 United 0.1.3.280: the base's stream tools (ds2str.py, ds2big.py, tg4extract.py) find the game at C:/steam too
+- `f76beab` DS2 United 0.1.3.281: TEST tab "Hunter (unused zombiehunter)": loads the unused Hunter's stream and spawns it through a level spawner (DS2Survival_SpawnTemplate), raw as a fallback, logging what happens
+- `7d42e53` DS2 United 0.1.3.282: Hunter test: tries every ID of the Hunter's spawn file (TROSIN16 first) and keeps the first that spawns an enemy; props are deleted again
+- `6cb47fa` DS2 United 0.1.3.283: Hunter test tries the debug menu's second Hunter ID (WREDE204) first; the spawn file's four were props
+- `8a6a8e1` DS2 United 0.1.3.284: debug menu: the power-up rows moved from CHEATS to the GAMEPLAY tab, after the curse levels
+- `f29fb53` DS2 United 0.1.3.285: Hunter test spawns an Ubermorph with its record's model and model-stream IDs swapped for the unused Hunter's (DS2Survival_SpawnSwapped, put back 3 s later)
+- `a3b543a` DS2 United 0.1.3.286: Hunter test: the swap takes a Hunter record that resolves in the level; no more props through spawners (crash 22624); the stream stays loaded until the level ends
+- `5f10e2d` DS2 United 0.1.3.287: Hunter swap: a control spawn when the swapped one fails, and a search one pointer deep for where the record keeps its model ID (logged only)
+- `26893ea` DS2 United 0.1.3.288: Hunter swap logs the selection hook's verdict on its spawn and on the control (why the spawner refuses)
+- `9397943` DS2 United 0.1.3.289: Hunter swap uses the pool's own Ubermorph copy (the level's placed one is an invalid donor: "already belongs to this level")
+- `f648fe8` DS2 United 0.1.3.290: Hunter test moves its Ubermorph 5 m in front of Isaac (it stood at the spawner, 49 m away)
+- `a23c232` DS2 United 0.1.3.291: Hunter test keeps its Ubermorph on the spot in front of Isaac for 3 s (it went back to a fixed point 49 m away)
+- `884b8ac` DS2 United 0.1.3.292: Hunter swap also replaces the pool copy's remapped (RNDM POOL) references that resolve with the Hunter's model template, logging each
+- `c880d74` DS2 United 0.1.3.293: Hunter test spawns where the crosshair points (1.5 m short); the pool references are logged only again
+- `73a7730` DS2 United 0.1.3.294: Hunter swap with the right IDs (read offline): model zombiehunter.meta.xml, its stream and its dismemberment entity; rig and banks are the Ubermorph's own
+- `ac95ee2` DS2 United 0.1.3.295: follow Kinesis throws and simulate co-op packet delay
+- `61feab8` DS2 United 0.1.3.296: add Team Player and Butter Fingers RIG perks
+- `9fad112` DS2 United 0.1.3.297: build and install on Windows and Steam Deck
+- `1d8789c` DS2 United 0.1.3.298: add Dead Eye limb-shot streak perk
+- `0114de9` DS2 United 0.1.3.299: enable independent Pregnant broods and render curse icons
+- `3552339` DS2 United 0.1.3.300: trace live Kinesis grabs
+- `bed92ca` DS2 United 0.1.3.301: stage replacements from the native Pregnant burst
+- `4fed334` DS2 United 0.1.3.302: make the Steam Deck install optional
+- `d76dcd6` DS2 United 0.1.3.303: mix Pregnant broods and ground emergence
+- `acafbcb` DS2 United 0.1.3.304: carry living Crawlers and Pack with Super Kinesis
+- `5f55e7a` DS2 United 0.1.3.305: hold Pack and Crawler ragdolls after a live grab
+- `066d9c7` DS2 United 0.1.3.306: separate frame pacing and add player input options
+- `b6b9cbc` DS2 United 0.1.3.307: add native settings and fix Quick Turn
+- `98af54b` DS2 United 0.1.3.308: scroll native settings and organize runtime code
+- `0370394` DS2 United 0.1.3.310: lengthen the native settings menus
+- `45a2352` DS2 United 0.1.3.311: add Quick Turn angles and button choices
+- `72088fe` DS2 United 0.1.3.312: apply Quick Turn settings during play
+- `589fa4e` DS2 United 0.1.3.313: reload player and gameplay settings during play
+- `4e99621` DS2 United 0.1.3.314: read the native Visuals rows for resolution and refresh rate
+- `46e9caf` DS2 United 0.1.3.315: use native Kinesis for living enemy grabs
+- `fb2fae6` DS2 United 0.1.3.316: add Super Kinesis to the campaign RIG bench
+- `1d085e4` DS2 United 0.1.3.317: configurable Stasis on Rivet Gun hits
+- `4c31919` DS2 United 0.1.3.318: copy the installed mod to Steam Deck
+- `7f254cc` DS2 United 0.1.3.319: integrate campaign and co-op updates with semiconductor loot, Kinesis kills and Rivet store
+- `0c0f6dc` DS2 United 0.1.3.324: bench Special upgrades (Super Kinesis on the RIG, Stasis on the Rivet Gun), quick-turn locator trigger, grab transitions
+- `b8f258d` DS2 United 0.1.3.325: expose Font face option in configurator
+- `3e685cd` DS2 United 0.1.3.326: custom font file support for shop overlay
+- `4dc6626` DS2 United 0.1.3.327: font cycling every 5s with custom font support
+- `74c244f` DS2 United 0.1.3.328: install the custom font file properly and read its face name
+- `6877f18` DS2 United 0.1.3.329: Line Gun bench Special links mines with laser dots; Rivet Gun full-auto
+- `a3fa8b7` DS2 United 0.1.3.330: TEST tab rows for Rivet Gun full-auto and Line Gun mine lasers
+- `90d6e20` DS2 United 0.1.3.331: bench Special cells added to the live trees; Rivet full-auto comes with the Rivet Special
+- `5f3aa19` DS2 United 0.1.3.332: Rivet Gun stasis removed; the Rivet Gun bench Special is full-auto
+- `cfc3262` DS2 United 0.1.3.332: Detonator mines uncapped, shut laser-free proximity mines on alt fire (primary shot's look), player-safe Special; Line Gun mine class read off the gun
+- `7e2ff51` DS2 United 0.1.3.333: Rivet Gun alt fire charges 6..18 rivets (was 3..9), each at half damage
+- `5669575` DS2 United 0.1.3.334: Rivet Gun alt fire spends 3..9 rivets as 6..18 pellets (two pellets per rivet, each at half damage)
+- `02091ff` DS2 United 0.1.3.335: the debug menu's Rivet Gun ammo row gives a Rivet ammo pack
+- `770f18b` DS2 United 0.1.3.336: Rivet Gun shotgun alt fire runs again
+- `adf4425` DS2 United 0.1.3.337: Rivet Gun alt fire charges at most 5 rivets (was 9), one more every 0.5 s held (was 150 ms)
+- `b839172` DS2 United 0.1.3.338: one installer script (update_ds2united.ps1); crash dump tools
