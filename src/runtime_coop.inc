@@ -1028,6 +1028,7 @@ namespace respawn { bool OnLifeBytes(const void* data, int size, uint32_t now); 
 namespace uselock { bool RefuseLocal(uint32_t player); void Started(uint32_t player, bool started); bool OnBytes(const void*, int, unsigned, DWORD, bool); void ResetClaims(); }   // runtime_coop_uselock.inc
 namespace marks { void SetEnemies(const float* xyz, int count); }   // runtime_coop_marks.inc
 namespace debugmenu { void OnAdmin(int command, int value, const float* pos); }   // runtime_coop_debugmenu.inc: the host's tools
+namespace debugmenu { namespace access { bool OnGrantBytes(const void* data, int size, bool fromHost); } }   // 0.1.3.343: the host's per-player debug access
 namespace bugreport { bool OnBytes(const void* data, int size); }   // runtime_coop_bugreport.inc
 namespace difficulty {   // runtime_coop_difficulty.inc
 bool OnSurvnet(uint8_t kind, uint32_t token, const void* text, uint32_t value);
@@ -2803,6 +2804,8 @@ void ExchangePlayerState() {
         } else if (got == sizeof(cutscene::sceneaim::Packet) && cutscene::sceneaim::Receive(buffer, slot, now)) {
             accepted = true;
             RelayToOthers(buffer, got, slot);
+        } else if (got == 80 && debugmenu::access::OnGrantBytes(buffer, got, fromHostEndpoint)) {
+            // 0.1.3.343: the host's debug-access grants (only the host sends these)
         } else if (got == 32 && uselock::OnBytes(buffer, got, slot, now, fromHostEndpoint)) {
             accepted = true;   // a partner at a hacking panel, node door or eye poke machine, or leaving it
             if (IsHost()) RelayToOthers(buffer, got, slot);

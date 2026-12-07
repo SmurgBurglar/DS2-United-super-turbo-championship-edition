@@ -71,6 +71,182 @@ void SetStatus(uint8_t kind, const char* format, ...) {
     statusAt = GetTickCount();
 }
 
+// --- 0.1.3.343 (the user: "add a setting to the top of each debug tab that allows the host the
+// ability to give access to other players either certian player that are toggled by selecting them
+// or by selecting the all option"): the host decides who may use this menu. One ALL row plus one
+// row per partner sits on top of every tab; the host toggles them with Space, the grants go to
+// every machine over the side channel the way the machine-lock claims do, and each client refuses
+// to open the menu until the host granted it (and closes it when the grant is taken away). The
+// host always has access; solo play never shows the rows.
+namespace access {
+constexpr uint32_t kMagic = 0x54524744;   // 'DGRT'
+constexpr uint8_t kVersion = 1;
+constexpr unsigned kMaxEntries = coop_peers::kMaxPeers;
+#pragma pack(push, 1)
+struct Packet {
+    uint32_t magic;
+    uint8_t version, all, count, pad;
+    uint32_t seq, sender;
+    struct Entry { uint32_t token; uint8_t granted; uint8_t pad[3]; } entries[kMaxEntries];
+};
+#pragma pack(pop)
+static_assert(sizeof(Packet) == 80, "debug access packet size");
+// the host's grants, by its own peer slot
+bool allOut = false;
+bool slotOut[coop_peers::kMaxPeers]{};
+bool slotHad[coop_peers::kMaxPeers]{};
+uint32_t seqOut = 0, lastBeat = 0;
+unsigned lastPeerCount = 0;
+// the host's last word, as this machine received it
+bool allIn = false;
+uint32_t inTokens[kMaxEntries]{};
+bool inGranted[kMaxEntries]{};
+unsigned inCount = 0;
+volatile LONG grantsSent = 0, grantsIn = 0, refusals = 0;
+bool warned = false;
+DWORD warnedAt = 0;
+
+struct Ref { unsigned slot; uint32_t token; };
+unsigned PeerList(Ref* out) {
+    unsigned n = 0;
+    for (unsigned s = 0; s < coop_peers::kMaxPeers && n < kMaxEntries; ++s) {
+        const coop_peers::Peer& peer = peerTable.peers[s];
+        if (!peer.used || !peer.token) continue;
+        out[n].slot = s;
+        out[n].token = peer.token;
+        ++n;
+    }
+    return n;
+}
+const char* PeerName(const Ref& ref, char* out, size_t size) {
+    const coop_peers::Peer& peer = peerTable.peers[ref.slot];
+    if (peer.machine <= 255 && nameplate::names[peer.machine][0]) {
+        std::snprintf(out, size, "%s", nameplate::names[peer.machine]);
+        return out;
+    }
+    std::snprintf(out, size, "PARTNER %u", ref.slot + 1);
+    return out;
+}
+// The rows on top of every tab: ALL, then one per partner. The host only; a client's menu is
+// either granted (and the rows would only confuse) or refused before it opens.
+int RowCount() {
+    if (!IsHost() || !network || !peerTable.Count()) return 0;
+    Ref refs[kMaxEntries];
+    return 1 + static_cast<int>(PeerList(refs));
+}
+bool Allowed() {
+    if (NetRole() != 2) return true;                     // solo or the host
+    if (!network || !peerTable.Count()) return true;     // no session to grant in
+    if (allIn) return true;
+    const uint32_t mine = peerReadiness.token;
+    for (unsigned i = 0; i < inCount; ++i)
+        if (inTokens[i] == mine && inGranted[i]) return true;
+    return false;
+}
+void Send() {
+    if (!IsHost() || !network) return;
+    Ref refs[kMaxEntries];
+    const unsigned n = PeerList(refs);
+    bool seen[coop_peers::kMaxPeers]{};
+    for (unsigned i = 0; i < n; ++i) {
+        const unsigned s = refs[i].slot;
+        if (!slotHad[s]) slotOut[s] = false;   // a new partner starts denied
+        slotHad[s] = true;
+        seen[s] = true;
+    }
+    for (unsigned s = 0; s < coop_peers::kMaxPeers; ++s)
+        if (!seen[s]) { slotHad[s] = false; slotOut[s] = false; }
+    Packet p{};
+    p.magic = kMagic;
+    p.version = kVersion;
+    p.all = allOut ? 1 : 0;
+    p.count = static_cast<uint8_t>(n);
+    p.seq = ++seqOut;
+    p.sender = peerReadiness.token;
+    for (unsigned i = 0; i < n; ++i) {
+        p.entries[i].token = refs[i].token;
+        p.entries[i].granted = (allOut || slotOut[refs[i].slot]) ? 1 : 0;
+    }
+    if (SendToPeers(&p, sizeof(p)) > 0) InterlockedIncrement(&grantsSent);
+}
+// Once a second while the host has partners, and at once when the partner list changed.
+void Beat(DWORD now) {
+    if (!IsHost() || !network || !peerTable.Count()) return;
+    if (peerTable.Count() != lastPeerCount) { lastPeerCount = peerTable.Count(); lastBeat = now - 1000; }
+    if (now - lastBeat < 1000) return;
+    lastBeat = now;
+    Send();
+}
+void Use(int row, uint32_t player, DWORD now) {
+    (void)player; (void)now;
+    if (!IsHost()) return;
+    Ref refs[kMaxEntries];
+    const unsigned n = PeerList(refs);
+    if (row == 0) {
+        allOut = !allOut;
+        Line("debug access: ALL %s", allOut ? "granted" : "revoked");
+        Send();
+        return;
+    }
+    if (row - 1 < static_cast<int>(n)) {
+        const Ref& ref = refs[row - 1];
+        char name[24];
+        PeerName(ref, name, sizeof(name));
+        if (allOut) {
+            // "everyone except this one": ALL off, every partner granted, the selected one denied
+            allOut = false;
+            for (unsigned k = 0; k < coop_peers::kMaxPeers; ++k) slotOut[k] = true;
+            slotOut[ref.slot] = false;
+            Line("debug access: ALL off, %s denied", name);
+        } else {
+            slotOut[ref.slot] = !slotOut[ref.slot];
+            Line("debug access: %s %s", name, slotOut[ref.slot] ? "granted" : "revoked");
+        }
+        Send();
+    }
+}
+void RowText(int row, coop_shop::Row& r, char* detail, size_t detailSize) {
+    Ref refs[kMaxEntries];
+    const unsigned n = PeerList(refs);
+    r.style = coop_shop::kRowNormal;
+    r.right[0] = 0;
+    detail[0] = 0;
+    if (row == 0) {
+        std::snprintf(r.label, sizeof(r.label), "DEBUG ACCESS: ALL");
+        std::snprintf(r.right, sizeof(r.right), "%s", allOut ? "GRANTED" : "REVOKED");
+        std::snprintf(detail, detailSize, "Space grants every partner, new ones too; the rows below then follow it");
+        return;
+    }
+    if (row - 1 < static_cast<int>(n)) {
+        const Ref& ref = refs[row - 1];
+        char name[24];
+        PeerName(ref, name, sizeof(name));
+        std::snprintf(r.label, sizeof(r.label), "ACCESS: %s", name);
+        std::snprintf(r.right, sizeof(r.right), "%s", (allOut || slotOut[ref.slot]) ? "GRANTED" : "REVOKED");
+        std::snprintf(detail, detailSize, "Space toggles this partner's access to the debug menu on their machine");
+        return;
+    }
+    std::snprintf(r.label, sizeof(r.label), "?");
+}
+// From the side channel's receive loop; only the host's word counts. True when it was ours.
+bool OnBytes(const void* data, int size, bool fromHost) {
+    if (size != static_cast<int>(sizeof(Packet))) return false;
+    Packet p{};
+    std::memcpy(&p, data, sizeof(p));
+    if (p.magic != kMagic || p.version != kVersion || p.count > kMaxEntries || !p.sender) return false;
+    if (IsHost()) return true;            // the host is the source; it never needs its own grants
+    if (!fromHost) return false;
+    allIn = p.all != 0;
+    inCount = p.count;
+    for (unsigned i = 0; i < p.count; ++i) {
+        inTokens[i] = p.entries[i].token;
+        inGranted[i] = p.entries[i].granted != 0;
+    }
+    InterlockedIncrement(&grantsIn);
+    return true;
+}
+}  // namespace access
+
 // --- god mode: HealthComponent::HandleDamage (0x00F74D60, thiscall(component, damage),
 // ret 4; both health component kinds end here, the bots' health floor sits on it too).
 // Hooked when god mode is first switched on, so the retail bytes stay as long as
@@ -1716,22 +1892,26 @@ void StepCurseLevel(int curse, int d) {
 }
 // --- the panel ---
 int RowCount(int tab) {
+    int n = 0;
     switch (tab) {
-    case coop_debug::kLevels: return static_cast<int>(coop_debug::kCheckpointCount);
-    case coop_debug::kWeapons: return coop_shop::kGunCount;
-    case coop_debug::kSupplies: return SupplyCount();
-    case coop_debug::kSuits: return bot::kSuitKinds;
-    case coop_debug::kCheats: return coop_debug::kCheatTabRows;   // 0.1.3.284: the power-ups are on GAMEPLAY
-    case coop_debug::kGameplay: return coop_debug::kCurseRows + coop_debug::kPowerRows;   // 0.1.3.284: + the power-ups
-    case coop_debug::kHost: return coop_debug::kHostRowCount;
-    case coop_debug::kTest: spawntest::ScanIfNew(); return spawntest::Rows();
-    default: return 0;
+    case coop_debug::kLevels: n = static_cast<int>(coop_debug::kCheckpointCount); break;
+    case coop_debug::kWeapons: n = coop_shop::kGunCount; break;
+    case coop_debug::kSupplies: n = SupplyCount(); break;
+    case coop_debug::kSuits: n = bot::kSuitKinds; break;
+    case coop_debug::kCheats: n = coop_debug::kCheatTabRows; break;   // 0.1.3.284: the power-ups are on GAMEPLAY
+    case coop_debug::kGameplay: n = coop_debug::kCurseRows + coop_debug::kPowerRows; break;   // 0.1.3.284: + the power-ups
+    case coop_debug::kHost: n = coop_debug::kHostRowCount; break;
+    case coop_debug::kTest: spawntest::ScanIfNew(); n = spawntest::Rows(); break;
+    default: break;
     }
+    return n + access::RowCount();   // 0.1.3.343: the host's grant rows sit on top of every tab
 }
 void RowText(int tab, int row, uint32_t player, DWORD now, coop_shop::Row& r, char* detail, size_t detailSize) {
     r.style = coop_shop::kRowNormal;
     r.right[0] = 0;
     detail[0] = 0;
+    if (row >= 0 && row < access::RowCount()) { access::RowText(row, r, detail, detailSize); return; }   // 0.1.3.343
+    row -= access::RowCount();
     switch (tab) {
     case coop_debug::kLevels: {
         const auto& cp = coop_debug::kCheckpoints[row];
@@ -1929,8 +2109,11 @@ bool CheckDrawn(DWORD now) {
     return true;
 }
 void Use(uint32_t player, DWORD now) {
-    const int tab = cursor.tab, row = cursor.row[tab];
+    const int tab = cursor.tab;
+    int row = cursor.row[tab];
     if (row < 0 || row >= RowCount(tab)) return;
+    if (row < access::RowCount()) { access::Use(row, player, now); return; }   // 0.1.3.343: a grant row
+    row -= access::RowCount();
     switch (tab) {
     case coop_debug::kLevels:
         if (!confirm.Press(tab, row, now, kConfirmMs)) {
@@ -2032,10 +2215,21 @@ void TickInner() {
     const bool padToggle = padHold && padYHold.Fired(focusrate::padhold::kDebugButton, padAllowed || open) && focused;
     if (padToggle) input.padLast = true;
     const bool toggle = toggleEdge.Pressed(down(key)) || padToggle;
+    access::Beat(now);   // 0.1.3.343: the host's grants go out about once a second
     if (toggle) {
         if (open) Close(padToggle ? "held Y" : "its key");
-        else Open(now, player, menuNow);
+        else if (!access::Allowed()) {
+            // 0.1.3.343: a client without the host's grant cannot use this menu
+            InterlockedIncrement(&access::refusals);
+            if (!access::warned || now - access::warnedAt >= 3000) {
+                access::warned = true;
+                access::warnedAt = now;
+                notice::Show("THE HOST HAS NOT GRANTED DEBUG ACCESS");
+            }
+            Line("menu refused: the host has not granted this machine debug access");
+        } else Open(now, player, menuNow);
     }
+    if (open && !access::Allowed()) Close("the host took debug access away");   // 0.1.3.343
     if (!open) {
         // a closed menu never keeps the game's input muted
         if (InterlockedCompareExchange(&focusrate::panelHolds, 0, 0) & 2) {
@@ -2058,11 +2252,16 @@ void TickInner() {
     if (f.up) coop_debug::StepRow(cursor, -1, count);
     if (f.down) coop_debug::StepRow(cursor, 1, count);
     if (f.scroll) coop_debug::StepRow(cursor, f.scroll, count);
-    if ((f.pageUp || f.pageDown) && tab == coop_debug::kLevels) cursor.row[tab] = coop_debug::ChapterJump(cursor.row[tab], f.pageDown ? 1 : -1);
-    else if ((f.pageUp || f.pageDown) && tab == coop_debug::kHost && coop_debug::HostRowHasValue(cursor.row[tab]))
-        coop_debug::StepHostValue(hostValues, cursor.row[tab], (f.pageDown ? 1 : -1) * ((GetAsyncKeyState(VK_SHIFT) & 0x8000) ? 5 : 1), familyCount);
-    else if ((f.pageUp || f.pageDown) && tab == coop_debug::kGameplay && cursor.row[tab] < coop_debug::kCurseRows) StepCurseLevel(cursor.row[tab] + 1, f.pageDown ? 1 : -1);   // 0.1.3.272
-    else if ((f.pageUp || f.pageDown) && tab == coop_debug::kTest && cursor.row[tab] == spawntest::kLagRow) {
+    // 0.1.3.343: the grant rows sit on top, so the rows below them are cursor.row - acc
+    const int acc = access::RowCount();
+    if ((f.pageUp || f.pageDown) && tab == coop_debug::kLevels) {
+        const int base = coop_debug::ChapterJump(static_cast<unsigned>(cursor.row[tab] - acc), f.pageDown ? 1 : -1);
+        cursor.row[tab] = acc + base;
+    }
+    else if ((f.pageUp || f.pageDown) && tab == coop_debug::kHost && cursor.row[tab] >= acc && coop_debug::HostRowHasValue(cursor.row[tab] - acc))
+        coop_debug::StepHostValue(hostValues, cursor.row[tab] - acc, (f.pageDown ? 1 : -1) * ((GetAsyncKeyState(VK_SHIFT) & 0x8000) ? 5 : 1), familyCount);
+    else if ((f.pageUp || f.pageDown) && tab == coop_debug::kGameplay && cursor.row[tab] >= acc && cursor.row[tab] - acc < coop_debug::kCurseRows) StepCurseLevel(cursor.row[tab] - acc + 1, f.pageDown ? 1 : -1);   // 0.1.3.272
+    else if ((f.pageUp || f.pageDown) && tab == coop_debug::kTest && cursor.row[tab] - acc == spawntest::kLagRow) {
         const int step = static_cast<int>(testlag::kStepMs);
         const int ms = static_cast<int>(testlag::delayMs) + (f.pageDown ? step : -step);
         testlag::Set(static_cast<unsigned>(std::clamp(ms, 0, static_cast<int>(testlag::kMaxMs))));
