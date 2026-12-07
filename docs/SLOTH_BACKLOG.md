@@ -95,13 +95,13 @@ along the floor plane (vertical spin visual optional), damaging on overlap via t
 protocol; tune in-game.
 
 ## 11. Line Gun mines: 10 s no-explode + damaging laser between mines
-STATUS: PARTLY EXISTS + PLAN. Laser LINKS already exist but are visual only
-(0.1.3.329-332: src/runtime_coop_linegun.inc links placed mines with glowing dots;
-TEST-tab force row since 0.1.3.330; mine list/states in runtime_detonator_mines.inc,
-game trigger at 0x00DA2DD0). PLAN: (a) record plant time per mine and refuse the trigger
-(force state 2 / proximity) for the first 10 s - the mod already flips mine states;
-(b) make the existing dot-link segments damaging: segment-vs-necromorph test in the
-linegun tick applying damage through the hit protocol, with an INI toggle.
+STATUS: DONE. (a) 0.1.3.339 (973ecbc): the game's mine trigger (0xDA2DD0) is hooked and a
+born-table refuses the trigger for the first 10 s after a mine is placed. (b) 0.1.3.342:
+runtime_coop_linegun.inc DamageTick tests every living enemy of a known kind against the
+planned segments (point-to-segment distance) and applies hits::ApplyDamage once per enemy
+per tick; ghost copies on non-owner machines are skipped via the reflectable-proxy check.
+INI: [Loadout] LineGunLaserDamage (default 20, 0 = show only), LineGunLaserRadius (1 m),
+LineGunLaserTickMs (500).
 
 ## 12. Twitchy curse: blue glow spot on the enemy; shooting it applies Stasis
 STATUS: PLAN (medium-large). kTwitchy exists (src/survival_curses.h: speed bursts).
@@ -153,7 +153,7 @@ change description; versions are embedded in the messages).
 ### Suggested order of implementation (each = one version bump + typecheck + test + push)
 1. #14 TEST-tab campaign store (small, reuses existing flag) - DONE a153e12 (0.1.3.339)
 2. #4 buff marker flash (self-contained, visual) - DONE 9b57bfd (0.1.3.339)
-3. #11 line-gun mine arm delay + damaging lasers (extends 0.1.3.329-332 work)
+3. #11 line-gun mine arm delay + damaging lasers (extends 0.1.3.329-332 work) - DONE 973ecbc (0.1.3.339) + 0.1.3.342
 4. #13 debug-tab access grants (uses existing claim sync)
 5. #8 resolution row Q/R + LB/RB (extends settings work)
 6. #16 locator reveals necros in MP

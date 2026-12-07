@@ -135,6 +135,7 @@ void CollectMines(uint32_t me) {
 }
 
 void ReleaseAll(const char* why) {
+    segCount = 0;   // 0.1.3.342: the beams are gone, so the damage pass has nothing left to cut with
     unsigned live = 0;
     for (unsigned i = 0; i < kMaxDots; ++i) {
         if (!dots[i].handle) continue;
@@ -228,6 +229,51 @@ void RenderTick(DWORD now) {
     if (builtIndex < dotCount && !made) sig = 0;   // nothing could be created: re-plan and re-pick the effect next refresh
 }
 
+// --- the damage (0.1.3.342, #11b): the beams cut ---
+// Every living enemy of a known kind within laserRadius of any current segment takes laserDamage
+// once per damageMs. The hits module's own SetHealth path runs the death, the drops and the door
+// counters exactly as it would for a shot; a ghost copy on a machine that does not own the enemy
+// is left alone, as the hit reports are. [Loadout] LineGunLaserDamage / LineGunLaserRadius /
+// LineGunLaserTickMs; damage 0 turns the cutting off and keeps the show.
+float laserDamage = 20.0f;
+float laserRadius = 1.0f;
+DWORD damageMs = 500;
+DWORD damageAt = 0;
+volatile LONG damageLines = 0;
+
+// Squared distance from p to the segment a-b.
+float SegDist2(float ax, float ay, float az, float bx, float by, float bz, const float* p) {
+    const float dx = bx - ax, dy = by - ay, dz = bz - az;
+    const float len2 = dx * dx + dy * dy + dz * dz;
+    float t = len2 > 0.0f ? ((p[0] - ax) * dx + (p[1] - ay) * dy + (p[2] - az) * dz) / len2 : 0.0f;
+    t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+    const float cx = ax + dx * t - p[0], cy = ay + dy * t - p[1], cz = az + dz * t - p[2];
+    return cx * cx + cy * cy + cz * cz;
+}
+
+void DamageTick(DWORD now) {
+    if (!(laserDamage > 0.0f) || !segCount || static_cast<LONG>(now - damageAt) < static_cast<LONG>(damageMs)) return;
+    damageAt = now;
+    const float r2 = laserRadius * laserRadius;
+    // One pass over the sim's objects, the crawler riders' walk: each enemy is visited once, so a
+    // crossing of several segments still cuts once. Dead enemies and hallucinations drop out; the
+    // hits module refuses anything without health anyway.
+    EachObject([&](uint32_t o, uint32_t vt) {
+        if (bot_sense::KindOf(vt) == coop_bot::EnemyKind::Unknown || IsPlayerOrNecroEntity(o) || phantom::Is(o)) return;
+        uint32_t proxy = 0;
+        if (Read(o + bot_sense::kEntityReflectable + hits::kReflectableProxy, &proxy, 4) && proxy && !hits::Authoritative(proxy)) return;
+        float p[3]{};
+        if (!ObjectPos(o, p)) return;
+        for (unsigned s = 0; s < segCount; ++s) {
+            if (SegDist2(segAx[s], segAy[s], segAz[s], segBx[s], segBy[s], segBz[s], p) > r2) continue;
+            hits::ApplyDamage(o, laserDamage);
+            if (InterlockedIncrement(&damageLines) <= 20)
+                Line("lasers: %08X took %.0f from a beam segment %u", o, laserDamage, s);
+            return;
+        }
+    });
+}
+
 void Install(const std::string& ini) {
     enabled = GetPrivateProfileIntA("Loadout", "LineGunMineLasers", 1, ini.c_str()) != 0;
     const size_t slash = ini.find_last_of("\\/");
@@ -240,12 +286,26 @@ void Install(const std::string& ini) {
             std::fclose(f);
         }
     }
+    // 0.1.3.342: the cutting settings, read whether or not the lasers are on
+    {
+        char text[32] = "";
+        GetPrivateProfileStringA("Loadout", "LineGunLaserDamage", "20", text, sizeof(text), ini.c_str());
+        const float d = static_cast<float>(std::atof(text));
+        laserDamage = std::isfinite(d) && d > 0.0f ? (d > 500.0f ? 500.0f : d) : 0.0f;
+        GetPrivateProfileStringA("Loadout", "LineGunLaserRadius", "1", text, sizeof(text), ini.c_str());
+        const float r = static_cast<float>(std::atof(text));
+        laserRadius = std::isfinite(r) && r > 0.0f ? (r > 5.0f ? 5.0f : r) : 1.0f;
+        const int ms = GetPrivateProfileIntA("Loadout", "LineGunLaserTickMs", 500, ini.c_str());
+        damageMs = static_cast<DWORD>(ms < 100 ? 100 : (ms > 5000 ? 5000 : ms));
+    }
     if (!enabled) return;
     Line("lasers: %s (%s)", mineVtableRva ? "the mine class is known" : "watching for the mine class", kindFile.c_str());
+    if (laserDamage > 0.0f) Line("lasers: the beams cut %.0f per %u ms within %.1f m of a segment", laserDamage, damageMs, laserRadius);
 }
 
 void Tick(DWORD now) {
     DiscoveryTick(now);
     RenderTick(now);
+    DamageTick(now);   // 0.1.3.342: the segments planned by RenderTick cut whatever crosses them
 }
 }
