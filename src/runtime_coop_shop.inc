@@ -57,6 +57,7 @@ int32_t NodesOf(uint32_t player) {
 bool deliveryOk = false, gunsOk = false, upgradesOk = false, suitsOk = false;
 int key = 'V';
 bool campaignAllowed = false, duringWaves = false, escapeCloses = true, notices = true, requestStreams = false, intoInventory = true, replaceHeld = true;
+volatile LONG storeCampaignForce = 0;   // the TEST tab's "RIG store in Campaign" row (0.1.3.339): forces the store open on a campaign map; [Shop] Campaign stays the default
 int rowsWanted = 10;
 int pauseSeconds = 20, startDelaySeconds = 20;
 uint32_t priceGun[coop_shop::kGunCount]{}, priceAmmo[coop_shop::kGunCount]{}, priceSuitOf[bot::kSuitKinds]{};
@@ -1081,7 +1082,7 @@ coop_shop::GateOut Gate(uint32_t player, bool mpMap) {
     g.player = player != 0;
     g.cutscene = player && turret::CutsceneNow();
     g.mpMap = mpMap;
-    g.campaignAllowed = campaignAllowed;
+    g.campaignAllowed = campaignAllowed || storeCampaignForce != 0;
     g.duringWaves = duringWaves || ClockModeOpen();
     g.survival = survState;
     return coop_shop::Evaluate(g);
@@ -1208,7 +1209,7 @@ void TickInner() {
     else if (now - simStillSince > 300) paused = true;
 
     // The open key only where the terminal can open; the game never sees it there.
-    focusrate::panelKey[key & 0xFF] = mpMap || campaignAllowed;
+    focusrate::panelKey[key & 0xFF] = mpMap || campaignAllowed || storeCampaignForce != 0;
     const bool focused = necro::GameWindowFocused();
     auto down = [&](int vk) { return focused && vk && (GetAsyncKeyState(vk) & 0x8000) != 0; };
     const bool toggle = toggleEdge.Pressed(down(key));

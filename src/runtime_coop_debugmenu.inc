@@ -206,6 +206,7 @@ namespace buffs { namespace cystmine { bool Ready(); bool Running(); const char*
 namespace buffs { namespace fxtest { extern int pick; int Count(); const char* Next(char* out, size_t size); const char* NextColour(char* out, size_t size); const char* ColourName(); } }   // runtime_coop_buffs.inc: the effect test
 namespace rivet { extern volatile LONG force; }   // runtime_coop_rivet.inc: Rivet Gun full-auto forced on from the TEST tab (0.1.3.330)
 namespace buffs { namespace lineLasers { extern volatile LONG force; extern uint32_t mineVtableRva; } }   // runtime_coop_linegun.inc: Line Gun mine lasers forced on from the TEST tab (0.1.3.330)
+extern volatile LONG storeCampaignForce;   // runtime_coop_shop.inc: the RIG store forced open in Campaign from the TEST tab (0.1.3.339)
 namespace debugmenu {
 void AskDirector(int command, int value, const char* what);   // below: the director through DS2Survival_Admin
 extern int familyCount;   // below: the director's enemy families (the crawler rider looks for the crawler)
@@ -1356,7 +1357,8 @@ constexpr int kLagRow = 19;
 constexpr int kLiveKinesisRow = 20;
 constexpr int kRivetAutoRow = 21;   // 0.1.3.330: Rivet Gun full-auto without waiting for the setting
 constexpr int kLineLaserRow = 22;   // 0.1.3.330: Line Gun mine lasers without the bench Special
-constexpr int kFixedRows = 23;
+constexpr int kStoreCampaignRow = 23;   // 0.1.3.339: the RIG store (and the whole shop) open on a campaign map
+constexpr int kFixedRows = 24;
 int Rows() { return kFixedRows + typeCount; }
 void QueueAll(bool alwaysOnly) {
     queueHead = queueTail = 0;
@@ -1395,6 +1397,12 @@ void RowText(int row, uint32_t player, coop_shop::Row& r, char* detail, size_t d
         std::snprintf(r.right, sizeof(r.right), "%s", !buffs::lineLasers::mineVtableRva ? "LEARNING" : buffs::lineLasers::force ? "FORCED" : "AUTO");
         if (!player) r.style = coop_shop::kRowUnavailable;
         std::snprintf(detail, detailSize, "Place two Line Gun mines: glowing dots link them. The first alt fire with the Line Gun learns the mine class (log 'linegun', file DS2LineGunMine.txt). Press to show them without the bench Special.");
+        return;
+    }
+    if (row == kStoreCampaignRow) {   // 0.1.3.339: the user: "a setting to the test tab that enables the rig store in campaign"
+        std::snprintf(r.label, sizeof(r.label), "RIG store in Campaign");
+        std::snprintf(r.right, sizeof(r.right), "%s", storeCampaignForce ? "FORCED" : "OFF");
+        std::snprintf(detail, detailSize, "Press: the store (guns, upgrades, the RIG, suits, gadgets) opens with its key on a campaign map too; again: back to the [Shop] Campaign setting.");
         return;
     }
     if (row == kLagRow) {
@@ -1555,6 +1563,13 @@ void Use(int row, uint32_t player) {
         InterlockedExchange(&buffs::lineLasers::force, on ? 1 : 0);
         SetStatus(on ? coop_shop::kStatusGood : coop_shop::kStatusInfo, on ? "Line Gun mine lasers forced on: place two mines" : "Line Gun mine lasers back to the bench Special");
         Line("debug: line gun mine lasers %s", on ? "forced on" : "back to bench Special");
+        return;
+    }
+    if (row == kStoreCampaignRow) {   // 0.1.3.339: force the shop open in Campaign
+        const bool on = storeCampaignForce == 0;
+        InterlockedExchange(&storeCampaignForce, on ? 1 : 0);
+        SetStatus(on ? coop_shop::kStatusGood : coop_shop::kStatusInfo, on ? "RIG store forced open in Campaign: press the store key" : "RIG store back to the [Shop] Campaign setting");
+        Line("debug: RIG store in campaign %s", on ? "forced on" : "back to setting");
         return;
     }
     if (row == kLagRow) {
