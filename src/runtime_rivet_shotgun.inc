@@ -1,5 +1,5 @@
 // Dead Space 2 United by Richard Hafer.
-// Rivet Gun alt fire: a charged shotgun (0.1.3.333; coop_plugin.cpp includes this after
+// Rivet Gun alt fire: a charged shotgun (0.1.3.334; coop_plugin.cpp includes this after
 // runtime_detonator_mines.inc; solo and co-op, this machine's own Isaac only).
 //
 // The game's alt fire (RivetGun vtable 0x01B78A78 +0x2FC, 0x010C7E40) sets off the rivets
@@ -13,10 +13,13 @@
 // 0x00DDA530, with an aim of our own instead of 0). The aim is the gun's muzzle transform
 // (vtable +0x2D8, 0x00DB07E0, thiscall(Matrix* out): rows right, up, forward, position, forward
 // already turned to the crosshair) with the whole basis turned by a random angle inside a
-// cone around forward. Each extra rivet costs one shot from the clip (gun+0x39C, spec+0x310).
+// cone around forward. Two pellets go out per rivet spent: the game's own shot is the first
+// pellet of the first rivet, and every second extra pellet pays one shot from the clip
+// (gun+0x39C, spec+0x310).
 //
-// Pellets: kMinPellets for a tap, one more every kStepMs held, at most kMaxPellets, and never
-// more than the clip holds. Releasing aim while charging cancels the shot.
+// Rivets spent: kMinRivets for a tap, one more every kStepMs held, at most kMaxRivets, and never
+// more than the clip holds; each rivet is worth kPelletsPerRivet pellets, every pellet at half
+// damage. Releasing aim while charging cancels the shot.
 namespace rivet_shotgun {
 constexpr uint32_t kRivetVtableRva = 0x1778A78, kFireRva = 0x9D46C0, kRivetFireRva = 0x9DA530, kMuzzleRva = 0x9B07E0;
 constexpr uint32_t kFireSlot = 0x2F8, kMuzzleSlot = 0x2D8;
@@ -24,11 +27,11 @@ constexpr uint32_t kPlayerGun = 0xCEC, kPlayerProxy = 0x68, kProxyFlags = 0x30, 
 constexpr uint32_t kGunSpec = 0xC, kGunClip = 0x39C, kSpecShotCost = 0x310, kRefToEntity = 0x10;
 // spec+0x380: the per-rivet base-damage float the fire routine multiplies into every shot
 // (0xDBA370: owner scale (1.0 default) x spec base x gun+0x3F4 + flat bonuses). Halved while
-// a burst goes out so each of the doubled rivets does half; the original goes back when the
-// burst is out or the 500 ms window lapses without a shot.
+// a burst goes out so every pellet does half; two pellets per rivet keep one rivet's full worth.
+// The original goes back when the burst is out or the 500 ms window lapses without a shot.
 constexpr uint32_t kSpecDamage = 0x380;
 constexpr float kDamageFactor = 0.5f;
-constexpr unsigned kMinPellets = 6, kMaxPellets = 18;
+constexpr unsigned kMinRivets = 3, kMaxRivets = 9, kPelletsPerRivet = 2;
 constexpr DWORD kStepMs = 150, kPendingMs = 500;   // the pressed shot comes within a few frames
 constexpr float kHalfAngleDeg = 6.0f;
 
@@ -36,7 +39,7 @@ bool installed = false;
 // Game thread only (input filter and the Gun::Shoot hook).
 bool charging = false, cancelled = false;
 DWORD chargeStart = 0, pendingUntil = 0;
-unsigned pendingPellets = 0, injectFrames = 0;
+unsigned pendingRivets = 0, injectFrames = 0;
 uint32_t pendingGun = 0, rng = 0x9E3779B9u;
 volatile LONG shots = 0, pellets = 0, short_ = 0, cancels = 0, faults = 0, lastCharged = 0, lastHeldMs = 0;
 
@@ -114,11 +117,11 @@ void PadTick() {
             blankAlt = true;
         } else if (!alt) {
             if (charging && aim) {   // released: the shot
-                unsigned n = kMinPellets + static_cast<unsigned>((now - chargeStart) / kStepMs);
-                if (n > kMaxPellets) n = kMaxPellets;
+                unsigned r = kMinRivets + static_cast<unsigned>((now - chargeStart) / kStepMs);
+                if (r > kMaxRivets) r = kMaxRivets;
                 pendingGun = gun;
-                pendingPellets = n;
-                InterlockedExchange(&lastCharged, LONG(n));
+                pendingRivets = r;
+                InterlockedExchange(&lastCharged, LONG(r));
                 InterlockedExchange(&lastHeldMs, LONG(now - chargeStart));
                 pendingUntil = now + kPendingMs;
                 DamageOpen(gun);
@@ -157,10 +160,11 @@ void Turn(float* v, const float* k, float c, float s) {
     v[0] = r[0]; v[1] = r[1]; v[2] = r[2];
 }
 
-// After every Gun::Shoot: the pending Rivet Gun shot gets its extra rivets.
+// After every Gun::Shoot: the pending Rivet Gun shot gets its extra pellets.
 void AfterShoot(uint32_t gun) {
     if (!pendingGun || gun != pendingGun || static_cast<LONG>(GetTickCount() - pendingUntil) >= 0) return;
-    const unsigned extra = pendingPellets > 1 ? pendingPellets - 1 : 0;
+    const unsigned rivets = pendingRivets;                             // spent, the game's own shot included
+    const unsigned extra = rivets ? kPelletsPerRivet * rivets - 1 : 0;  // pellets past the game's own
     pendingGun = 0;
     InterlockedIncrement(&shots);
     struct HalfDamageGuard { ~HalfDamageGuard() { DamageClose(); } } halfGuard;
@@ -175,10 +179,12 @@ void AfterShoot(uint32_t gun) {
     rng ^= GetTickCount() * 2654435761u;
     const float tanMax = std::tan(kHalfAngleDeg * 3.14159265f / 180.0f);
     for (unsigned i = 0; i < extra; ++i) {
-        int32_t clip = 0;
-        if (!Read(gun + kGunClip, &clip, 4) || clip < static_cast<int32_t>(cost)) { InterlockedIncrement(&short_); break; }
-        clip -= static_cast<int32_t>(cost);
-        if (!WriteBytes(gun + kGunClip, &clip, 4)) break;
+        if (i % kPelletsPerRivet == 1) {   // one pellet of every pair pays for its rivet
+            int32_t clip = 0;
+            if (!Read(gun + kGunClip, &clip, 4) || clip < static_cast<int32_t>(cost)) { InterlockedIncrement(&short_); break; }
+            clip -= static_cast<int32_t>(cost);
+            if (!WriteBytes(gun + kGunClip, &clip, 4)) break;
+        }
         // A direction inside the cone: an even spread over the disc it cuts at one metre.
         const float rad = tanMax * std::sqrt(Random01()), phi = 6.2831853f * Random01();
         const float a = rad * std::cos(phi), bb = rad * std::sin(phi);
@@ -222,8 +228,8 @@ void Install(FILE* log) {
     detonator_mines::afterShoot = AfterShoot;
     coop::rivetShotgunPad = PadTick;
     installed = true;
-    std::fprintf(log, "rivet_shotgun on: aimed alt fire charges %u to %u rivets (+1 per %lu ms), %.1f degree cone\n, each rivet at half damage", kMinPellets, kMaxPellets,
-                 static_cast<unsigned long>(kStepMs), kHalfAngleDeg);
+    std::fprintf(log, "rivet_shotgun on: aimed alt fire spends %u to %u rivets (+1 per %lu ms) as %u pellets per rivet, %.1f degree cone, each pellet at half damage\n",
+                 kMinRivets, kMaxRivets, static_cast<unsigned long>(kStepMs), kPelletsPerRivet, kHalfAngleDeg);
 }
 
 void WriteDiagnostics(FILE* log) {
@@ -232,7 +238,7 @@ void WriteDiagnostics(FILE* log) {
     const LONG sum = shots + pellets + short_ + cancels + faults + lastCharged + lastHeldMs;
     if (sum == last) return;
     last = sum;
-    std::fprintf(log, "rivet_shotgun shots=%ld extra_rivets=%ld clip_short=%ld cancelled=%ld faults=%ld | last charge %ld rivets after %ld ms held\n", shots, pellets,
-                 short_, cancels, faults, lastCharged, lastHeldMs);
+    std::fprintf(log, "rivet_shotgun shots=%ld extra_pellets=%ld clip_short=%ld cancelled=%ld faults=%ld | last charge %ld rivets (%ld pellets) after %ld ms held\n", shots, pellets,
+                 short_, cancels, faults, lastCharged, lastCharged * 2, lastHeldMs);
 }
 }  // namespace rivet_shotgun
