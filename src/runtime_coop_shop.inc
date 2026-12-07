@@ -42,6 +42,7 @@ void SpawnSeen(uint32_t from, uint32_t parent, const uint32_t* guid);
 void TextSeen(uint32_t esp, uint32_t text);
 extern bool on;
 }
+volatile LONG storeCampaignForce = 0;   // the TEST tab's "RIG store in Campaign" row (0.1.3.339): forces the store open on a campaign map; [Shop] Campaign stays the default. Coop scope, not shop's: runtime_coop_debugmenu.inc declares it extern at that scope.
 namespace shop {
 using coop_shop::Item;
 using coop_shop::Kind;
@@ -57,7 +58,6 @@ int32_t NodesOf(uint32_t player) {
 bool deliveryOk = false, gunsOk = false, upgradesOk = false, suitsOk = false;
 int key = 'V';
 bool campaignAllowed = false, duringWaves = false, escapeCloses = true, notices = true, requestStreams = false, intoInventory = true, replaceHeld = true;
-extern volatile LONG storeCampaignForce = 0;   // the TEST tab's "RIG store in Campaign" row (0.1.3.339): forces the store open on a campaign map; [Shop] Campaign stays the default
 int rowsWanted = 10;
 int pauseSeconds = 20, startDelaySeconds = 20;
 uint32_t priceGun[coop_shop::kGunCount]{}, priceAmmo[coop_shop::kGunCount]{}, priceSuitOf[bot::kSuitKinds]{};
