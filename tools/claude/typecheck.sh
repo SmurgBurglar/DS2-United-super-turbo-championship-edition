@@ -3,10 +3,11 @@
 # MSVC-only __try/__except are rewritten in a temp copy. Prints only real errors; no output = clean.
 # Usage (from the repository root): tools/claude/typecheck.sh
 set -u
+export LC_ALL=C LANG=C
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 TMP=$(mktemp -d)
 cp -r "$ROOT/src" "$TMP/src"
-(cd "$TMP/src" && sed -i -E 's/\b__try\b/if (1)/g; s/\b__except\b/else if/g' *.cpp *.inc *.h)
+(cd "$TMP/src" && find . \( -name '*.cpp' -o -name '*.inc' -o -name '*.h' \) -print0 | xargs -0 sed -i -E 's/\b__try\b/if (1)/g; s/\b__except\b/else if/g')
 for f in coop_plugin.cpp observer.cpp; do
   echo "== $f"
   i686-w64-mingw32-g++ -std=c++23 -fsyntax-only -w -fpermissive -fms-extensions \
