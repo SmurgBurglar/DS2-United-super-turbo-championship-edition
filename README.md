@@ -371,20 +371,26 @@ builds `build\DS2United.asi`; `scripts\build_tests.cmd` and the other
 `scripts\build_*_tests.cmd` build the unit tests. `tools\vcvars32.cmd` finds whichever edition is installed. safetyhook
 needs `std::expected`, hence `/std:c++latest`.
 
-`install_ds2united.cmd` does it all for your own game: it builds the plugin, the settings
-window, the merged `DS2United.ini` and (the first time, or with `full`) the Marker Patch
-edition, then copies them into the game folder, the replaced files backed up under
-`DS2United_backup\`. It finds the game in the usual Steam, EA app and Origin folders or asks
-once (kept in `install_path.txt`). Your `plugins\DS2United.ini` is updated, not replaced
-(`tools\update_united_ini.py`): the settings you changed stay, new settings arrive with their
-defaults, and a default the new version changed reaches the settings you had left alone (each
-install's defaults are kept as `DS2United_backup\defaults.ini` to tell them apart). `keepini`
-leaves the file untouched, `freshini` replaces it with the new defaults.
+`update_ds2united.ps1` does it all for your own game in one go: it builds the plugin, the settings
+window, the merged `DS2United.ini` and (the first time, or with `-Full`) the Marker Patch edition,
+places that build in a new release folder under `C:\claude\releases`, installs it into the game
+folder (the replaced files backed up under `DS2United_backup\`), copies the same files to the Steam
+Deck over SSH, and finishes by saying which version each device updated from. It finds the game in
+the usual Steam, EA app and Origin folders or asks once (kept in `install_path.txt`). Your
+`plugins\DS2United.ini` is updated, not replaced (`tools\update_united_ini.py`): the settings you
+changed stay, new settings arrive with their defaults, and a default the new version changed reaches
+the settings you had left alone (each install's defaults are kept as `DS2United_backup\defaults.ini`
+to tell them apart). `-KeepIni` leaves the file untouched, `-FreshIni` replaces it with the new
+defaults.
 
-`update_ds2united.cmd` goes one step further for a new version as a zip: it takes the newest
-`DS2-United-main*.zip` in your Downloads folder (or the zip you name), unpacks it over the
-source folder (`build\`, `.git\` and `install_path.txt` stay as they are) and runs
-`install_ds2united.cmd` with the same options (`keepini`, `freshini`, `full`, a game folder).
+The same script takes a new version as a zip: name `DS2-United-main*.zip`, or let it find the newest
+one in this folder, its parent, the game folder or Downloads — and it only unpacks one over the
+source folder when that zip is newer than what you have building here, so an old download cannot undo
+your work (`build\`, `.git\` and `install_path.txt` stay as they are). The Deck step uses OpenSSH key
+authentication as user `deck`; the address comes from `-DeckHost` or from `deck_host.local` next to
+the script. If the Deck cannot be reached, that step is skipped with a line saying why and the PC
+install still stands. `-SkipDeck` skips it on purpose; `-ReportOnly` builds nothing and only reports
+what both devices run now.
 
 `build_configurator.cmd` builds `DS2UnitedConfig.exe` with the C# compiler
 that ships with Windows (.NET Framework 4), no SDK needed.

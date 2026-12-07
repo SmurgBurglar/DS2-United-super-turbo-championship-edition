@@ -46,8 +46,14 @@ the user as downloads. Never share the user's personal details with external ser
 
 `tools/auto_update.ps1`, scheduled every 10 min by `tools/install_auto_update.cmd` (`off` removes
 it). It checks the GitHub API for a new commit on `auto-update`, skips while deadspace2.exe runs,
-downloads the commit's zip and runs `update_ds2united.cmd "<zip>" merge nolaunch keepzip` (merge
-keeps the user's INI values). Log: `%LOCALAPPDATA%\DS2United\auto_update.log` ("installed <sha>").
+downloads the commit's zip and runs `update_ds2united.ps1 "<zip>" -KeepZip -NoPause`. That script is
+now the only update/install script (it replaced `install_ds2united.cmd`, `update_deck.cmd`/`.ps1`,
+`install_ds2united_pc_and_deck.ps1`, `update_ds2united_nolaunch.cmd`; the `build_*.cmd` scripts are
+unchanged): it builds, puts the build in `C:\claude\releases\DS2-United-<version>`, installs into the
+game folder keeping the user's INI values, copies the same files to the Steam Deck over SSH (address
+in `deck_host.local`; skipped with a line saying why when the Deck cannot be reached) and reports
+which version each device updated from (each install records that in `<game>\DS2United_backup\installed_version.txt`,
+with `plugins\DS2UnitedLastRun.txt` as the fallback). Log: `%LOCALAPPDATA%\DS2United\auto_update.log` ("installed <sha>").
 Cloud sessions can't reach the user's PC folders (the PC does not offer them); this is the way in.
 
 ## Where things are

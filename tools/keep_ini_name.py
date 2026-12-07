@@ -2,9 +2,9 @@
 
     python tools/keep_ini_name.py OLD.ini NEW.ini OUT.ini
 
-A fresh install (install_ds2united.cmd freshini, the updater's default) replaces the settings
-with the new defaults; the name the player typed at the name prompt stays. Without an old file,
-or no name in it, OUT is NEW as it is.
+A fresh install (update_ds2united.ps1 -FreshIni) replaces the settings with the new defaults; the
+name the player typed at the name prompt stays. Without an old file, or no name in it, OUT is NEW as
+it is.
 """
 import re
 import sys

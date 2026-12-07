@@ -2,10 +2,12 @@
 # tools\install_auto_update.cmd makes (every 10 minutes); safe to run by hand too.
 #
 # When the update branch on GitHub has a new commit and Dead Space 2 is not running, it downloads
-# that branch as a zip and runs update_ds2united.cmd on it with "merge" (your DS2United.ini kept,
-# new settings added), "nolaunch" (the game is not started) and "keepzip" (it removes the zip
-# itself). The commit it installed is kept in %LOCALAPPDATA%\DS2United\auto_update.txt; a log of
-# every run in auto_update.log next to it. Nothing happens while the game, or an update, runs.
+# that branch as a zip and runs update_ds2united.ps1 on it: your DS2United.ini kept (that script's
+# default), the game not started, and the zip removed here. That one script builds, puts the build in
+# C:\claude\releases, installs it into the game folder and onto the Steam Deck over SSH (skipped when
+# the Deck cannot be reached) and reports which version each device updated from. The commit it
+# installed is kept in %LOCALAPPDATA%\DS2United\auto_update.txt; a log of every run in auto_update.log
+# next to it. Nothing happens while the game, or an update, runs.
 param(
     [string]$Repo = "SmurgBurglar/DS2-United-super-turbo-championship-edition",
     [string]$Branch = "auto-update"
@@ -42,13 +44,16 @@ try {
     if (Get-Process -Name "deadspace2" -ErrorAction SilentlyContinue) { Log "the game started meanwhile: next time"; Remove-Item $zip -Force; exit 0 }
 
     # the updater next to this script's folder (tools\..), the source folder
-    $updater = Join-Path (Split-Path -Parent $PSScriptRoot) "update_ds2united.cmd"
-    if (-not (Test-Path $updater)) { Log "no update_ds2united.cmd at $updater"; exit 1 }
-    # straight through in this run: no pause at the end (NOPAUSE), no second console window
-    # (DS2U_WINDOWED: the updater would start itself again and this wait would end at once)
-    $env:NOPAUSE = "1"
-    $env:DS2U_WINDOWED = "1"
-    $p = Start-Process -FilePath $env:ComSpec -ArgumentList "/c", "`"`"$updater`" `"$zip`" merge nolaunch keepzip`"" -Wait -PassThru -WindowStyle Minimized
+    $updater = Join-Path (Split-Path -Parent $PSScriptRoot) "update_ds2united.ps1"
+    if (-not (Test-Path $updater)) { Log "no update_ds2united.ps1 at $updater"; exit 1 }
+    # straight through in this run: -NoPause so it does not wait for a key, and no -Launch so the
+    # game stays closed. Your settings are kept (the script's default) and -KeepZip leaves the zip
+    # to be removed here.
+    $powershell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+    if (-not (Test-Path $powershell)) { $powershell = "powershell.exe" }
+    $p = Start-Process -FilePath $powershell `
+        -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$updater`"", "`"$zip`"", "-KeepZip", "-NoPause") `
+        -Wait -PassThru -WindowStyle Minimized
     Remove-Item $zip -Force -ErrorAction SilentlyContinue
     if ($p.ExitCode -eq 0) {
         Set-Content -Path $shaFile -Value $sha
