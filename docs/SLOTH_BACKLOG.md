@@ -50,11 +50,14 @@ when the buff has < ~3 s left, oscillate the element alpha (or +0x8C colour) eac
 instead of the current steady fade. Type-check + in-game test needed.
 
 ## 5. Stagger immunity while Berserk
-STATUS: PLAN (medium). kBerserk exists (src/survival_buffs.h: 8x melee, 0.1.3.x;
-runtime_coop_focus.inc already gates "Berserk takes the aim away"). PLAN: find where a
-stagger/stumble is applied to the player (instrument runtime_coop_hits.inc / the hit
-protocol) and skip it while the local player has kBerserk active. Needs a probe session
-to find the stagger write site, then a one-line gate.
+STATUS: BLOCKED (needs the user's machine). The probe is wired (buffs::ProbeHit from
+runtime_coop_hits.inc:722 dumps 0xC0 of DamageData for the first 12 hits on Isaac and 12
+of his melee while Berserk runs). DS2_UI_NOTES.md:430 has the DamageData layout (+0x50
+amount, +0x58 body part, +0x94 inflictor flags) and says stagger is data-driven
+(playerPainStateTable / fullBodyPain / upperBodyPain, no single hit flag). NecroPlayer::
+ShouldProcessDamage (0xC71A60) gates HandleDamage AND RespondToDamage together, so it
+can't give stagger-only immunity. Next session: play with Berserk on, read
+DS2United.log "stagger probe" dumps, find the pain field, gate it in the hits hook.
 
 ## 6. DS3 four-limb slasher rush animation
 STATUS: PLAN (large, asset work). Tools exist: C:\claude\dsTools has "Dead Space 3"
@@ -148,8 +151,8 @@ change description; versions are embedded in the messages).
 ---
 
 ### Suggested order of implementation (each = one version bump + typecheck + test + push)
-1. #14 TEST-tab campaign store (small, reuses existing flag)
-2. #4 buff marker flash (self-contained, visual)
+1. #14 TEST-tab campaign store (small, reuses existing flag) - DONE a153e12 (0.1.3.339)
+2. #4 buff marker flash (self-contained, visual) - DONE 9b57bfd (0.1.3.339)
 3. #11 line-gun mine arm delay + damaging lasers (extends 0.1.3.329-332 work)
 4. #13 debug-tab access grants (uses existing claim sync)
 5. #8 resolution row Q/R + LB/RB (extends settings work)
