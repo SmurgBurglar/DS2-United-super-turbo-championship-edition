@@ -31,8 +31,8 @@ constexpr uint32_t kGunSpec = 0xC, kGunClip = 0x39C, kSpecShotCost = 0x310, kRef
 // The original goes back when the burst is out or the 500 ms window lapses without a shot.
 constexpr uint32_t kSpecDamage = 0x380;
 constexpr float kDamageFactor = 0.5f;
-constexpr unsigned kMinRivets = 3, kMaxRivets = 9, kPelletsPerRivet = 2;
-constexpr DWORD kStepMs = 150, kPendingMs = 500;   // the pressed shot comes within a few frames
+constexpr unsigned kMinRivets = 3, kMaxRivets = 5, kPelletsPerRivet = 2;   // 0.1.3.337: max 9 -> 5
+constexpr DWORD kStepMs = 500, kPendingMs = 500;   // 0.1.3.337: one more rivet every 0.5 s held (was 150 ms); the pressed shot comes within a few frames
 constexpr float kHalfAngleDeg = 6.0f;
 
 bool installed = false;
