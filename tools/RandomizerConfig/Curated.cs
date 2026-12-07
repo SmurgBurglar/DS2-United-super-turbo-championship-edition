@@ -997,10 +997,8 @@ namespace DS2CoopConfig
                 "Unlocks the collector's edition, Dr Pepper, viral and developer suits."));
             add(B(Multiplayer, "Loadout", "RivetGun", 1, "Rivet Gun",
                 "Unlocks the Rivet Gun."));
-            add(C(Multiplayer, "Loadout", "RivetStasisMs", 400, 0, 2000, "Rivet Gun Stasis (ms)",
-                "Slows enemies to half speed on your Rivet Gun hits. 0 disables it. In single-player story the Rivet Gun bench's new Special upgrade must be filled first; elsewhere this setting alone drives it."));
             add(B(Multiplayer, "Loadout", "RivetFullAuto", 1, "Rivet Gun full auto",
-                "Hold the Rivet Gun's trigger and it keeps firing. Only while the gun is in hand; Super Kinesis' carry still wins. In single-player story it comes with the Rivet Gun bench's Special upgrade (the same cell as the stasis); elsewhere this setting alone drives it."));
+                "Hold the Rivet Gun's trigger and it keeps firing. Only while the gun is in hand; Super Kinesis' carry still wins. In single-player story it is the Rivet Gun bench's Special upgrade (fill that cell first); elsewhere this setting alone drives it."));
             add(C(Multiplayer, "Loadout", "RivetFullAutoMs", 120, 60, 400, "Rivet full-auto rate (ms)",
                 "How often a fresh press is made while the trigger is held. Lower fires faster."));
             add(B(Multiplayer, "Loadout", "LineGunMineLasers", 1, "Line Gun mine lasers",

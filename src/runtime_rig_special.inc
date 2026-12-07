@@ -2,8 +2,8 @@
 // Retail UpgradeTree: append before the engine builds directional navigation.
 // The engine owns the allocation, fill state, node cost, reset and serialization.
 // Three trees carry an appended "Special" cell in single-player story: the RIG
-// (permanent Super Kinesis once filled), the RivetGun (its hits slow enemies for
-// [Loadout] RivetStasisMs) and the LineGun (laser links between its placed mines,
+// (permanent Super Kinesis once filled), the RivetGun (full-auto, [Loadout]
+// RivetFullAuto; the hit stasis was removed in 0.1.3.332) and the LineGun (laser links between its placed mines,
 // runtime_coop_linegun.inc). Every bail-out path logs, so a slot missing in game
 // is traceable in DS2United.log.
 namespace rigSpecial {
@@ -325,8 +325,8 @@ void Tick(DWORD now) {
     checked = now;
     Scan(&rigKey, &owned, rigState, "RIG SPECIAL", "Super Kinesis active",
          "Super Kinesis: fill SP after lower-right Damage", survival_buffs::Color(survival_buffs::kSuperKinesis));
-    Scan(&rivetKey, &rivetOwned, rivetState, "RIVET SPECIAL", "Rivet Stasis + full auto active",
-         "Rivet Stasis + full auto: fill SP at the final rivet upgrade", survival_buffs::Color(survival_buffs::kSuperKinesis));
+    Scan(&rivetKey, &rivetOwned, rivetState, "RIVET SPECIAL", "Rivet Gun full auto active",
+         "Rivet full auto: fill SP at the final rivet upgrade", survival_buffs::Color(survival_buffs::kSuperKinesis));
     Scan(&lineKey, &lineOwned, lineState, "LINE LASERS", "Mine lasers active",
          "Line Lasers: fill SP at the final line gun upgrade", survival_buffs::Color(survival_buffs::kSuperKinesis));
 }

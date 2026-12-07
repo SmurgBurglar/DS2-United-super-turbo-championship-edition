@@ -732,12 +732,10 @@ __declspec(noinline) bool HealthDamageThunk(safetyhook::InlineHook& hook, void* 
     }
     const bool limbProbe = !healthDepth && &hook == &damageHookDhc && gameThread && !laterCount;
     if (limbProbe) LimbProbe(object, damage, false);
-    const uint32_t rivetTarget = gameThread && !healthDepth ? rivet::Target(damage, object) : 0;
     ++healthDepth;
     const bool handled = hook.thiscall<bool>(component, damage);
     --healthDepth;
     if (handled && deadEyeLimb) perks::deadeye::LimbHit();
-    if (handled && rivetTarget) rivet::Slow(rivetTarget, object);
     if (scaled) {
         float less = 0.0f;
         Read(reinterpret_cast<uintptr_t>(damage) + 0x50, &less, 4);
