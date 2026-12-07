@@ -975,6 +975,7 @@ bool __cdecl OnInputFilter() {
     if (streams::curtain::HoldsInput()) { InterlockedIncrement(&inputBlockedFrames); return true; }
     rivet::PadTick();   // Rivet Gun full-auto: blank the fire bit for a frame while held (runtime_coop_rivet.inc)
     if (detonatorPad) detonatorPad();   // Detonator: aimed alt fire becomes a primary press (runtime_detonator_mines.inc)
+    if (rivetShotgunPad) rivetShotgunPad();   // Rivet Gun: aimed alt fire charges a shotgun blast (runtime_rivet_shotgun.inc)
     player_controls::QuickTurnInput();
     return filterHook.ccall<bool>();
 }
