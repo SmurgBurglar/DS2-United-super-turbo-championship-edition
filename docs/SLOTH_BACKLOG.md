@@ -43,11 +43,9 @@ stream replacement; needs disassembly of the font loader to confirm how the game
 the face. Investigation task, no repo change until the GUIDs are known.
 
 ## 4. Buff markers flash before disappearing
-STATUS: PLAN (small-medium). Markers are the beacon code in src/runtime_coop_buffs.inc
-(0.185: main-menu Marker; per-frame alpha/glow already written around line 5809; the
-effect element's RGBA sits at +0x8C per the fxprobe notes). PLAN: in the marker tick,
-when the buff has < ~3 s left, oscillate the element alpha (or +0x8C colour) each frame
-instead of the current steady fade. Type-check + in-game test needed.
+STATUS: DONE (0.1.3.339, 9b57bfd). Each machine tracks when it first saw a beacon drop;
+in the last seconds ([Buffs] BeaconFlashSeconds, default 5) the drawn beacon's colour and
+the Marker's glow + alpha pulse at ~3 Hz. Wire untouched, so old partners degrade fine.
 
 ## 5. Stagger immunity while Berserk
 STATUS: BLOCKED (needs the user's machine). The probe is wired (buffs::ProbeHit from
@@ -120,10 +118,9 @@ per-peer grant replicated like the panel claims; tab actions check the grant for
 calling peer. The host is the only one who can toggle grants.
 
 ## 14. TEST tab: enable the RIG store in campaign
-STATUS: PLAN (small). The INI already has `[Store] Campaign=0` ("1 = also in the
-campaign, not only on a multiplayer map", DS2United.ini line ~1409). PLAN: add a TEST
-tab row mirroring the rivet/lineLasers force rows (runtime_coop_debugmenu.inc lines
-207-208 pattern) that flips the same runtime flag; INI stays the default.
+STATUS: DONE (0.1.3.339, a153e12). TEST-tab row forces the shop open on campaign maps
+(storeCampaignForce); the INI [Store] Campaign default is untouched. Two build fixes
+followed (00e92dc, cf2531d = 0.1.3.340/341).
 
 ## 15. Melee weapons via .dat/.str (investigation)
 STATUS: INVESTIGATED -> mostly NO, reskins YES. The package/.str pipeline (build_variants.
