@@ -267,6 +267,7 @@ bool g_selfDrive = false;
 #include "runtime_coop.inc"
 #include "runtime_coop_uniform.inc"
 #include "runtime_detonator_mines.inc"
+#include "runtime_rivet_shotgun.inc"
 
 // Frame tick: the periodic game-thread call the co-op modules need.
 safetyhook::InlineHook tickHook;
@@ -274,6 +275,7 @@ volatile LONG frames = 0;
 
 void __cdecl OnFrameTick() {
     InterlockedIncrement(&frames);
+    InterlockedIncrement(&coop::padFrame);   // the pad hooks read the live buttons once per frame
     coop::Poll();                       // session, transports, player registration
     if (g_uniformPoll) g_uniformPoll();  // ghost uniforms, on the game thread
     detonator_mines::Tick();            // alt-fired mines: a necromorph within 3 m sets one off
@@ -316,6 +318,7 @@ DWORD WINAPI Diagnostics(LPVOID) {
         if (coop::installed) coop::WriteDiagnostics(logFile);
         coop_uniform::WriteDiagnostics(logFile);
         detonator_mines::WriteDiagnostics(logFile);
+        rivet_shotgun::WriteDiagnostics(logFile);
         static LONG lastKernelWrites = -1;
         const LONG kernelWrites = InterlockedCompareExchange(&writesKernel, 0, 0);
         if (kernelWrites != lastKernelWrites) {
@@ -482,6 +485,7 @@ DWORD WINAPI Start(LPVOID) {
                               "local-game-player hook, throttled to ~16 ms)\n");
     }
     detonator_mines::Install(logFile);
+    rivet_shotgun::Install(logFile);   // needs the Gun::Shoot hook detonator_mines puts in
     coop::Install(logFile, ini);
     coop_uniform::Install(logFile, ini);
     coop::FinalizeNPCSetup(logFile);

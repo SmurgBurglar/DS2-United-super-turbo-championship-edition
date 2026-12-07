@@ -361,12 +361,16 @@ bool TagProjectile(uint32_t gun, uint32_t before) {
     return false;
 }
 
+// Called after every Gun::Shoot (runtime_rivet_shotgun.inc hangs its charged shot here).
+void (*afterShoot)(uint32_t gun) = nullptr;
+
 // Gun::Shoot for every gun: a pending Detonator's shot becomes a proximity mine.
 void __fastcall OnShoot(uint32_t gun, void*, int arg) {
     const bool mine = pendingGun && gun == pendingGun && static_cast<LONG>(GetTickCount() - pendingUntil) < 0;
     uint32_t ref = 0;
     const uint32_t before = mine && Read(gun + kGunProjectile, &ref, 4) ? Deref(ref) : 0;
     shootHook.thiscall<void>(reinterpret_cast<void*>(gun), arg);
+    if (afterShoot) afterShoot(gun);
     if (!mine) return;
     pendingGun = 0;
     InterlockedIncrement(&altShots);
@@ -374,9 +378,23 @@ void __fastcall OnShoot(uint32_t gun, void*, int arg) {
     else InterlockedIncrement(&untagged);
 }
 
+// The input filter runs several times a frame and, after the first, reads back our own write
+// (alt cleared, fire set): the live buttons are only read once per frame (coop::padFrame, or
+// every 50 ms when the frame tick could not be hooked); the other calls re-apply the same change.
+bool NewPadFrame(LONG& lastFrame, DWORD& lastAt) {
+    const LONG f = InterlockedCompareExchange(&coop::padFrame, 0, 0);
+    const DWORD now = GetTickCount();
+    if (f == lastFrame && now - lastAt < 50) return false;
+    lastFrame = f;
+    lastAt = now;
+    return true;
+}
+
 // Input filter, game thread: while our Isaac aims the Detonator, alt fire is pressed as fire.
 void PadTick() {
-    static bool prevAlt = false, prevFire = false;
+    static bool prevAlt = false, prevFire = false, remapNow = false;
+    static LONG lastFrame = -1;
+    static DWORD lastAt = 0;
     const uint32_t me = coop::LocalCampaignPlayer();
     uint32_t ref = 0, gun = 0, vtable = 0, controller = ~0u, dm = 0, proxy = 0, flags = 0;
     uint16_t b = 0;
@@ -385,17 +403,22 @@ void PadTick() {
                     !(Read(me + kPlayerProxy, &proxy, 4) && proxy && Read(proxy + kProxyFlags, &flags, 4) && (flags & kProxyGhost)) &&
                     Read(me + kPlayerController, &controller, 4) && controller < 16 && Read(base + coop::bot::kDeviceManagerRva, &dm, 4) && dm &&
                     Read((slot = dm + coop::bot::kPadBase + controller * coop::bot::kPadSize) + 0x10, &b, 2);
-    if (!ok) { prevAlt = prevFire = false; return; }
-    const bool aim = (b & coop::bot::kAim) != 0, alt = aim && (b & coop::bot::kAltFire), fire = (b & coop::bot::kFire) != 0;
-    const DWORD now = GetTickCount();
-    if (fire && !prevFire && !alt) pendingGun = 0;   // a real primary press: an ordinary mine
-    prevFire = fire;
-    if (!alt) { prevAlt = false; return; }
-    if (!prevAlt && !fire) InterlockedIncrement(&remapped);
-    if (!fire) { pendingGun = gun; pendingUntil = now + kPendingMs; }   // held alt keeps its shots proximity
-    prevAlt = true;
+    if (!ok) { prevAlt = prevFire = remapNow = false; return; }
+    if (NewPadFrame(lastFrame, lastAt)) {   // the live buttons
+        const bool aim = (b & coop::bot::kAim) != 0, alt = aim && (b & coop::bot::kAltFire), fire = (b & coop::bot::kFire) != 0;
+        const DWORD now = GetTickCount();
+        if (fire && !prevFire && !alt) pendingGun = 0;   // a real primary press: an ordinary mine
+        prevFire = fire && !alt;
+        remapNow = alt;
+        if (alt) {
+            if (!prevAlt && !fire) InterlockedIncrement(&remapped);
+            if (!fire) { pendingGun = gun; pendingUntil = now + kPendingMs; }   // held alt keeps its shots proximity
+        }
+        prevAlt = alt;
+    }
+    if (!remapNow) return;
     const uint16_t pressed = static_cast<uint16_t>((b & ~coop::bot::kAltFire) | coop::bot::kFire);
-    WriteBytes(slot + 0x10, &pressed, 2);
+    if (pressed != b) WriteBytes(slot + 0x10, &pressed, 2);
 }
 
 void __fastcall OnAltEvent(uint32_t state, void*) {
