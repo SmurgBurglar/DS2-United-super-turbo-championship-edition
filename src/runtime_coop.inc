@@ -1047,6 +1047,7 @@ const char* PickName();
 // Power-up drops (runtime_coop_buffs.inc): the survival channel hands their packets over.
 namespace buffs { void OnRemoteMarks(const survival_buffs::MarksWire& w); void Activate(int buff, int ms, bool remote, int target); bool Shielded(); bool AimBlocked();
                   int MarksNow(float (*xyz)[3], uint8_t* kinds, int max); bool BeaconShownAt(const float* xyz); extern volatile LONG shieldHits, aimMuted;
+                  bool SeenExpiring(const float* xyz, uint8_t buff, DWORD now);   // 0.1.3.339: the beacon's drop is about to go (the flash)
                   void OnHit(const void* damage, uint32_t component, float before, float after); }
 namespace buffs { void ShowBox(const char* title, const char* body, const char* footer, DWORD ms); void OnStats(const coop_killstats::StatsPacket& p); bool CheatToggle(int b); bool CheatHeld(int b); }
 namespace chat { void OnPacket(const coop_chat::Packet& p); }   // runtime_coop_chat.inc   // runtime_coop_buffs.inc: the game's tutorial box ([Buffs] TutorialBox)

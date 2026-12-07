@@ -14,6 +14,39 @@ namespace buffs {
 survival_buffs::Active active;
 survival_buffs::MarksWire marksNow;
 DWORD marksAt = 0;
+// 0.1.3.339 (the user: "make the buff markers flash before dissapeering"): every machine keeps the
+// time each beacon has stood (first seen, by position + kind); once the drop's life ([Buffs]
+// LifeSeconds, the director's own setting, default 30 s) minus [Buffs] BeaconFlashSeconds has run,
+// the beacon flashes (the drawn mark's colour and the Marker's glow). The wire is untouched, so an
+// old partner simply never sees the flash.
+DWORD markLifeMs = 30000, markFlashMs = 5000;
+struct MarkSeen { float pos[3]; uint8_t buff; DWORD first; bool used; };
+MarkSeen markSeen[survival_buffs::kMaxDrops]{};
+void TrackSeen(const survival_buffs::MarksWire& w, DWORD now) {
+    MarkSeen next[survival_buffs::kMaxDrops]{};
+    int n = 0;
+    for (unsigned i = 0; i < w.count && n < static_cast<int>(survival_buffs::kMaxDrops); ++i) {
+        float pos[3];
+        std::memcpy(pos, w.items[i].pos, sizeof(pos));
+        const uint8_t buff = w.items[i].buff;
+        bool keep = false;
+        for (const MarkSeen& s : markSeen)
+            if (s.used && s.buff == buff && std::fabs(s.pos[0] - pos[0]) < 0.05f && std::fabs(s.pos[1] - pos[1]) < 0.05f && std::fabs(s.pos[2] - pos[2]) < 0.05f) {
+                next[n++] = MarkSeen{ {pos[0], pos[1], pos[2]}, buff, s.first, true };
+                keep = true;
+                break;
+            }
+        if (!keep) next[n++] = MarkSeen{ {pos[0], pos[1], pos[2]}, buff, now, true };
+    }
+    for (int i = 0; i < static_cast<int>(survival_buffs::kMaxDrops); ++i) markSeen[i] = i < n ? next[i] : MarkSeen{};
+}
+bool SeenExpiring(const float* xyz, uint8_t buff, DWORD now) {
+    if (!markLifeMs || markFlashMs >= markLifeMs || !xyz) return false;
+    for (const MarkSeen& s : markSeen)
+        if (s.used && s.buff == buff && std::fabs(s.pos[0] - xyz[0]) < 0.05f && std::fabs(s.pos[1] - xyz[1]) < 0.05f && std::fabs(s.pos[2] - xyz[2]) < 0.05f)
+            return now - s.first + markFlashMs >= markLifeMs;
+    return false;
+}
 SRWLOCK lock = SRWLOCK_INIT;
 volatile LONG ammoAsks = 0, activations = 0, remoteActivations = 0, marksSets = 0, remoteMarks = 0, shieldHits = 0, aimMuted = 0, hookMissing = 0;
 bool endShown[survival_buffs::kBuffEnd]{};
@@ -157,6 +190,7 @@ void StoreMarks(const survival_buffs::MarksWire& w) {
     AcquireSRWLockExclusive(&lock);
     marksNow = w;
     marksAt = Stamp(GetTickCount());
+    TrackSeen(w, GetTickCount());   // 0.1.3.339: the flash-before-expiry ages
     ReleaseSRWLockExclusive(&lock);
 }
 // The host's or a solo director, every tick: its drops. Shown here and sent to the partners.
@@ -1457,6 +1491,10 @@ void OnTextFx(safetyhook::Context& ctx) {
 std::string settingsFile;
 FILETIME settingsWritten{};
 void ReadSettings(const std::string& file) {
+    // 0.1.3.339: the beacon flash: the drop's life (the director's own [Buffs] LifeSeconds) and how
+    // long before it goes the beacon flashes
+    markLifeMs = static_cast<unsigned>(GetPrivateProfileIntA("Buffs", "LifeSeconds", 30, file.c_str())) * 1000u;
+    markFlashMs = static_cast<unsigned>(GetPrivateProfileIntA("Buffs", "BeaconFlashSeconds", 5, file.c_str())) * 1000u;
     timerBars = GetPrivateProfileIntA("Buffs", "TimerBars", 0, file.c_str()) != 0;
     cannonInHand = GetPrivateProfileIntA("Buffs", "CannonInHand", 1, file.c_str()) != 0;
     {
@@ -5758,10 +5796,12 @@ void ReleaseAll(const char* why) {
     handle = 0;
     locked = false;
 }
-void Tint(Beacon& b) {
+void Tint(Beacon& b, float mul = 1.0f) {   // 0.1.3.339: mul dims the glow while the drop flashes
     if (!b.glow.slot) return;
+    if (mul < 0.15f) mul = 0.15f;
+    if (mul > 1.0f) mul = 1.0f;
     const uint32_t c = survival_buffs::Color(b.buff);
-    const float rgba[4] = {static_cast<float>((c >> 16) & 255) / 255.0f, static_cast<float>((c >> 8) & 255) / 255.0f, static_cast<float>(c & 255) / 255.0f, 1.0f};
+    const float rgba[4] = {static_cast<float>((c >> 16) & 255) / 255.0f * mul, static_cast<float>((c >> 8) & 255) / 255.0f * mul, static_cast<float>(c & 255) / 255.0f * mul, mul};
     float was[4]{};   // 0.203: only a colour is overwritten
     if (Read(b.glow.slot + limbglow::kTint, was, sizeof(was)) && was[3] > 0.05f && was[3] <= 4.0f && was[0] >= 0.0f && was[0] <= 4.0f && was[1] >= 0.0f &&
         was[1] <= 4.0f && was[2] >= 0.0f && was[2] <= 4.0f)
@@ -5849,7 +5889,15 @@ void Tick(DWORD now) {
         }
         if (hit) {
             hit->seen = true;
-            if (now - hit->tintAt >= 1000) { hit->tintAt = now; Tint(*hit); phasing::SetAlpha(hit->entity, alpha); }
+            // 0.1.3.339 (the user: "make the buff markers flash before dissapeering"): while the drop
+            // is about to go, the Marker and its glow pulse (~3 Hz) instead of standing steady
+            const bool expiring = SeenExpiring(hit->pos, hit->buff, now);
+            const float pulse = expiring ? 0.2f + 0.8f * (0.5f + 0.5f * std::sin(now * 0.02f)) : 1.0f;
+            if (now - hit->tintAt >= (expiring ? 60 : 1000)) {
+                hit->tintAt = now;
+                Tint(*hit, pulse);
+                phasing::SetAlpha(hit->entity, alpha * pulse);
+            }
         }
     }
     for (Beacon& b : beacons)

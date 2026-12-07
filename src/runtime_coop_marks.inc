@@ -469,7 +469,14 @@ void Tick(DWORD now) {
             // 0.185: a drop shown as the menu Marker (buffs::beacon) keeps only its name, over the Marker
             const bool marker = buffs::BeaconShownAt(xyz[i]);
             float at[3] = {xyz[i][0], xyz[i][1] + (marker ? 2.2f : 0.0f), xyz[i][2]};
-            if (overlay::Mark* m = add(at, survival_buffs::Color(kinds[i]), marker ? overlay::kMarkName : overlay::kMarkBuff))
+            uint32_t col = survival_buffs::Color(kinds[i]);
+            // 0.1.3.339 (the user: "make the buff markers flash before dissapeering"): the beacon
+            // flashes while its drop is about to go (the ages live in runtime_coop_buffs.inc)
+            if (!marker && buffs::SeenExpiring(xyz[i], kinds[i], now)) {
+                const float pulse = 0.25f + 0.75f * (0.5f + 0.5f * std::sin(now * 0.02f));
+                col = (static_cast<unsigned>(((col >> 16) & 255) * pulse) << 16) | (static_cast<unsigned>(((col >> 8) & 255) * pulse) << 8) | static_cast<unsigned>((col & 255) * pulse);
+            }
+            if (overlay::Mark* m = add(at, col, marker ? overlay::kMarkName : overlay::kMarkBuff))
                 std::snprintf(m->text, sizeof(m->text), "%s", survival_buffs::Name(kinds[i]));
         }
     }
