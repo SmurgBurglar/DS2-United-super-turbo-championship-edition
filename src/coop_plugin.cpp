@@ -266,6 +266,7 @@ bool g_selfDrive = false;
 
 #include "runtime_coop.inc"
 #include "runtime_coop_uniform.inc"
+#include "runtime_detonator_mines.inc"
 
 // Frame tick: the periodic game-thread call the co-op modules need.
 safetyhook::InlineHook tickHook;
@@ -275,6 +276,7 @@ void __cdecl OnFrameTick() {
     InterlockedIncrement(&frames);
     coop::Poll();                       // session, transports, player registration
     if (g_uniformPoll) g_uniformPoll();  // ghost uniforms, on the game thread
+    detonator_mines::Tick();            // alt-fired mines: a necromorph within 3 m sets one off
     tickHook.call<void>();
 }
 
@@ -313,6 +315,7 @@ DWORD WINAPI Diagnostics(LPVOID) {
         if (!logFile) continue;
         if (coop::installed) coop::WriteDiagnostics(logFile);
         coop_uniform::WriteDiagnostics(logFile);
+        detonator_mines::WriteDiagnostics(logFile);
         static LONG lastKernelWrites = -1;
         const LONG kernelWrites = InterlockedCompareExchange(&writesKernel, 0, 0);
         if (kernelWrites != lastKernelWrites) {
@@ -478,6 +481,7 @@ DWORD WINAPI Start(LPVOID) {
         std::fprintf(logFile, "coop_plugin self_drive=1 (periodic work runs from the "
                               "local-game-player hook, throttled to ~16 ms)\n");
     }
+    detonator_mines::Install(logFile);
     coop::Install(logFile, ini);
     coop_uniform::Install(logFile, ini);
     coop::FinalizeNPCSetup(logFile);

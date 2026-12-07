@@ -974,6 +974,7 @@ bool __cdecl OnInputFilter() {
     // the curtain after a level start or restart holds the pad too (runtime_coop_streams.inc)
     if (streams::curtain::HoldsInput()) { InterlockedIncrement(&inputBlockedFrames); return true; }
     rivet::PadTick();   // Rivet Gun full-auto: blank the fire bit for a frame while held (runtime_coop_rivet.inc)
+    if (detonatorPad) detonatorPad();   // Detonator: aimed alt fire becomes a primary press (runtime_detonator_mines.inc)
     player_controls::QuickTurnInput();
     return filterHook.ccall<bool>();
 }

@@ -1393,7 +1393,7 @@ void RowText(int row, uint32_t player, coop_shop::Row& r, char* detail, size_t d
         std::snprintf(r.label, sizeof(r.label), "Line Gun mine lasers");
         std::snprintf(r.right, sizeof(r.right), "%s", !buffs::lineLasers::mineVtableRva ? "LEARNING" : buffs::lineLasers::force ? "FORCED" : "AUTO");
         if (!player) r.style = coop_shop::kRowUnavailable;
-        std::snprintf(detail, detailSize, "Place two Line Gun mines: glowing dots link them. The first run learns the mine class (log 'linegun', file DS2LineGunMine.txt). Press to show them without the bench Special.");
+        std::snprintf(detail, detailSize, "Place two Line Gun mines: glowing dots link them. The first alt fire with the Line Gun learns the mine class (log 'linegun', file DS2LineGunMine.txt). Press to show them without the bench Special.");
         return;
     }
     if (row == kLagRow) {

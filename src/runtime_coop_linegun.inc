@@ -2,19 +2,17 @@
 // Line Gun bench Special upgrade (0.1.3.329; runtime_rig_special.inc appends the cell): once it is
 // filled in single-player story, glowing dots link each placed Line Gun mine to its nearest other
 // mine, so a laid line reads as one laser ([Loadout] LineGunMineLasers).
-// The class of a placed mine is not known up front. While Isaac holds the Line Gun we watch for new
-// SimManager objects that appear within 3 s of an alt-fire press near him and stay put for 1.6 s;
-// that class is saved to DS2LineGunMine.txt next to DS2United.ini (the cyst mine probe's way, 0.1.3.240)
+// The class of a placed mine is read off the Line Gun itself (0.1.3.332): its alt fire keeps the object
+// it just fired at gun+0x374. The class is saved to DS2LineGunMine.txt next to DS2United.ini ("v2 <rva>")
 // and reused from then on. The global list of placed mines the Detonator reads (base+0x1C976B8,
-// 64 slots x 0xC, count at base+0x1C979B8; runtime_coop_bot.inc only ever reads the count) is probed
-// too: if its entries share that class it counts as a second source. Everything logs with "linegun".
+// 64 slots x 0xC, count at base+0x1C979B8) is a second source when its entries share that class.
+// Everything logs with "linegun".
 namespace lineLasers {
 constexpr uint32_t kLineGunVtableRva = 0x17511B8;   // runtime_coop_bot.inc: the Line Gun's gun class
 constexpr uint32_t kMineListRva = 0x1C976B8, kMineCountRva = 0x1C979B8;
 constexpr unsigned kMaxMines = 12, kMaxSegs = 12, kMaxDots = 96, kBuildPerTick = 24;
 constexpr float kRange = 45.0f;        // metres from Isaac: mines further than this are not linked
 constexpr float kLinkRange = 20.0f;    // a mine links to its nearest neighbour only within this
-constexpr float kWatchRadius = 15.0f;  // discovery: new objects this close to Isaac are watched
 
 bool enabled = true;
 volatile LONG force = 0;   // the TEST tab shows the lasers even without the bench Special filled
@@ -29,14 +27,6 @@ void Line(const char* format, ...) {
     std::vsnprintf(buffer, sizeof(buffer), format, args);
     va_end(args);
     gate::Event("linegun: %s", buffer);
-}
-
-// Isaac's own pad record (his controller index, Player +0x41C; runtime_coop_bot.inc).
-uint32_t PadSlot() {
-    const uint32_t me = LocalCampaignPlayer();
-    uint32_t dm = 0, controller = ~0u;
-    if (!me || !Read(me + 0x41C, &controller, 4) || controller >= 16 || !Read(base + bot::kDeviceManagerRva, &dm, 4) || !dm) return 0;
-    return dm + bot::kPadBase + controller * bot::kPadSize;
 }
 
 // The gun in his hands right now (Player+0xCEC holds a reference; the object is value - 0x10).
@@ -67,106 +57,37 @@ template <typename F> void EachObject(F f) {
 }
 
 // --- discovery: which class is a placed Line Gun mine? ---
-constexpr unsigned kMaxWatch = 48, kMaxSeen = 512;
-struct Watch { uint32_t object = 0, vt = 0; float x = 0, y = 0, z = 0; DWORD seenAt = 0; };
-Watch watch[kMaxWatch];
-unsigned watchCount = 0;
-uint32_t prevSeen[kMaxSeen];   // the objects at the last scan, to spot new ones
-unsigned prevSeenCount = 0;
-bool havePrev = false;
-DWORD scanAt = 0, listProbeAt = 0, altEdgeAt = 0;
-bool prevAlt = false;
+// 0.1.3.332: read it off the gun. LineGun::ShootAlt (0xDC99D0, the Line Gun vtable's +0x2B4) runs the
+// base alt fire and then writes the gun's fuse (+0x448) into the object it just fired, which it holds
+// at gun+0x374 (a reference; the object is value - 0x10). So whatever sits at gun+0x374 while Isaac
+// holds the Line Gun is a Line Gun mine. 0.1.3.329-331 guessed the class from new objects near Isaac
+// after a press and on the Deck settled on 0175D5F0, something that moves, so the dots kept being
+// torn down ("the mines moved") and no line showed. Files written by that guess carry no "v2" tag
+// and are ignored.
+constexpr uint32_t kLineGunFired = 0x374;
+DWORD discoverAt = 0;
 
 void RecordKind(uint32_t vt, const char* how) {
     mineVtableRva = vt - static_cast<uint32_t>(base);
-    watchCount = 0; havePrev = false;
     if (!kindFile.empty()) {
         FILE* f = nullptr;
-        if (fopen_s(&f, kindFile.c_str(), "w") == 0 && f) { std::fprintf(f, "%08X\n", mineVtableRva); std::fclose(f); }
+        if (fopen_s(&f, kindFile.c_str(), "w") == 0 && f) { std::fprintf(f, "v2 %08X\n", mineVtableRva); std::fclose(f); }
     }
-    Line("mine: class %08X recorded (%s); the bench Special fills give the lasers", vt - static_cast<uint32_t>(base), how);
+    Line("mine: class %08X recorded (%s); the bench Special fills give the lasers", mineVtableRva, how);
 }
 
 void DiscoveryTick(DWORD now) {
-    if (mineVtableRva || !enabled) return;
+    if (!enabled || !inLevel || static_cast<LONG>(now - discoverAt) < 250) return;
+    discoverAt = now;
     const uint32_t me = LocalCampaignPlayer();
-    if (!me || !inLevel) { watchCount = 0; havePrev = false; prevAlt = false; return; }
-
-    // A fresh alt-fire press with the Line Gun in hand starts a window for new objects.
-    const uint32_t slot = PadSlot();
-    uint16_t b = 0;
-    if (slot && Read(slot + 0x10, &b, 2)) {
-        const bool alt = (b & bot::kAltFire) != 0;
-        if (alt && !prevAlt && HoldingLineGun(me)) altEdgeAt = now;
-        prevAlt = alt;
-    }
-
-    // The Detonator's list of placed mines: what class are its entries?
-    if (now - listProbeAt > 2000) {
-        listProbeAt = now;
-        uint32_t count = 0;
-        if (Read(base + kMineCountRva, &count, 4) && count >= 1 && count <= 64) {
-            for (uint32_t i = 0; i < count; ++i) {
-                uint32_t ref = 0, vt = 0;
-                float p[3]{};
-                if (!Read(base + kMineListRva + i * 0xC + 4, &ref, 4) || ref <= 0x10010) continue;
-                const uint32_t o = ref - 0x10;
-                if (!Read(o, &vt, 4) || vt < base + gate::kRdataLo || vt >= base + 0x1880000) continue;
-                static uint32_t seenList[8]{};
-                bool known = false;
-                for (unsigned s = 0; s < 8; ++s) if (seenList[s] == vt) known = true;
-                if (!known && ObjectPos(o, p)) {
-                    unsigned j = 0; while (j < 8 && seenList[j]) ++j; if (j < 8) seenList[j] = vt;
-                    Line("probe: mine-list slot %u object %08X class %08X at %.1f %.1f %.1f", i, o, vt - static_cast<uint32_t>(base), p[0], p[1], p[2]);
-                }
-                for (unsigned w = 0; w < watchCount; ++w)
-                    if (watch[w].object && watch[w].vt == vt) { RecordKind(vt, "also in the mine list"); return; }
-            }
-        }
-    }
-
-    // Every 750 ms: which objects are new since the last scan?
-    if (now - scanAt < 750) return;
-    scanAt = now;
-    float ip[3]{};
-    const bool haveIsaacPos = ObjectPos(me, ip);
-    uint32_t cur[kMaxSeen]; unsigned curCount = 0;
-    EachObject([&](uint32_t o, uint32_t) { if (curCount < kMaxSeen) cur[curCount++] = o; });
-    if (havePrev) {
-        EachObject([&](uint32_t o, uint32_t vt) {
-            for (unsigned i = 0; i < prevSeenCount; ++i) if (prevSeen[i] == o) return;   // was already there
-            float p[3]{};
-            if (!ObjectPos(o, p)) return;
-            const float dx = p[0] - ip[0], dy = p[1] - ip[1], dz = p[2] - ip[2];
-            if (haveIsaacPos && std::sqrt(dx * dx + dy * dy + dz * dz) > kWatchRadius) return;
-            for (unsigned w = 0; w < watchCount; ++w) if (watch[w].object == o) return;
-            if (watchCount >= kMaxWatch) return;
-            Watch& w = watch[watchCount++];
-            w.object = o; w.vt = vt; w.x = p[0]; w.y = p[1]; w.z = p[2]; w.seenAt = now;
-            Line("scan: new object %08X class %08X at %.1f %.1f %.1f", o, vt - static_cast<uint32_t>(base), p[0], p[1], p[2]);
-        });
-    }
-    prevSeenCount = curCount > kMaxSeen ? kMaxSeen : curCount;
-    for (unsigned i = 0; i < prevSeenCount; ++i) prevSeen[i] = cur[i];
-    havePrev = true;
-
-    // A watch that is still there, still the same class and has not moved for 1.6 s right after an
-    // alt-fire press with the Line Gun in hand is a placed mine.
-    for (unsigned w = 0; w < watchCount;) {
-        uint32_t vt = 0;
-        float p[3]{};
-        if (!Read(watch[w].object, &vt, 4) || vt != watch[w].vt || !ObjectPos(watch[w].object, p)) {
-            watch[w] = watch[--watchCount];   // gone: drop it (order does not matter)
-            continue;
-        }
-        const float dx = p[0] - watch[w].x, dy = p[1] - watch[w].y, dz = p[2] - watch[w].z;
-        if (static_cast<LONG>(now - watch[w].seenAt) >= 1600 && dx * dx + dy * dy + dz * dz < 0.4f * 0.4f &&
-            altEdgeAt && static_cast<LONG>(watch[w].seenAt - altEdgeAt) <= 500 && static_cast<LONG>(now - altEdgeAt) <= 6000) {
-            RecordKind(vt, "placed after an alt-fire press");
-            return;
-        }
-        ++w;
-    }
+    if (!me || !HoldingLineGun(me)) return;
+    uint32_t activeRef = 0, fired = 0, vt = 0;
+    if (!Read(me + bot::kActiveItem, &activeRef, 4) || activeRef <= 0x10010) return;
+    if (!Read(activeRef - 0x10 + kLineGunFired, &fired, 4) || fired <= 0x10010) return;
+    if (!Read(fired - 0x10, &vt, 4) || vt < base + gate::kRdataLo || vt >= base + 0x1880000) return;
+    if (vt == base + mineVtableRva) return;
+    if (mineVtableRva) Line("mine: class %08X replaces %08X (read from the gun)", vt - static_cast<uint32_t>(base), mineVtableRva);
+    RecordKind(vt, "the Line Gun's last alt-fire object");
 }
 // --- the beams ---
 struct Mine { uint32_t object; float x, y, z; };
@@ -315,7 +236,7 @@ void Install(const std::string& ini) {
         FILE* f = nullptr;
         if (fopen_s(&f, kindFile.c_str(), "r") == 0 && f) {
             unsigned v = 0;
-            if (std::fscanf(f, "%x", &v) == 1 && v) mineVtableRva = v;
+            if (std::fscanf(f, "v2 %x", &v) == 1 && v) mineVtableRva = v;   // untagged files are 0.1.3.329-331 guesses
             std::fclose(f);
         }
     }

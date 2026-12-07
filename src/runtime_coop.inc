@@ -2532,6 +2532,7 @@ namespace worldcalls { bool ReplayCall(uint32_t callId, const uint32_t* guid, co
 #include "runtime_coop_worldcalls.inc"
 namespace buffs { namespace superk { void InputFilter(); void CancelLiveCarry(); } }
 namespace rivet { void PadTick(); }   // runtime_coop_rivet.inc: Rivet Gun full-auto (fires from the input filter)
+void (*detonatorPad)() = nullptr;   // runtime_detonator_mines.inc: Detonator alt fire as a primary press (set by its Install)
 namespace player_controls { void QuickTurnInput(); }
 #include "runtime_coop_cutscene.inc"
 #include "runtime_coop_scenepartner.inc"
