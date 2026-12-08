@@ -185,3 +185,17 @@ are in the messages (`DS2 United 0.1.3.NNN: ...`). Source of truth: this reposit
 - `770f18b` DS2 United 0.1.3.336: Rivet Gun shotgun alt fire runs again
 - `adf4425` DS2 United 0.1.3.337: Rivet Gun alt fire charges at most 5 rivets (was 9), one more every 0.5 s held (was 150 ms)
 - `b839172` DS2 United 0.1.3.338: one installer script (update_ds2united.ps1); crash dump tools
+- `8fdbd0e` Docs: sloth backlog triage (17 requests) and full change catalog from git history
+- `3360916` typecheck: recursive __try/__except rewrite + LC_ALL=C for ASCII-quoted GCC errors
+- `a153e12` TEST tab: 'RIG store in Campaign' row forces the shop open on campaign maps (storeCampaignForce gates Gate() and the open key; [Shop] Campaign stays the default)
+- `9b57bfd` Buff markers flash before the drop goes: per-machine first-seen ages in StoreMarks ([Buffs] LifeSeconds - BeaconFlashSeconds, default 30-5 s); the drawn beacon's colour and the Marker's glow + alpha pulse ~3 Hz; wire untouched so old partners degrade fine
+- `c66837c` Docs: backlog - #14 and #4 done (a153e12, 9b57bfd), #5 blocked with the probe findings
+- `973ecbc` 0.1.3.339: line gun mines hold their trigger for 10 s after planting (the game trigger at 0xDA2DD0 hooked; born table from the mine list each Tick; the mod's own CallTrigger gated too) + buff marker flash
+- `00e92dc` 0.1.3.340: fix build - storeCampaignForce definition needs extern (C++ namespace-scope vars default to internal linkage, so the extern decl in the debug menu had no definition and the build died with C7631)
+- `cf2531d` 0.1.3.341: build fix - define storeCampaignForce at coop scope, not inside namespace shop (the extern decl in runtime_coop_debugmenu.inc is at coop scope inside the anonymous namespace, so the shop-nested definition was a different entity and C7631 killed the build)
+- `4cd724f` 0.1.3.342: the line-gun mine lasers cut (backlog #11b) - DamageTick in runtime_coop_linegun.inc walks the sim's objects each tick and any living enemy of a known kind within LineGunLaserRadius of a planned segment takes LineGunLaserDamage through hits::ApplyDamage (deaths, drops, door counters as for a shot), once per enemy per tick, ghost copies on non-owner machines skipped via the reflectable-proxy check; ReleaseAll clears the segments so damage stops with the beams; [Loadout] LineGunLaserDamage (20, 0 = show only) / LineGunLaserRadius (1) / LineGunLaserTickMs (500)
+- `1254f05` 0.1.3.342: version strings - the laser-damage commit shipped without bumping them; united_version.h and the settings window's ReleaseVersion now say 0.1.3.342 so the installer's version check stops warning
+- `30279f7` docs: backlog - #4 and #14 marked DONE (both shipped in 0.1.3.339; the per-item statuses were stale)
+- `608cd55` 0.1.3.343: the host grants debug access per player - an ALL row plus one row per partner on top of every debug tab; Space toggles, grants go out over the side channel about once a second, clients refuse the menu until granted and close it when the grant is taken away (task #13)
+- `5562d38` build_anim_banks: per-scene rig (rig.json) for non-player banks
+- `f3a943d` docs: backlog #6 - the DS3 rush bank is built (retail zombie_attack.bnk out of zomb_cct/slasher.str, both charge actions replaced at priority 1, per-scene rig.json); binding to a slasher variant pending the pool inputs this machine does not have

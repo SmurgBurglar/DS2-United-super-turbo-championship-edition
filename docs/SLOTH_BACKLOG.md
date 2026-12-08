@@ -8,12 +8,10 @@ failed with "already exists".
 Status key: DONE = changed in this session / EXISTS = already in the mod / PLAN = concrete
 approach found, needs implementation / BLOCKED = needs an asset or a machine capability.
 
-No C++ was changed or pushed this session: this PC has no type-check toolchain
-(`i686-w64-mingw32-g++` is missing; a portable GCC 16.2 was installed at
-`C:\claude\mingw32\mingw32` but it mis-parses `<atomic>` in this TU even on the clean
-tree, while the project baseline is Linux GCC 13 - typecheck.sh). Pushing un-typechecked
-C++ would violate the repo routine and the auto-update build. Fix: install
-`g++-mingw-w64-i686` in WSL (needs the sudo password) or run typecheck in a Linux session.
+Toolchain UPDATE (0.1.3.344 session): `g++-mingw-w64-i686` is now installed in WSL
+(GCC 13-win32, matches the project baseline), so C++ can be type-checked here again.
+The old blocker (portable GCC 16.2 at `C:\claude\mingw32\mingw32` mis-parsing `<atomic>`
+even on the clean tree) no longer applies.
 
 ---
 
@@ -58,7 +56,12 @@ can't give stagger-only immunity. Next session: play with Berserk on, read
 DS2United.log "stagger probe" dumps, find the pain field, gate it in the hits hook.
 
 ## 6. DS3 four-limb slasher rush animation
-STATUS: BANK BUILT, BINDING PENDING. The DS3 clips (zombie_charge_loop 56 f, zombie_charge_attack
+STATUS: BANK BUILT, BINDING PENDING. (0.1.3.344: the enemy catalog tooling the binding
+step needs is fixed and regenerated - tools/build_enemy_catalog.py now matches
+pipe-joined class aliases, and tools/llvm_bases_dictionary.py builds the
+name-hash/inheritance dictionary from the llvm-pdbutil TPI dump without admin DIA COM
+registration. analysis/catalog now holds 6 TSVs + JSON: 1097 enemy targets over 33
+classes, 2123 funcspawn targets.) The DS3 clips (zombie_charge_loop 56 f, zombie_charge_attack
 59 f, from DS3 zombie_attack.bnk + ds3_zombieb.rcb) are staged in variants/anims/scenes/
 zombie_attack/ and the bone sets match the DS2 rig 51/51. build_anim_banks.py now builds
 ds2coop_zombie_attack.bnk (266132 bytes): the retail bank comes out of zomb_cct/slasher.str in

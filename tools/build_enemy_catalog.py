@@ -13,6 +13,7 @@ args=p.parse_args()
 out=args.catalog
 dictionary=json.loads(args.dictionary.read_text())
 bases=dictionary['bases']
+def aliases(value): return str(value).split('|')
 def npc(name):
     return name=='EARS::Modules::DeadSpaceNPC' or any(npc(b) for b in bases.get(name,[]))
 npc_classes={k.rsplit('::',1)[-1] for k in bases if npc(k)}
@@ -56,7 +57,7 @@ def eligibility(cls):
 def fields(row,component=None):
     result={}
     for image in row['images']:
-        if component and image.get('class')!=component: continue
+        if component and component not in aliases(image.get('class','')): continue
         for f in image.get('fields',[]):
             result[f['name']]=f.get('string_candidate',f.get('guid_candidate',f['value']))
     return result
@@ -86,13 +87,13 @@ for line in (out/'assets.jsonl').open(encoding='utf-8'):
 enemy_rows=[]
 by_guid={}
 for row in records:
-    cls=row['class']
-    if cls not in enemy_classes: continue
+    cls=next((a for a in aliases(row['class']) if a in enemy_classes), None)
+    if cls is None: continue
     f=fields(row)
-    spawning_component=any(i.get('class')=='DSNPCSpawningComponent' for i in row['images'])
+    spawning_component=any('DSNPCSpawningComponent' in aliases(i.get('class','')) for i in row['images'])
     mode=f.get('CMD_SetSpawningMode','default_NONE_descriptor' if spawning_component else 'no_spawning_component')
     vent=f.get('CMD_SetSpawningVent','')
-    vents=same_scope(row,[r for r in index.get(vent,[]) if r['class']=='VentMarker'])
+    vents=same_scope(row,[r for r in index.get(vent,[]) if 'VentMarker' in aliases(r['class'])])
     vent_types=sorted({str(fields(v).get('CMD_SetVentType','default_FLOOR_descriptor')) for v in vents})
     model=f.get('CMD_SetModel','')
     model_id=int(model.split('-')[0],16) if isinstance(model,str) and '-' in model else 0
@@ -111,7 +112,7 @@ for row in records:
         'active_animation':f.get('CMD_SetSpawningActiveAnim',''),
         'animation_flags':f.get('CMD_SetSpawningAnimOptions',''),
         'activation_flags':f.get('CMD_SetActivationFlags',''),
-        'vent_components':'|'.join(i.get('class','') for i in row['images'] if 'VentComponent' in i.get('class','')),
+        'vent_components':'|'.join(i.get('class','') for i in row['images'] if any('VentComponent' in a for a in aliases(i.get('class','')))),
         'multiplayer':chapter(row).startswith('mp_') or chapter(row).startswith('global_mp')}
     if cls=='DragTentacle' and 'bed_hospital01_mm_drag.meta.xml' in result['model_assets']:
         result['eligibility']='non_enemy_interaction_proxy'
@@ -128,12 +129,12 @@ for row in records:
     by_guid[(row['archive'],row['guid'])]=result
 spawn_rows=[]
 for row in records:
-    if row['class']!='FuncSpawn': continue
+    if 'FuncSpawn' not in aliases(row['class']): continue
     f=fields(row)
     target=f.get('CMD_SetSpawnTarget','')
     candidates=same_scope(row,index.get(target,[]))
     classes=sorted({r['class'] for r in candidates})
-    enemy=[r for r in candidates if r['class'] in enemy_classes and
+    enemy=[r for r in candidates if any(a in enemy_classes for a in aliases(r['class'])) and
            by_guid[(r['archive'],r['guid'])]['eligibility']!='non_enemy_interaction_proxy']
     resolved=[by_guid[(r['archive'],r['guid'])] for r in enemy]
     status='enemy_target' if enemy and len(classes)==1 else ('unresolved' if not candidates else 'non_enemy_target' if not enemy else 'ambiguous')
