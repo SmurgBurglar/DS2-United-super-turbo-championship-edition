@@ -109,7 +109,15 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     partner = sorted((SOURCE / "partner").glob("*.json")) if (SOURCE / "partner").exists() else []
     scenes = sorted(p for p in (SOURCE / "scenes").glob("*") if p.is_dir()) if (SOURCE / "scenes").exists() else []
-    names = [RIG[0]] + ["%s.bnk" % folder.name for folder in scenes]
+    # a scene bank may belong to another rig than the player's (e.g. the slasher's zombieb.rcb);
+    # scenes/<bank>/rig.json names the rig asset, looked up in the catalog like the bank itself
+    scene_rigs = {}
+    for folder in scenes:
+        rf = folder / "rig.json"
+        if rf.exists():
+            scene_rigs[folder.name] = json.loads(rf.read_text(encoding="utf-8"))["name"]
+    names = [RIG[0]] + ["%s.bnk" % folder.name for folder in scenes] + list(scene_rigs.values())
+    names = list(dict.fromkeys(names))
     files = retail_assets(names)
     rig_data = files[RIG[0]]
     rig = bnk.read_rig(rig_data)
@@ -141,15 +149,22 @@ def main():
     for folder in scenes:
         data = files["%s.bnk" % folder.name]
         bank = bnk.read_bank(data)
+        scene_rig_name = scene_rigs.get(folder.name)
+        scene_rig_data = files[scene_rig_name] if scene_rig_name else rig_data
+        scene_rig = bnk.read_rig(scene_rig_data) if scene_rig_name else rig
+        if scene_rig.skeleton_hash != bank.skeleton_hash:
+            raise SystemExit("%s: rig %s skeleton 0x%08X != bank 0x%08X" % (folder.name, scene_rig_name, scene_rig.skeleton_hash, bank.skeleton_hash))
         edited = []
         for path in sorted(folder.glob("*.json")):
+            if path.name == "rig.json":
+                continue
             action = path.stem
             leaves = bank.action(action).leaves
             if len(leaves) != 1:
                 raise SystemExit("%s: %s has %d leaves; one per edited action" % (folder.name, action, len(leaves)))
-            base = bnk.decode_owner(bank, leaves[0].owner, rig)
-            clip = aj.document_to_clip(json.loads(path.read_text(encoding="utf-8")), rig, rig_data, base=base)
-            data = bnk.replace_leaf(data, action, clip, rig, leaf_id=leaves[0].leaf_id)
+            base = bnk.decode_owner(bank, leaves[0].owner, scene_rig)
+            clip = aj.document_to_clip(json.loads(path.read_text(encoding="utf-8")), scene_rig, scene_rig_data, base=base)
+            data = bnk.replace_leaf(data, action, clip, scene_rig, leaf_id=leaves[0].leaf_id)
             data = bnk.set_priority(data, action, 1)
             bank = bnk.read_bank(data)
             edited.append(action)
