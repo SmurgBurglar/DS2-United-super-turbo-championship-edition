@@ -58,11 +58,18 @@ can't give stagger-only immunity. Next session: play with Berserk on, read
 DS2United.log "stagger probe" dumps, find the pain field, gate it in the hits hook.
 
 ## 6. DS3 four-limb slasher rush animation
-STATUS: PLAN (large, asset work). Tools exist: C:\claude\dsTools has "Dead Space 3"
-extracts and .bms scripts. PLAN: extract the DS3 slasher rush anim bank, port it through
-tools/build_anim_banks.py + a donor record like the twitcher port (build_variants.py
-pattern: bank from the package file + donor), then bind it to a slasher variant.
-Multi-session; needs the donor/record plumbing the twitcher port established.
+STATUS: BANK BUILT, BINDING PENDING. The DS3 clips (zombie_charge_loop 56 f, zombie_charge_attack
+59 f, from DS3 zombie_attack.bnk + ds3_zombieb.rcb) are staged in variants/anims/scenes/
+zombie_attack/ and the bone sets match the DS2 rig 51/51. build_anim_banks.py now builds
+ds2coop_zombie_attack.bnk (266132 bytes): the retail bank comes out of zomb_cct/slasher.str in
+DS2DAT9 (the BNK asset is embedded per character stream; there is no standalone bank in any
+DAT), both charge actions are replaced at priority 1 over the retail base, and a scene folder
+can now name its own rig via rig.json (the slasher bank masks 0x57ED80F9, which lives in
+zombieb.rcb, not player.rcb). REMAINING: embed the bank through the pool (variant_pack.py
+build) and bind it to a slasher variant - blocked on this machine because variants/packs and
+the full enemy catalog (analysis/catalog/entities.jsonl) are not here; the installed pool in
+<game>\randomizer\ (05.12.) predates this work. Needs the machine/folder that holds the
+twitcher/severed pack inputs, or a legacy ds2_variants.json migration with the skin files.
 
 ## 7. Enhanced (original Dead Space 2008) slasher model
 STATUS: BLOCKED on assets. dsTools has DS2/DS3 extracts but no Dead Space 1 model rips.
