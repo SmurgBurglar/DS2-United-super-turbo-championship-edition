@@ -81,14 +81,14 @@ enum Cheat : int {
     kSuperKinesisZone, kModelScale, kEndlessStasis,
     // 0.1.3.284 (the user: "move powerups into the ingame gameplay tab"): the power-ups come last; the
     // CHEATS tab shows the rows before them, the GAMEPLAY tab them after its curse rows
-    kPowerMaxAmmo, kPowerNuke, kPowerDoublePoints, kPowerInvulnerable, kPowerHandCannon, kPowerBerserk, kPowerSuperKinesis, kPowerChaos, kPowerCloak, kPowerRepellant, kCheatCount
+    kPowerMaxAmmo, kPowerNuke, kPowerDoublePoints, kPowerInvulnerable, kPowerHandCannon, kPowerBerserk, kPowerSuperKinesis, kPowerChaos, kPowerCloak, kPowerRepellant, kPowerStasisCoat, kCheatCount
 };
 constexpr int kCheatTabRows = kPowerMaxAmmo, kPowerRows = kCheatCount - kPowerMaxAmmo;
 inline const char* CheatName(int c) {
     static const char* const kNames[kCheatCount] = {"God mode", "Infinite stasis", "Show all enemies", "Zero G", "Phasing enemies", "Twitchy enemies", "Full health", "Refill stasis", "Add credits", "Add power nodes",
                                                     "Super Kinesis zone", "Model scale (enemy in the aim)", "Endless stasis",
                                                     "Power-up: Endless Mag", "Power-up: Super Stasis", "Power-up: Double Points", "Power-up: Invulnerable",
-                                                    "Power-up: Hand Cannon", "Power-up: Berserk", "Power-up: Super Kinesis", "Power-up: Chaos", "Power-up: See No Evil", "Power-up: Repellant"};
+                                                    "Power-up: Hand Cannon", "Power-up: Berserk", "Power-up: Super Kinesis", "Power-up: Chaos", "Power-up: See No Evil", "Power-up: Repellant", "Power-up: Stasis Coating" };
     return c >= 0 && c < kCheatCount ? kNames[c] : "?";
 }
 // The power-up rows: the buff (survival_buffs.h numbers), 0 for any other row. The director gives it
@@ -105,6 +105,7 @@ constexpr int CheatBuff(int c) {
     case kPowerChaos: return 9;          // kChaos
     case kPowerCloak: return 10;         // kCloak
     case kPowerRepellant: return 11;     // kRepellant (0.222)
+    case kPowerStasisCoat: return 12;    // kStasisCoat (0.230)
     default: return 0;
     }
 }

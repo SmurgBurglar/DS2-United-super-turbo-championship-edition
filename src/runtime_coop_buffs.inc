@@ -5043,6 +5043,59 @@ void SuperStasisTick(DWORD now) {
         }
     }
 }
+// STASIS COATING (0.230): while it runs, every enemy this Isaac's shots hit is stasis-coated: the
+// stasis mine's look and slow (gadgets::StasisRaw) plus its time multiplier (+0x84) held near 0, so
+// it stands frozen until the buff ends. One application per enemy per 250 ms (the coating sticks);
+// the tick holds the rest. Detached from the phasing sim: the coats are the ones the player shot.
+namespace coat {
+struct Coat { uint32_t entity; DWORD lastAt; };
+Coat coats[128]{};
+unsigned coatCount = 0;
+volatile LONG coatHits = 0, coatApplied = 0, coatFaults = 0;
+// Called from the outer-hit observer for every hit on any damageable thing. A bot's or the game's
+// hit coats nothing: only the player's own shots freeze the ones they hit.
+void OnHit(const void* damage, uint32_t object) {
+    if (!On(survival_buffs::kStasisCoat) || !object) return;
+    const uint32_t human = bot::HumanBehind(damage);
+    if (!human) return;
+    DWORD now = GetTickCount();
+    for (unsigned i = 0; i < coatCount; ++i) {
+        if (coats[i].entity != object) continue;
+        if (now - coats[i].lastAt < 250) { InterlockedIncrement(&coatHits); return; }   // already coated recently
+        if (!gadgets::stasisHitOk) { InterlockedIncrement(&coatFaults); return; }
+        const gadgets::StasisFn stasisFn{static_cast<uint32_t>(base + gadgets::kStasisFnVtableRva),
+                                         static_cast<uint8_t>(gadgets::Multiplayer() ? 1 : 0), {}, 100.0f,
+                                         static_cast<float>(active.LeftMs(survival_buffs::kStasisCoat, now) / 1000.0f) + 1.0f, human};
+        if (gadgets::StasisRaw(&stasisFn, object)) InterlockedIncrement(&coatApplied);
+        else InterlockedIncrement(&coatFaults);
+        coats[i].lastAt = now;
+        InterlockedIncrement(&coatHits);
+        return;
+    }
+    if (coatCount < std::size(coats)) { coats[coatCount].entity = object; coats[coatCount].lastAt = now; InterlockedIncrement(&coatHits); ++coatCount; }
+}
+// Held near 0 every tick while the buff runs; released when it ends (like Super Stasis).
+void Tick(DWORD now) {
+    (void)now;
+    constexpr float kHold = 0.0001f, kBack = 1.0f;
+    if (!On(survival_buffs::kStasisCoat)) {
+        if (coatCount) {
+            for (unsigned i = 0; i < coatCount; ++i) {
+                uint32_t vt = 0;
+                if (Read(coats[i].entity, &vt, 4) && bot_sense::KindOf(vt) != coop_bot::EnemyKind::Unknown) WriteBytes(coats[i].entity + gadgets::kTimeMultiplier, &kBack, 4);
+            }
+            if (coatCount) gate::Event("buffs: STASIS COATING over: %u enemies let go", coatCount);
+            coatCount = 0;
+        }
+        return;
+    }
+    for (unsigned i = 0; i < coatCount; ++i) {
+        uint32_t vt = 0;
+        if (!Read(coats[i].entity, &vt, 4) || bot_sense::KindOf(vt) == coop_bot::EnemyKind::Unknown) continue;
+        WriteBytes(coats[i].entity + gadgets::kTimeMultiplier, &kHold, 4);
+    }
+}
+}  // namespace coat
 // Limb glow test (28.11.): an effect on one limb of every enemy. The game's stasis effect (player
 // settings +0x4F4, as StasisManager's routine 0x00BACCD0 spawns it) is a shell over the whole body
 // (the user's screenshots), so the test steps through point effects instead: every GUID of the
@@ -7707,6 +7760,7 @@ void Tick(DWORD now) {
     PauseTick(now);
     campaigndeaths::SafeTick(now);   // 0.1.3.271
     SuperStasisTick(now);
+    coat::Tick(now);   // 0.230: the player's shots freeze the ones they hit
     limbglow::Tick(now);
     rider::Tick(now);
     beacon::Tick(now);

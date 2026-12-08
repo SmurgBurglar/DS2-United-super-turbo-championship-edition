@@ -831,7 +831,8 @@ inline Config ParseConfig(const std::string& text) {
         bf.ammoPerGun = UnsignedOr(ini, b, "AmmoPerGun", 4, 1, 12, c);
         bf.handCannonMs = UnsignedOr(ini, b, "HandCannonSeconds", 30, 5, 600, c) * 1000u;
         bf.superStasisMs = UnsignedOr(ini, b, "SuperStasisSeconds", 20, 3, 120, c) * 1000u;
-        static const char* const kWeightKeys[survival_buffs::kBuffCount] = {"EndlessMag", "SuperStasis", "DoublePoints", "Invulnerable", "Berserk", "HandCannon", "SuperKinesis", "PowerNodeWeight", "Chaos", "SeeNoEvil", "Repellant"};
+        bf.stasisCoatMs = UnsignedOr(ini, b, "StasisCoatSeconds", 20, 3, 120, c) * 1000u;
+        static const char* const kWeightKeys[survival_buffs::kBuffCount] = {"EndlessMag", "SuperStasis", "DoublePoints", "Invulnerable", "Berserk", "HandCannon", "SuperKinesis", "PowerNodeWeight", "Chaos", "SeeNoEvil", "Repellant", "StasisCoat"};
         for (unsigned i = 0; i < survival_buffs::kBuffCount; ++i) bf.weights[i] = UnsignedOr(ini, b, kWeightKeys[i], bf.weights[i], 0, 100, c);
         bf.weights[survival_buffs::kPowerNode - 1] = 0;   // the Power Node has its own roll (PowerNodePercent)
         bf.versus = UnsignedOr(ini, b, "Versus", 0, 0, 1, c) != 0;
