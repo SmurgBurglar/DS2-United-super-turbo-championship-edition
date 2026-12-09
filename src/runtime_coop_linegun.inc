@@ -310,8 +310,8 @@ void DamageTick(DWORD now) {
 float pullRadius = 6.0f, pullForce = 12.0f, pullDamage = 0.0f;
 bool pull = true;
 bool vacuumProbe = true;   // 0.1.3.357: [Debug] DecompressionProbe, the vacuum probe below
-bool vacuum = true;        // 0.1.3.358: [Loadout] LineGunVacuum, the vacuum pull below
-DWORD vacuumMs = 4000;     // 0.1.3.358: [Loadout] LineGunVacuumMs
+bool vacuum = true;        // 0.1.3.359: [Loadout] LineGunVacuum, the vacuum pull below
+DWORD vacuumMs = 4000;     // 0.1.3.359: [Loadout] LineGunVacuumMs
 DWORD pullMs = 400, pullAt = 0;
 volatile LONG pullLines = 0;
 DWORD dragAt = 0;                 // 0.1.3.349: the drag's own 20 Hz gate
@@ -368,7 +368,7 @@ void Install(const std::string& ini) {
     // 0.1.3.347: the pull settings, read whether or not the lasers are on
     pull = GetPrivateProfileIntA("Loadout", "LineGunPull", 1, ini.c_str()) != 0;
     vacuumProbe = GetPrivateProfileIntA("Debug", "DecompressionProbe", 1, ini.c_str()) != 0;   // 0.1.3.357
-    vacuum = GetPrivateProfileIntA("Loadout", "LineGunVacuum", 1, ini.c_str()) != 0;   // 0.1.3.358
+    vacuum = GetPrivateProfileIntA("Loadout", "LineGunVacuum", 1, ini.c_str()) != 0;   // 0.1.3.359
     {
         const int vms = GetPrivateProfileIntA("Loadout", "LineGunVacuumMs", 4000, ini.c_str());
         vacuumMs = static_cast<DWORD>(vms < 500 ? 500 : (vms > 30000 ? 30000 : vms));
@@ -444,7 +444,7 @@ void VacuumProbe(uint32_t enemy, uint32_t vt) {
     gate::Event("linegun: vacuum probe: component words:%s", dump);
 }
 
-// --- the vacuum pull (0.1.3.358): the mine stands in for the broken window ---
+// --- the vacuum pull (0.1.3.359): the mine stands in for the broken window ---
 // The 0.1.3.357 probe gave the component: DecompressionReactComponent vtable 0x01B41A68 on every
 // kind caught (slasher, pack, leaper...). Its +0x20 (0x00B8F430) only links a weak reference to the
 // source (comp+0x14 = source+0x10, the source's reference list head at source+0x14) and sets the
@@ -625,7 +625,7 @@ void VacuumDropAll(DWORD now, const char* why) {
 }
 
 void PullTick(DWORD now) {
-    if (!inLevel) { for (Stand& s : stands) if (s.active) { s.active = false; s.released = now; } return; }   // 0.1.3.358: the level went: call nothing
+    if (!inLevel) { for (Stand& s : stands) if (s.active) { s.active = false; s.released = now; } return; }   // 0.1.3.359: the level went: call nothing
     if (!pull || !(rigSpecial::lineOwned || force)) { VacuumDropAll(now, "the pull is off"); return; }   // 0.1.3.352: the pull no longer needs the lasers on
     // 0.1.3.349: the drag (20 Hz) and the hit (per-enemy, pullMs) run off their own gates now; the
     // hit's PullDue is only consulted on a hit gate so the throttle is not spent on drag scans.
@@ -637,7 +637,7 @@ void PullTick(DWORD now) {
     const uint32_t me = LocalCampaignPlayer();
     if (!me) return;
     if (!RefreshMines(me, now)) { VacuumDropAll(now, "no mine left"); return; }   // 0.1.3.352: collect the mines for the drag (works with the lasers off)
-    if (dragNow) VacuumForget(now);   // 0.1.3.358
+    if (dragNow) VacuumForget(now);   // 0.1.3.359
     const float r2 = pullRadius * pullRadius;
     const float dragSpeed = pullForce * 0.25f;   // m/s: the default 12 drags at 3
     EachObject([&](uint32_t o, uint32_t vt) {
@@ -655,7 +655,7 @@ void PullTick(DWORD now) {
         const uint32_t hc = hits::FindHealthComponent(o);
         float health = 0.0f;
         const bool alive = hc && Read(hc + hits::kHealthCurrent, &health, 4) && health > 0.0f;
-        if (best < 0 || !alive) {   // 0.1.3.358: out of reach (or dead): the game's pull lets go
+        if (best < 0 || !alive) {   // 0.1.3.359: out of reach (or dead): the game's pull lets go
             if (dragNow) VacuumTick(o, nullptr, p, now);
             return;
         }
@@ -663,7 +663,7 @@ void PullTick(DWORD now) {
         tklook::Touch(o, now);   // 0.1.3.356: the kinesis look stays on whatever is in reach, moving or not
         const bool caughtNow = FirstCatch(o, now);   // every scan: keeps it caught while in reach
         if (caughtNow) VacuumProbe(o, vt);   // 0.1.3.357: read-only, the first of each kind
-        if (dragNow && VacuumTick(o, &m, p, now)) return;   // 0.1.3.358: the game's own decompression pull has it
+        if (dragNow && VacuumTick(o, &m, p, now)) return;   // 0.1.3.359: the game's own decompression pull has it
         if (const Stand* st = StandOf(o)) if (st->active) return;   // ... also between the 20 Hz scans: no drag, no stagger
         // 0.1.3.349: the drag itself - a step toward the mine, stopping 0.45 m short of it
         if (dragNow) {
