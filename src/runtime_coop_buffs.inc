@@ -6906,7 +6906,7 @@ void Keep(int look, uint32_t entity, DWORD now, int buff) {
 // wrist, turned again every tick as he moves (SetMatrix), made again when it has ended (at most every
 // 0.3 s); a sound started inside its spawn is muted with the mine light's. [Loadout]
 // DetonatorKinesisBeam=1. Logged: "detonator beam: ..." lines.
-struct Beam { uint32_t mine; uint32_t handle; DWORD seen, madeAt; };
+struct Beam { uint32_t mine; uint32_t handle; DWORD seen, madeAt; uint32_t wrist; DWORD wristAt; };   // wrist: the TEST tab's second copy
 Beam beams[16]{};
 volatile LONG beamMade = 0, beamRemade = 0, beamFailed = 0, beamLines = 0;
 bool BeamGuid(uint32_t* g) {
@@ -6928,17 +6928,35 @@ __declspec(noinline) bool Aim(float* matrix, const float* dir) {
 }
 void BeamDrop(Beam& b) {
     if (b.handle && turret::HandleLive(&b.handle)) turret::SoftKillRaw(&b.handle);
+    if (b.wrist && turret::HandleLive(&b.wrist)) turret::SoftKillRaw(&b.wrist);
     b = Beam{};
+}
+// 0.1.3.367 (the user: effect 5 "did not extend between isaac and the mine"; "add a tab to the test tab
+// to go through them all"): the TEST tab's row 24 steps the beam through every effect-test effect.
+// Each is drawn twice per mine: at the mine pointing at Isaac's left wrist (as the game places effect 5)
+// and at the wrist pointing at the mine. After the last: back to [Loadout] DetonatorKinesisBeam's effect 5.
+int beamPick = 0;
+int BeamCount() { limbglow::Gather(); return limbglow::candCount; }
+const char* BeamNext(char* out, size_t size) {
+    limbglow::Gather();
+    beamPick = limbglow::candCount ? (beamPick + 1) % (limbglow::candCount + 1) : 0;
+    for (Beam& b : beams) if (b.mine) BeamDrop(b);
+    if (!beamPick) std::snprintf(out, size, "Mine beam: back to effect 5 (%s)", beamOn ? "DetonatorKinesisBeam on" : "off");
+    else std::snprintf(out, size, "Mine beam: effect %d of %d, %08X-%08X", beamPick, limbglow::candCount, limbglow::cands[beamPick - 1].guid[0], limbglow::cands[beamPick - 1].guid[3]);
+    gate::Event("detonator beam: TEST tab: %s", out);
+    return out;
 }
 void BeamTick(DWORD now) {
     const bool running = mpmap::LmState(nullptr) == coop_mpmap::kRunning && !debugmenu::InMainMenu();
-    const uint32_t me = running && beamOn ? LocalCampaignPlayer() : 0;
+    const uint32_t me = running && (beamOn || beamPick) ? LocalCampaignPlayer() : 0;
     float hand[3]{};
     const char* how = "";
     uint32_t count = 0;
     if (!me || !fxtest::HandPos(me, hand, how) || !Read(base + fxtest::kDetMineCountRva, &count, 4) || count > 64) count = 0;
     uint32_t g[4];
-    const bool live = count && BeamGuid(g);
+    const bool test = beamPick > 0 && beamPick <= limbglow::candCount;
+    if (test) std::memcpy(g, limbglow::cands[beamPick - 1].guid, 16);
+    const bool live = count && (test || BeamGuid(g));
     if (count && !live) {
         static bool said = false;
         if (!said) { said = true; gate::Event("detonator beam: PlayerSettings +0x4A4 not readable: using %08X-%08X", g[0], g[3]); }
@@ -6964,6 +6982,17 @@ void BeamTick(DWORD now) {
         if (d > 0.1f) {
             dir[0] /= d; dir[1] /= d; dir[2] /= d;
             Aim(m, dir);
+        }
+        if (test) {   // the TEST tab's second copy: at the wrist, pointing at the mine
+            alignas(16) float w[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, hand[0], hand[1], hand[2], 1};
+            alignas(16) float back[4] = {-dir[0], -dir[1], -dir[2], 0.0f};
+            if (d > 0.1f) Aim(w, back);
+            if (b->wrist && turret::HandleLive(&b->wrist)) turret::SetMatrixRaw(&b->wrist, w);
+            else if (!b->wristAt || now - b->wristAt >= 300) {
+                b->wristAt = now;
+                b->wrist = 0;
+                if (!turret::CreateRaw(&b->wrist, g, w)) b->wrist = 0;
+            }
         }
         if (b->handle && turret::HandleLive(&b->handle)) { turret::SetMatrixRaw(&b->handle, m); continue; }
         if (b->madeAt && now - b->madeAt < 300) continue;

@@ -379,6 +379,7 @@ namespace buffs { namespace limbbomb { extern bool on; const char* Toggle(char* 
 namespace buffs { namespace pick { bool ProbeReady(); bool ProbeActive(); bool ToggleProbe(); } }
 namespace buffs { namespace rider { extern int pose; const char* PoseName(int p); const char* NextPose(char* out, size_t size); } }   // runtime_coop_buffs.inc: the riders' pose (0.1.3.257)   // runtime_coop_buffs.inc: limb bombs (0.1.3.248)
 namespace buffs { namespace cystmine { bool Ready(); bool Running(); const char* Stick(char* out, size_t size); } }   // runtime_coop_buffs.inc: the cyst mine test (0.1.3.240)
+namespace buffs { namespace fxlook { extern int beamPick; int BeamCount(); const char* BeamNext(char* out, size_t size); } }   // 0.1.3.367
 namespace buffs { namespace fxtest { extern int pick; int Count(); const char* Next(char* out, size_t size); const char* NextColour(char* out, size_t size); const char* ColourName(); } }   // runtime_coop_buffs.inc: the effect test
 namespace rivet { extern volatile LONG force; }   // runtime_coop_rivet.inc: Rivet Gun full-auto forced on from the TEST tab (0.1.3.330)
 namespace buffs { namespace lineLasers { extern volatile LONG force; extern uint32_t mineVtableRva; } }   // runtime_coop_linegun.inc: Line Gun mine lasers forced on from the TEST tab (0.1.3.330)
@@ -1533,8 +1534,9 @@ constexpr int kLagRow = 19;
 constexpr int kLiveKinesisRow = 20;
 constexpr int kRivetAutoRow = 21;   // 0.1.3.330: Rivet Gun full-auto without waiting for the setting
 constexpr int kLineLaserRow = 22;   // 0.1.3.330: Line Gun mine lasers without the bench Special
+constexpr int kBeamTestRow = 24;   // 0.1.3.367: the Detonator mine beam through every effect
 constexpr int kStoreCampaignRow = 23;   // 0.1.3.339: the RIG store (and the whole shop) open on a campaign map
-constexpr int kFixedRows = 24;
+constexpr int kFixedRows = 25;
 int Rows() { return kFixedRows + typeCount; }
 void QueueAll(bool alwaysOnly) {
     queueHead = queueTail = 0;
@@ -1607,6 +1609,14 @@ void RowText(int row, uint32_t player, coop_shop::Row& r, char* detail, size_t d
         std::snprintf(r.right, sizeof(r.right), "%s", queueHead < queueTail ? "RUNNING" : n ? "SPAWN" : "NONE");
         if (!player || !n) r.style = coop_shop::kRowUnavailable;
         std::snprintf(detail, detailSize, "%s", row == 2 ? "ALWAYS: seen on every map scanned so far (scan two or more maps first)" : "One of every type, around Isaac");
+        return;
+    }
+    if (row == kBeamTestRow) {   // 0.1.3.367
+        std::snprintf(r.label, sizeof(r.label), "%s", "Detonator mine beam: every effect");
+        if (buffs::fxlook::beamPick) std::snprintf(r.right, sizeof(r.right), "EFFECT %d/%d", buffs::fxlook::beamPick, buffs::fxlook::BeamCount());
+        else std::snprintf(r.right, sizeof(r.right), "%s", "START");
+        if (!player) r.style = coop_shop::kRowUnavailable;
+        std::snprintf(detail, detailSize, "%s", "Place Detonator mines. Each press: the next effect from each mine to Isaac's left hand (and from the hand to the mine); the last: back to normal");
         return;
     }
     if (row == 4) {
@@ -1814,6 +1824,12 @@ void Use(int row, uint32_t player) {
     if (row == 2 || row == 3) {
         QueueAll(row == 2);
         SetStatus(coop_shop::kStatusInfo, "Spawning %d object(s), one a frame", queueTail);
+        return;
+    }
+    if (row == kBeamTestRow) {   // 0.1.3.367
+        char line[96];
+        buffs::fxlook::BeamNext(line, sizeof(line));
+        SetStatus(coop_shop::kStatusGood, "%s", line);
         return;
     }
     if (row == 4) {
