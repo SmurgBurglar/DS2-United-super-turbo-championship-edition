@@ -312,7 +312,12 @@ void Scan(volatile LONG* keyPtr, volatile LONG* ownedPtr, ScanState& st,
 void Tick(DWORD now) {
     static DWORD checked = 0;
     ExtendLive(now);
-    if ((!rigKey && !rivetKey && !lineKey) || !inLevel || NetRole() != 0 || !play::StoryCoop() || !LocalCampaignPlayer()) {
+    // 0.1.3.370 (the user: buying the Line Gun's Special in the RIG store "does not give the kinesis mine
+    // upgrade but getting it in campaign with the bench does"): the store fills the same cell on Survival
+    // maps, but this only read it in story and cleared lineOwned everywhere else. The Line Gun's Special
+    // now counts in Survival too; the RIG and Rivet Specials stay story-only as before.
+    const bool survival = play::SurvivalMode();
+    if ((!rigKey && !rivetKey && !lineKey) || !inLevel || NetRole() != 0 || !(play::StoryCoop() || survival) || !LocalCampaignPlayer()) {
         InterlockedExchange(&owned, 0);
         InterlockedExchange(&rivetOwned, 0);
         InterlockedExchange(&lineOwned, 0);
@@ -323,11 +328,18 @@ void Tick(DWORD now) {
     }
     if (now - checked < 200) return;
     checked = now;
+    Scan(&lineKey, &lineOwned, lineState, "LINE LASERS", "Mine lasers active",
+         "Line Lasers: fill SP at the final line gun upgrade", survival_buffs::Color(survival_buffs::kSuperKinesis));
+    if (survival) {
+        static bool said = false;
+        if (!said) { said = true; gate::Event("bench special: Survival: the Line Gun's Special read from tree %08X (RIG and Rivet Specials: story only)", unsigned(lineKey)); }
+        InterlockedExchange(&owned, 0);
+        InterlockedExchange(&rivetOwned, 0);
+        return;
+    }
     Scan(&rigKey, &owned, rigState, "RIG SPECIAL", "Super Kinesis active",
          "Super Kinesis: fill SP after lower-right Damage", survival_buffs::Color(survival_buffs::kSuperKinesis));
     Scan(&rivetKey, &rivetOwned, rivetState, "RIVET SPECIAL", "Rivet Gun full auto active",
          "Rivet full auto: fill SP at the final rivet upgrade", survival_buffs::Color(survival_buffs::kSuperKinesis));
-    Scan(&lineKey, &lineOwned, lineState, "LINE LASERS", "Mine lasers active",
-         "Line Lasers: fill SP at the final line gun upgrade", survival_buffs::Color(survival_buffs::kSuperKinesis));
 }
 }
