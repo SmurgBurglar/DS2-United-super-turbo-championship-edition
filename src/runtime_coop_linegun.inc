@@ -317,6 +317,9 @@ DWORD pullMs = 400, pullAt = 0;
 volatile LONG pullLines = 0;
 DWORD dragAt = 0;                 // 0.1.3.349: the drag's own 20 Hz gate
 volatile LONG dragLines = 0;
+// 0.1.3.369: why a known enemy is dropped before the drag/hit (the user: "some enemies are not
+// affected by the kesis mines"); each capped at 24 in the session, greppable "linegun: pull":
+volatile LONG diagGhost = 0, diagNoHealth = 0, diagDragFailed = 0;
 constexpr unsigned kPullDdBytes = 0x100;         // hitmsg::kTemplateBytes, defined further down buffs.inc
 constexpr uint32_t kPullInflictor = 0x40000;     // superk's kTkInflictor: the hit reads as kinesis
 alignas(16) unsigned char pullDd[kPullDdBytes]{};
@@ -717,7 +720,7 @@ void PullTick(DWORD now) {
         if (bot_sense::KindOf(vt) == coop_bot::EnemyKind::Unknown) { if (dragNow && pullItems) PullItem(o, vt); return; }   // 0.1.3.363
         if (IsPlayerOrNecroEntity(o) || phantom::Is(o)) return;
         uint32_t proxy = 0;
-        if (Read(o + bot_sense::kEntityReflectable + hits::kReflectableProxy, &proxy, 4) && proxy && !hits::Authoritative(proxy)) return;
+        if (Read(o + bot_sense::kEntityReflectable + hits::kReflectableProxy, &proxy, 4) && proxy && !hits::Authoritative(proxy)) { if (InterlockedIncrement(&diagGhost) <= 24) Line("pull: %08X known enemy class %08X is a ghost here (not this machine's owner): skipped", o, vt - static_cast<uint32_t>(base)); return; }
         float p[3]{};
         if (!ObjectPos(o, p)) return;
         int best = -1; float bestD2 = r2;
@@ -730,6 +733,9 @@ void PullTick(DWORD now) {
         float health = 0.0f;
         const bool alive = hc && Read(hc + hits::kHealthCurrent, &health, 4) && health > 0.0f;
         if (best < 0 || !alive) {   // 0.1.3.359: out of reach (or dead): the game's pull lets go
+            // 0.1.3.369: a known enemy within reach but with NO discoverable health component is
+            // treated as dead here (the laser pass has no such gate) and never dragged or hit.
+            if (dragNow && best >= 0 && !hc) { if (InterlockedIncrement(&diagNoHealth) <= 24) Line("pull: %08X known enemy class %08X within reach has NO health component: not dragged or hit", o, vt - static_cast<uint32_t>(base)); }
             if (dragNow) VacuumTick(o, nullptr, p, now);
             return;
         }
@@ -750,8 +756,11 @@ void PullTick(DWORD now) {
                     const float nx = p[0] + (m.x - p[0]) / dist * step;
                     const float ny = p[1] + (m.y - p[1]) / dist * step;
                     const float nz = p[2] + (m.z - p[2]) / dist * step;
-                    if (bot::MoveEntity(o, coop_bot::Vec3{nx, ny, nz}, 0.0f) && InterlockedIncrement(&dragLines) <= 12)
+                    const bool moved = bot::MoveEntity(o, coop_bot::Vec3{nx, ny, nz}, 0.0f);
+                    if (moved && InterlockedIncrement(&dragLines) <= 12)
                         Line("pull: %08X dragged toward mine %08X (%.1f m, %.1f m/s, the body moved)", o, m.object, dist, dragSpeed);
+                    else if (!moved && InterlockedIncrement(&diagDragFailed) <= 24)
+                        Line("pull: %08X known enemy class %08X within reach: MoveEntity refused, body would not move", o, vt - static_cast<uint32_t>(base));
                 }
             }
         }
