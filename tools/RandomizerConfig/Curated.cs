@@ -1012,6 +1012,10 @@ namespace DS2CoopConfig
                 "How often a fresh press is made while the trigger is held. Lower fires faster."));
             add(B(Multiplayer, "Loadout", "LineGunMineLasers", 1, "Line Gun mine lasers",
                 "With the Line Gun bench's new Special upgrade filled, glowing dots link each placed Line Gun mine to its nearest other mine. The first run learns which game object a placed mine is (plugins\\DS2LineGunMine.txt); watch the log for \"linegun:\"."));
+            add(B(Multiplayer, "Loadout", "LineGunVacuum", 1, "Line Gun mine: vacuum pull animation",
+                "Enemies a Line Gun mine catches play the game's own decompression pull (the blown-out-into-vacuum struggle) toward the mine, as if it were a broken window. Off = the plain drag and stagger."));
+            add(C(Multiplayer, "Loadout", "LineGunVacuumMs", 4000, 500, 30000, "Line Gun mine: vacuum pull time (ms)",
+                "How long one vacuum pull lasts before the enemy is let go (then a 3 s rest)."));
             add(B(Multiplayer, "MpMap", "Enabled", 0, "Multiplayer map visit",
                 "Plays a multiplayer map in single player: press the key below twice within 3 seconds in the campaign, and again on the map to go back to your checkpoint. Survival and the main menu entries build on it. Back up your save first.")
                 .Under("Multiplayer map visit")

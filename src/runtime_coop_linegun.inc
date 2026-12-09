@@ -310,6 +310,8 @@ void DamageTick(DWORD now) {
 float pullRadius = 6.0f, pullForce = 12.0f, pullDamage = 0.0f;
 bool pull = true;
 bool vacuumProbe = true;   // 0.1.3.357: [Debug] DecompressionProbe, the vacuum probe below
+bool vacuum = true;        // 0.1.3.358: [Loadout] LineGunVacuum, the vacuum pull below
+DWORD vacuumMs = 4000;     // 0.1.3.358: [Loadout] LineGunVacuumMs
 DWORD pullMs = 400, pullAt = 0;
 volatile LONG pullLines = 0;
 DWORD dragAt = 0;                 // 0.1.3.349: the drag's own 20 Hz gate
@@ -366,6 +368,11 @@ void Install(const std::string& ini) {
     // 0.1.3.347: the pull settings, read whether or not the lasers are on
     pull = GetPrivateProfileIntA("Loadout", "LineGunPull", 1, ini.c_str()) != 0;
     vacuumProbe = GetPrivateProfileIntA("Debug", "DecompressionProbe", 1, ini.c_str()) != 0;   // 0.1.3.357
+    vacuum = GetPrivateProfileIntA("Loadout", "LineGunVacuum", 1, ini.c_str()) != 0;   // 0.1.3.358
+    {
+        const int vms = GetPrivateProfileIntA("Loadout", "LineGunVacuumMs", 4000, ini.c_str());
+        vacuumMs = static_cast<DWORD>(vms < 500 ? 500 : (vms > 30000 ? 30000 : vms));
+    }
     {
         char text[32] = "";
         GetPrivateProfileStringA("Loadout", "LineGunPullRadius", "6", text, sizeof(text), ini.c_str());
@@ -437,8 +444,189 @@ void VacuumProbe(uint32_t enemy, uint32_t vt) {
     gate::Event("linegun: vacuum probe: component words:%s", dump);
 }
 
+// --- the vacuum pull (0.1.3.358): the mine stands in for the broken window ---
+// The 0.1.3.357 probe gave the component: DecompressionReactComponent vtable 0x01B41A68 on every
+// kind caught (slasher, pack, leaper...). Its +0x20 (0x00B8F430) only links a weak reference to the
+// source (comp+0x14 = source+0x10, the source's reference list head at source+0x14) and sets the
+// component's state +0x1C to 1; +0x28 (0x00B8F480) unlinks it and sets 0. The pulled state's machine
+// (0x00B9D3E0) then reads from the source only: +0x1A0/+0x1B0 (a segment; the pull goes to its point
+// nearest the enemy, 0x0084EC10), +0x0C (an attribute block: +0x4C reach, +0x50/+0x54 weakest and
+// strongest pull, m/s), +0xF0 (a direction it faces, normalised by 0x00450B80) and, in the
+// component's +0x18, the bit 1 of +0x1C4 (left 0). So each caught enemy gets its own static stand-in
+// with those fields: a 0.6 m upright segment through the mine, the reach LineGunPullRadius, pull
+// LineGunPullForce/4 .. /2 m/s, facing out from the mine. Flag 0x24 (decompressionPulled) is then
+// raised with the game's setter 0x00EA52F0 if the game has not raised it itself within 300 ms (the log
+// says which). After LineGunVacuumMs, or once out of reach, the component's +0x28 unlinks it and the
+// game's 0x00E942D0 lowers the flag. A stand-in is reused only once nothing is linked to it (the
+// game's unlink walks that list). Every call is checked against the exe's bytes first.
+// [Loadout] LineGunVacuum (1; 0 = the 0.1.3.356 drag and stagger) / LineGunVacuumMs (4000).
+constexpr uint32_t kCompVtableRva = 0x1741A68, kSetFlagRva = 0xAA52F0, kClearFlagRva = 0xA942D0;
+constexpr uint32_t kStartPullRva = 0x78F430, kClearPullRva = 0x78F480;
+constexpr uint32_t kFlagPulled = 0x24;
+bool vacuumOk = false;   // the exe's bytes matched (checked at the first pull: the image is unpacked by then)
+bool vacuumChecked = false;
+struct alignas(16) Stand {
+    unsigned char obj[0x200];   // the stand-in "window": only +0x0C/+0x10/+0x14/+0xF0/+0x1A0/+0x1B0/+0x1C4 are read
+    unsigned char attrs[0x80];  // its attribute block: +0x4C reach, +0x50 weakest, +0x54 strongest
+    uint32_t enemy, comp;
+    DWORD start, seen, released;
+    bool active, flagChecked;
+};
+alignas(16) Stand stands[16]{};
+volatile LONG vacStarts = 0, vacOwnFlag = 0, vacGameFlag = 0, vacReleases = 0, vacFaults = 0, vacLines = 0;
+
+bool BytesAre(uint32_t va, const unsigned char* want, size_t n) {
+    unsigned char got[16]{};
+    return n <= sizeof(got) && Read(va, got, n) && std::memcmp(got, want, n) == 0;
+}
+void VacuumInstall() {
+    static const unsigned char setFlag[] = {0x56, 0x57, 0x8B, 0x7C, 0x24, 0x0C, 0x8B, 0xF1};
+    static const unsigned char clearFlag[] = {0x8B, 0xD1, 0x56, 0x8B, 0x74, 0x24, 0x08, 0x8B};
+    static const unsigned char startPull[] = {0x8B, 0x44, 0x24, 0x04, 0x53, 0x56, 0x8B, 0xD9};
+    static const unsigned char clearPull[] = {0x56, 0x57, 0x8B, 0xF9, 0x8B, 0x4F, 0x14, 0x8D};
+    uint32_t s20 = 0, s28 = 0;
+    vacuumOk = BytesAre(base + kSetFlagRva, setFlag, 8) && BytesAre(base + kClearFlagRva, clearFlag, 8) &&
+               BytesAre(base + kStartPullRva, startPull, 8) && BytesAre(base + kClearPullRva, clearPull, 8) &&
+               Read(base + kCompVtableRva + 0x20, &s20, 4) && s20 == base + kStartPullRva &&
+               Read(base + kCompVtableRva + 0x28, &s28, 4) && s28 == base + kClearPullRva;
+    gate::Event("linegun: vacuum: %s (LineGunVacuum=%d, %u ms per pull)", vacuumOk ? "ready, the exe matches" : "OFF: the exe's bytes differ", vacuum ? 1 : 0, vacuumMs);
+}
+uint32_t DecompComponent(uint32_t enemy) {
+    uint32_t table = 0, map = 0, comp = 0, vt = 0;
+    unsigned char type = 0, index = 0xFF;
+    if (!Read(base + kDecompTypeByteRva, &type, 1) || !Read(enemy + kCompTable, &table, 4) || table < 0x10000 || !Read(enemy + kCompMap, &map, 4) ||
+        map < 0x10000 || !Read(map + type + 0xC, &index, 1) || index >= 0x80 || !Read(table + index * 4u, &comp, 4) || comp < 0x10000 || !Read(comp, &vt, 4))
+        return 0;
+    return vt == base + kCompVtableRva ? comp : 0;
+}
+bool Pulled(uint32_t enemy) {
+    uint32_t w = 0;
+    return Read(enemy + kFlagSet + 4, &w, 4) && ((w >> 4) & 1);
+}
+__declspec(noinline) bool CallStart(uint32_t comp, uint32_t source) {
+    __try { reinterpret_cast<void(__thiscall*)(uint32_t, uint32_t)>(base + kStartPullRva)(comp, source); return true; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+__declspec(noinline) bool CallClear(uint32_t comp) {
+    __try { reinterpret_cast<void(__thiscall*)(uint32_t)>(base + kClearPullRva)(comp); return true; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+__declspec(noinline) bool CallFlag(uint32_t enemy, bool on) {
+    __try {
+        if (on) reinterpret_cast<void(__thiscall*)(uint32_t, uint32_t)>(base + kSetFlagRva)(enemy, kFlagPulled);
+        else reinterpret_cast<void(__thiscall*)(uint32_t, uint32_t)>(base + kClearFlagRva)(enemy, kFlagPulled);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+Stand* StandOf(uint32_t enemy) {
+    for (Stand& s : stands) if (s.enemy == enemy) return &s;
+    return nullptr;
+}
+void Fill(Stand& s, const Mine& m, const float* at) {
+    std::memset(s.obj, 0, sizeof(s.obj));
+    std::memset(s.attrs, 0, sizeof(s.attrs));
+    const uint32_t attrs = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(s.attrs));
+    std::memcpy(s.obj + 0x0C, &attrs, 4);
+    const float reach = pullRadius, weakest = pullForce * 0.25f, strongest = pullForce * 0.5f;
+    std::memcpy(s.attrs + 0x4C, &reach, 4);
+    std::memcpy(s.attrs + 0x50, &weakest, 4);
+    std::memcpy(s.attrs + 0x54, &strongest, 4);
+    float fx = at[0] - m.x, fz = at[2] - m.z;
+    const float fl = std::sqrt(fx * fx + fz * fz);
+    if (fl > 0.01f) { fx /= fl; fz /= fl; } else { fx = 1.0f; fz = 0.0f; }
+    const float face[4] = {fx, 0.0f, fz, 0.0f}, a[4] = {m.x, m.y - 0.3f, m.z, 1.0f}, b[4] = {m.x, m.y + 0.3f, m.z, 1.0f};
+    std::memcpy(s.obj + 0xF0, face, 16);
+    std::memcpy(s.obj + 0x1A0, a, 16);
+    std::memcpy(s.obj + 0x1B0, b, 16);
+}
+// A stand-in nothing links to any more (its list head at +0x14 is empty), free for another enemy.
+bool Free(const Stand& s) {
+    uint32_t head = 0;
+    std::memcpy(&head, s.obj + 0x14, 4);
+    return !s.active && head == 0;
+}
+void Release(Stand& s, DWORD now, const char* why) {
+    if (!s.active) return;
+    const bool a = CallClear(s.comp), b = CallFlag(s.enemy, false);
+    if (!a || !b) InterlockedIncrement(&vacFaults);
+    s.active = false;
+    s.released = now;
+    InterlockedIncrement(&vacReleases);
+    if (InterlockedIncrement(&vacLines) <= 40)
+        gate::Event("linegun: vacuum: %08X let go (%s, %u ms)%s", s.enemy, why, now - s.start, a && b ? "" : " FAULT");
+}
+// Called for each living enemy the scan sees: true while the game's pull has it (the drag and the
+// stagger then stay off it).
+bool VacuumTick(uint32_t enemy, const Mine* m, const float* at, DWORD now) {
+    if (!vacuum) return false;
+    if (!vacuumChecked) { vacuumChecked = true; VacuumInstall(); }
+    if (!vacuumOk) return false;
+    Stand* s = StandOf(enemy);
+    if (s && s->active) {
+        if (!m) { Release(*s, now, "out of reach"); return false; }
+        s->seen = now;
+        if (!s->flagChecked && now - s->start >= 300) {
+            s->flagChecked = true;
+            const bool byGame = Pulled(enemy);
+            bool ours = false;
+            if (byGame) InterlockedIncrement(&vacGameFlag);
+            else if (CallFlag(enemy, true)) { ours = true; InterlockedIncrement(&vacOwnFlag); }
+            else InterlockedIncrement(&vacFaults);
+            uint32_t state = 0;
+            Read(s->comp + 0x1C, &state, 4);
+            if (InterlockedIncrement(&vacLines) <= 40)
+                gate::Event("linegun: vacuum: %08X flag 0x24 %s; flag now %d, component state %u", enemy,
+                            byGame ? "raised by the game itself" : ours ? "not raised by the game: raised it" : "FAULT raising it", Pulled(enemy) ? 1 : 0, state);
+        }
+        if (now - s->start >= vacuumMs) { Release(*s, now, "time"); return false; }
+        return true;
+    }
+    if (!m) return false;
+    if (s && now - s->released < 3000) return false;   // a moment's rest between pulls
+    const uint32_t comp = DecompComponent(enemy);
+    if (!comp) return false;
+    if (!s || !Free(*s)) {
+        s = nullptr;
+        for (Stand& c : stands) if (Free(c) && (!c.enemy || now - c.released > 3000)) { s = &c; break; }
+        if (!s) return false;
+    }
+    Fill(*s, *m, at);
+    s->enemy = enemy;
+    s->comp = comp;
+    s->start = s->seen = now;
+    s->flagChecked = false;
+    if (!CallStart(comp, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(s->obj)))) { InterlockedIncrement(&vacFaults); return false; }
+    s->active = true;
+    InterlockedIncrement(&vacStarts);
+    uint32_t state = 0;
+    Read(comp + 0x1C, &state, 4);
+    if (InterlockedIncrement(&vacLines) <= 40)
+        gate::Event("linegun: vacuum: %08X pulled toward mine %08X (component %08X state %u, stand-in %08X)", enemy, m->object, comp, state,
+                    static_cast<uint32_t>(reinterpret_cast<uintptr_t>(s->obj)));
+    return true;
+}
+// Enemies no scan has seen for 2 s are gone: nothing is called on them. Their component unlinks itself
+// from the stand-in when it goes (or never does: that stand-in is then never reused).
+void VacuumForget(DWORD now) {
+    for (Stand& s : stands)
+        if (s.active && now - s.seen > 2000) { s.active = false; s.released = now; }
+}
+bool AnyActive() {
+    for (const Stand& s : stands) if (s.active) return true;
+    return false;
+}
+// The mines are gone (or the pull is off) in a level: let go of every enemy that is still in the sim.
+void VacuumDropAll(DWORD now, const char* why) {
+    if (!AnyActive()) return;
+    EachObject([&](uint32_t o, uint32_t) {
+        if (Stand* s = StandOf(o)) if (s->active) Release(*s, now, why);
+    });
+    VacuumForget(now);
+}
+
 void PullTick(DWORD now) {
-    if (!pull || !(rigSpecial::lineOwned || force) || !inLevel) return;   // 0.1.3.352: the pull no longer needs the lasers on
+    if (!inLevel) { for (Stand& s : stands) if (s.active) { s.active = false; s.released = now; } return; }   // 0.1.3.358: the level went: call nothing
+    if (!pull || !(rigSpecial::lineOwned || force)) { VacuumDropAll(now, "the pull is off"); return; }   // 0.1.3.352: the pull no longer needs the lasers on
     // 0.1.3.349: the drag (20 Hz) and the hit (per-enemy, pullMs) run off their own gates now; the
     // hit's PullDue is only consulted on a hit gate so the throttle is not spent on drag scans.
     const bool dragNow = static_cast<LONG>(now - dragAt) >= 50;
@@ -448,7 +636,8 @@ void PullTick(DWORD now) {
     if (hitNow) pullAt = now;
     const uint32_t me = LocalCampaignPlayer();
     if (!me) return;
-    if (!RefreshMines(me, now)) return;   // 0.1.3.352: collect the mines for the drag (works with the lasers off)
+    if (!RefreshMines(me, now)) { VacuumDropAll(now, "no mine left"); return; }   // 0.1.3.352: collect the mines for the drag (works with the lasers off)
+    if (dragNow) VacuumForget(now);   // 0.1.3.358
     const float r2 = pullRadius * pullRadius;
     const float dragSpeed = pullForce * 0.25f;   // m/s: the default 12 drags at 3
     EachObject([&](uint32_t o, uint32_t vt) {
@@ -463,14 +652,19 @@ void PullTick(DWORD now) {
             const float d2 = dx * dx + dy * dy + dz * dz;
             if (d2 < bestD2) { bestD2 = d2; best = static_cast<int>(i); }
         }
-        if (best < 0) return;
         const uint32_t hc = hits::FindHealthComponent(o);
         float health = 0.0f;
-        if (!hc || !Read(hc + hits::kHealthCurrent, &health, 4) || !(health > 0.0f)) return;   // the dead are not dragged
+        const bool alive = hc && Read(hc + hits::kHealthCurrent, &health, 4) && health > 0.0f;
+        if (best < 0 || !alive) {   // 0.1.3.358: out of reach (or dead): the game's pull lets go
+            if (dragNow) VacuumTick(o, nullptr, p, now);
+            return;
+        }
         const Mine& m = mines[best];
         tklook::Touch(o, now);   // 0.1.3.356: the kinesis look stays on whatever is in reach, moving or not
         const bool caughtNow = FirstCatch(o, now);   // every scan: keeps it caught while in reach
         if (caughtNow) VacuumProbe(o, vt);   // 0.1.3.357: read-only, the first of each kind
+        if (dragNow && VacuumTick(o, &m, p, now)) return;   // 0.1.3.358: the game's own decompression pull has it
+        if (const Stand* st = StandOf(o)) if (st->active) return;   // ... also between the 20 Hz scans: no drag, no stagger
         // 0.1.3.349: the drag itself - a step toward the mine, stopping 0.45 m short of it
         if (dragNow) {
             const float dist = std::sqrt(bestD2);
