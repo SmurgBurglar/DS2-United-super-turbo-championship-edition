@@ -793,7 +793,78 @@ void PullTick(DWORD now) {
     });
 }
 
+// --- jam log (0.1.3.371; the user: "sometimes the linegun "jams" this is a base game bug", then "Add the jam log").
+// Watches the local Isaac's Line Gun: a trigger press while aiming that fires nothing (the clip does not drop and
+// gun+0x374, the last fired object, does not change within 1.2 s) logs "linegun: jam?" with the clip, capacity,
+// flags (+0x390), the held kinesis body, and every gun dword in 0x2F0-0x460 that differs from the last shot that
+// fired. When the gun fires again: "linegun: jam over" with the presses and seconds it lasted and what changed.
+namespace jam {
+constexpr uint32_t kLo = 0x2F0, kHi = 0x460, kWords = (kHi - kLo) / 4;
+uint32_t good[kWords], gun = 0;
+bool haveGood = false, wasFire = false, jammed = false;
+DWORD pressAt = 0, jamAt = 0;
+int pressClip = 0, presses = 0;
+uint32_t pressFired = 0;
+unsigned lines = 0;
+void Diff(const uint32_t* now, char* out, size_t size) {
+    size_t used = 0;
+    out[0] = 0;
+    if (!haveGood) { std::snprintf(out, size, " no shot seen yet"); return; }
+    for (uint32_t i = 0; i < kWords && used + 24 < size; ++i)
+        if (now[i] != good[i]) used += std::snprintf(out + used, size - used, " +%03X:%08X->%08X", kLo + i * 4, good[i], now[i]);
+    if (!used) std::snprintf(out, size, " none");
+}
 void Tick(DWORD now) {
+    const uint32_t me = inLevel ? LocalCampaignPlayer() : 0;
+    uint32_t ref = 0;
+    if (!HoldingLineGun(me) || !Read(me + bot::kActiveItem, &ref, 4)) { wasFire = false; pressAt = 0; return; }
+    const uint32_t g = ref - 0x10;
+    if (g != gun) { gun = g; haveGood = false; jammed = false; presses = 0; pressAt = 0; }
+    uint32_t controller = ~0u, dm = 0;
+    uint16_t b = 0;
+    if (!Read(me + 0x41C, &controller, 4) || controller >= 16 || !Read(base + bot::kDeviceManagerRva, &dm, 4) || !dm ||
+        !Read(dm + bot::kPadBase + controller * bot::kPadSize + 0x10, &b, 2)) return;
+    int clip = 0, cap = 0;
+    uint32_t fired = 0, flags = 0, words[kWords];
+    Read(g + 0x39C, &clip, 4);
+    Read(g + 0x3E4, &cap, 4);
+    Read(g + kLineGunFired, &fired, 4);
+    Read(g + 0x390, &flags, 4);
+    const bool readWords = Read(g + kLo, words, sizeof(words));
+    const bool fire = (b & bot::kFire) != 0, aim = (b & bot::kAim) != 0;
+    if (fire && !wasFire && aim && !pressAt) { pressAt = now; pressClip = clip; pressFired = fired; }
+    wasFire = fire;
+    if (!pressAt) return;
+    const bool shot = clip != pressClip || fired != pressFired;
+    if (shot) {
+        if (jammed) {
+            char diff[700];
+            if (readWords) Diff(words, diff, sizeof(diff)); else std::snprintf(diff, sizeof(diff), " unreadable");
+            Line("jam over: fired again after %d press(es), %.1f s; clip %d/%d flags %08X; changed since the last good shot:%s",
+                 presses, (now - jamAt) / 1000.0f, clip, cap, flags, diff);
+        }
+        jammed = false;
+        presses = 0;
+        pressAt = 0;
+        if (readWords) { std::memcpy(good, words, sizeof(good)); haveGood = true; }
+        return;
+    }
+    if (now - pressAt < 1200) return;
+    pressAt = 0;
+    if (clip <= 0) return;   // empty: the game reloads or clicks, not a jam
+    ++presses;
+    if (!jammed) { jammed = true; jamAt = now; }
+    if (lines >= 60) return;
+    ++lines;
+    char diff[700];
+    if (readWords) Diff(words, diff, sizeof(diff)); else std::snprintf(diff, sizeof(diff), " unreadable");
+    Line("jam? press %d fired nothing in 1.2 s: gun %08X clip %d/%d flags %08X last fired %08X pad %04X held body %08X; differs from the last good shot:%s",
+         presses, g, clip, cap, flags, fired, unsigned(b), unsigned(tk::LocalHeldBody()), diff);
+}
+}  // namespace jam
+
+void Tick(DWORD now) {
+    jam::Tick(now);   // 0.1.3.371
     DiscoveryTick(now);
     RenderTick(now);
     DamageTick(now);   // 0.1.3.342: the segments planned by RenderTick cut whatever crosses them
