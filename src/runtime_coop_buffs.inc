@@ -745,6 +745,7 @@ void RunEnd(LONG w, char* out, size_t size) {
 namespace wavestats {
 SRWLOCK lock = SRWLOCK_INIT;
 float damage = 0.0f;   // health this player lost in the wave
+float runDamage = 0.0f;   // and in the run (the mission page's scoreboard)
 coop_killstats::StatsPacket got[8]{};
 int gotCount = 0;
 LONG showWave = 0;
@@ -768,6 +769,7 @@ void NoteLoss(uint32_t component, float loss) {
     if (!me || !Read(component + hits::kComponentOwner, &owner, 4) || owner != me) return;
     AcquireSRWLockExclusive(&wavestats::lock);
     wavestats::damage += loss;
+    wavestats::runDamage += loss;
     ReleaseSRWLockExclusive(&wavestats::lock);
 }
 // A partner's stats (the receive loop, runtime_coop.inc).
@@ -833,9 +835,11 @@ void WaveStatsTick(DWORD now) {
     nextAt = now + 2500;
 }
 void KillWaveStart(LONG w) {
+    const bool newRun = w <= 1 || w < killstats::runWave;   // as WaveStart decides
     killstats::WaveStart(w);
     AcquireSRWLockExclusive(&wavestats::lock);
     wavestats::damage = 0.0f;
+    if (newRun) wavestats::runDamage = 0.0f;
     ReleaseSRWLockExclusive(&wavestats::lock);
 }
 void KillWaveEnd(LONG w, char* out, size_t size) { killstats::WaveEnd(w, out, size); }

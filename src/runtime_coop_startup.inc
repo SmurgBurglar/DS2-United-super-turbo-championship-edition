@@ -428,6 +428,7 @@ bool Install(FILE* log, const std::string& ini) {
     objectives::Install(log, ini);
     zone::Install(log, ini);
     buffs::Install(log, ini);
+    missionboard::Install(log, ini);
     poison::Install(log, ini);
     regrow::Install(log, poison::settingsFile);
     chat::Install(log, ini);

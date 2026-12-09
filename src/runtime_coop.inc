@@ -1050,6 +1050,7 @@ namespace buffs { void OnRemoteMarks(const survival_buffs::MarksWire& w); void A
                   int MarksNow(float (*xyz)[3], uint8_t* kinds, int max); bool BeaconShownAt(const float* xyz); extern volatile LONG shieldHits, aimMuted;
                   bool SeenExpiring(const float* xyz, uint8_t buff, DWORD now);   // 0.1.3.339: the beacon's drop is about to go (the flash)
                   void OnHit(const void* damage, uint32_t component, float before, float after); }
+namespace missionboard { bool Receive(const void* data, int size); }   // runtime_coop_missionboard.inc: the scoreboard
 namespace buffs { void ShowBox(const char* title, const char* body, const char* footer, DWORD ms); void OnStats(const coop_killstats::StatsPacket& p); bool CheatToggle(int b); bool CheatHeld(int b); }
 namespace chat { void OnPacket(const coop_chat::Packet& p); }   // runtime_coop_chat.inc   // runtime_coop_buffs.inc: the game's tutorial box ([Buffs] TutorialBox)
 namespace statsync { void OnHost(const void* data, size_t size); }   // runtime_coop_statsync.inc: the host's Player Stats
@@ -2696,6 +2697,9 @@ void ExchangePlayerState() {
         if (got == static_cast<int>(sizeof(necro::PoolPacket))) std::memcpy(&poolMagic, buffer, 4);
         if (story_objects::Receive(buffer, got, slot)) {
             accepted = true;
+        } else if (missionboard::Receive(buffer, got)) {
+            accepted = true;   // a player's stats for the RIG's mission page (checked there); the host passes them on
+            RelayToOthers(buffer, got, slot);
         } else if (got == mesh::kPacketBytes && fromHostEndpoint && mesh::OnBytes(buffer, got, slot, now)) {
             accepted = true;   // the host's session table and seed (told apart by the magic)
         } else if (packMagic == perks::kPackMagic) {
@@ -3943,6 +3947,8 @@ namespace shop { void buffs_fxprobe_Note(uint32_t out, const uint32_t* guid, uin
 #include "runtime_coop_upnp.inc"
 #include "runtime_coop_browser.inc"
 #include "runtime_coop_chat.inc"         // text chat between the players ([Chat])
+#include "coop_scoreboard.h"
+#include "runtime_coop_missionboard.inc"   // [Scoreboard] RigMissionPage: the RIG's mission page as the scoreboard
 namespace padpanels {
 DWORD pollAt = 0;   // Poll's last run
 volatile LONG loadingTicks = 0;
@@ -4221,6 +4227,7 @@ void Poll() {
     chat::Tick(GetTickCount());       // text chat ([Chat] Key)
     buffs::Tick(GetTickCount());      // power-up drops: a timed buff that ran out says so
     statsync::Tick(GetTickCount());   // [PlayerStats]: the host's for everyone, and the join messages
+    missionboard::Tick(GetTickCount());   // the scoreboard: this player's stats to the others
     enemyspeed::Tick();               // enemy speed per kind and mode ([EnemySpeed])
     lifetime::Tick(GetTickCount());   // how many corpses and body parts stay ([Lifetime])
     if (!IsHost()) {               // a client's music follows the host's state

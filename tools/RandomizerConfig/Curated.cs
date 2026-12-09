@@ -462,6 +462,9 @@ namespace DS2CoopConfig
                 .Under("Chat"));
             add(Key(Coop, "Chat", "Key", 89, "Chat key", "The key that opens the chat line (Y by default).", null));
             add(C(Coop, "Chat", "ShowSeconds", 10, 2, 120, "Chat lines stay (s)", "How long a chat line stays on screen before it fades."));
+            add(B(Coop, "Scoreboard", "RigMissionPage", 1, "Scoreboard on the RIG's mission page",
+                "The RIG menu's mission page lists every player (name and kills; up / down picks one) with the picked player's stats on the right: kills by gun, melee and kinesis, chain kills, accuracy, damage taken. The game's objectives follow as the last rows. Off: the page shows only the objectives.")
+                .Under("Scoreboard"));
 
             // ---- Look & Extras
             add(B(Extras, "Menu", "RedInGameMenus", 1, "Red in-game menus",

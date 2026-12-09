@@ -44,6 +44,7 @@ void WriteDiagnostics(FILE* log) {
     browser::WriteDiagnostics(log);
     buffs::WriteDiagnostics(log);
     statsync::WriteDiagnostics(log);
+    missionboard::WriteDiagnostics(log);
     upnp::WriteDiagnostics(log);
     {
         static LONG last = -1;
