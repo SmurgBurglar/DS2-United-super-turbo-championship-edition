@@ -204,13 +204,20 @@ void PlanBeams() {
     }
 }
 
+// Collect the placed mines (from the gun's last alt-fire object and the Detonator's list), off its
+// own 500 ms refresh. Runs whenever the lasers OR the pull are active, so the drag has mines even
+// with the lasers off (the user: LineGunMineLasers=0 keeps the pull on). Returns true if one exists.
+bool RefreshMines(uint32_t me, DWORD now) {
+    if (!(enabled || pull) || !(rigSpecial::lineOwned || force) || !inLevel) return false;
+    if (static_cast<LONG>(now - refreshAt) < 500) return mineCount > 0;
+    refreshAt = now;
+    CollectMines(me);
+    return mineCount > 0;
+}
 void RenderTick(DWORD now) {
     const uint32_t me = LocalCampaignPlayer();
-    if (!enabled || !(rigSpecial::lineOwned || force) || !inLevel || !me) { ReleaseAll("off"); return; }
-    if (static_cast<LONG>(now - refreshAt) < 500) return;
-    refreshAt = now;
-
-    CollectMines(me);
+    if (!RefreshMines(me, now)) { if (enabled) ReleaseAll("off"); return; }
+    if (!enabled) return;   // lasers off: mines are collected for the pull, no beams are built
     if (mineCount < 2) { ReleaseAll(mineVtableRva ? "fewer than two mines" : "the mine class is not known yet"); return; }
 
     // Re-plan only when the set of mines actually changed.
@@ -362,7 +369,7 @@ void Install(const std::string& ini) {
 }
 
 void PullTick(DWORD now) {
-    if (!pull || !enabled || !(rigSpecial::lineOwned || force) || !inLevel) return;
+    if (!pull || !(rigSpecial::lineOwned || force) || !inLevel) return;   // 0.1.3.352: the pull no longer needs the lasers on
     // 0.1.3.349: the drag (20 Hz) and the hit (per-enemy, pullMs) run off their own gates now; the
     // hit's PullDue is only consulted on a hit gate so the throttle is not spent on drag scans.
     const bool dragNow = static_cast<LONG>(now - dragAt) >= 50;
@@ -370,9 +377,9 @@ void PullTick(DWORD now) {
     if (!dragNow && !hitNow) return;
     if (dragNow) dragAt = now;
     if (hitNow) pullAt = now;
-    if (!mineCount) return;   // CollectMines (RenderTick, every 500 ms) fills the list; no class known = none
     const uint32_t me = LocalCampaignPlayer();
     if (!me) return;
+    if (!RefreshMines(me, now)) return;   // 0.1.3.352: collect the mines for the drag (works with the lasers off)
     const float r2 = pullRadius * pullRadius;
     const float dragSpeed = pullForce * 0.25f;   // m/s: the default 12 drags at 3
     EachObject([&](uint32_t o, uint32_t vt) {
