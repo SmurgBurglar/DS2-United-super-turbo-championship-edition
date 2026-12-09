@@ -21,7 +21,7 @@
 namespace escalation { float BotHitFactor(const void* damage, uint32_t component); }   // runtime_coop_escalation.inc
 namespace bot { bool MortalNow(); }   // runtime_coop_bot.inc
 namespace buffs { float MeleeDamageFactor(const void* damage); void ProbeHit(const void* damage, uint32_t component); void NoteLoss(uint32_t component, float loss); }   // runtime_coop_buffs.inc: Berserk
-namespace coat { void OnHit(const void* damage, uint32_t object); }   // runtime_coop_buffs.inc: STASIS COATING
+namespace buffs { namespace coat { void OnHit(const void* damage, uint32_t object); } }   // runtime_coop_buffs.inc: STASIS COATING (defined as buffs::coat::OnHit inside namespace buffs; 0.1.3.348 renames the declaration to match - the old bare coat::OnHit had no definition and LNK2019 killed the build)
 namespace escalation { float CurseHitFactor(const void* damage, uint32_t component); }   // runtime_coop_escalation.inc: [Curses]
 namespace hits {
 // 0x010BD030 with the usual base.
@@ -723,7 +723,7 @@ __declspec(noinline) bool HealthDamageThunk(safetyhook::InlineHook& hook, void* 
         buffs::ProbeHit(damage, object);   // Berserk's stagger probe (the DamageData dumped)
         // and the local Isaac's gun by its weapon level (runtime_coop_progress.inc)
         // and Berserk: this Isaac's melee hits harder (runtime_coop_buffs.inc)
-        coat::OnHit(damage, object);       // 0.230: the player's shots stasis-coat the ones they hit
+        buffs::coat::OnHit(damage, object);       // 0.230: the player's shots stasis-coat the ones they hit (0.1.3.348: the definition lives inside namespace buffs)
         const float deadEye = gameThread ? perks::deadeye::ShotFactor(damage, object, deadEyeLimb) : 1.0f;
         const float factor = escalation::BotHitFactor(damage, object) * progress::HitFactor(damage, object) * buffs::MeleeDamageFactor(damage) *
                              escalation::CurseHitFactor(damage, object) * deadEye;
