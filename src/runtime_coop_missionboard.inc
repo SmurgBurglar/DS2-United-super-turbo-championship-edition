@@ -20,10 +20,17 @@
 //   by the objective +0x6C, read with movaps: 16-byte aligned), +0x68 a number for the count,
 //   +0x440 its line, +0x444 its long text, +0x451 "changed".
 // Here, at both entries, the page's list becomes a list of ours: a node per player, its object a
-// copy of nothing but those fields (the row look: a real objective's data, copied, its count 0),
-// then the game's own objectives (their nodes point at the real objects). Nothing in the game
-// frees a list node or an objective through the page. The look is kept in DS2Profile.ini
-// [MissionScoreboard] for maps with no objective to copy it from.
+// copy of nothing but those fields, then the game's own objectives (their nodes point at the real
+// objects). Nothing in the game frees a list node or an objective through the page.
+// The row look is the game's own (0.1.3.359, so Survival maps need no campaign objective first):
+// the objective data's fields as the game registers them (0x010CB4F0: +0x00 CMD_SetActiveVFX,
+// +0x10 CMD_SetActiveHighlightedVFX, +0x20 CMD_SetHighlightVFX; 0x010FEE06: +0x48 priority,
+// +0x4C subobjective count, +0x50 / +0x60 / +0x70 / +0x80 the active / inactive / invalid /
+// completed colours, white by default), with the values every campaign objective uses
+// (ds_2_global.str: ui_obj_objective.vfx 553BF271, ui_obj_objective_sel.vfx ACBC078C,
+// ui_obj_highlight.vfx 7BB9764C; invalid red, completed green). Those effects ship in
+// ds_2_global.str and in all five MP maps' streams (mp_bombrun, mp_detonate, mp_escape, mp_gov,
+// mp_solar): every map Survival runs on has them.
 namespace missionboard {
 bool wanted = true, hooked = false;
 safetyhook::MidHook actionHook, condHook;
@@ -43,8 +50,21 @@ struct alignas(16) Data { unsigned char b[kDataBytes]; };
 struct alignas(16) List { unsigned char b[kListBytes]; };
 Obj objs[kRows]{};
 Data look{};
-bool haveLook = false;
-const char* lookFrom = "nothing";
+// The game's objective row look (see the top): GUIDs as the VFX references are kept (three equal
+// words and a fourth), colours as 4 floats.
+void MakeLook() {
+    auto vfx = [](unsigned at, uint32_t a, uint32_t d) { const uint32_t g[4] = {a, a, a, d}; std::memcpy(look.b + at, g, 16); };
+    auto rgba = [](unsigned at, float r, float g, float b, float a) { const float c[4] = {r, g, b, a}; std::memcpy(look.b + at, c, 16); };
+    std::memset(look.b, 0, kDataBytes);
+    vfx(0x00, 0x553BF271u, 0x3E6F0674u);   // ui_obj_objective.vfx: the row frame
+    vfx(0x10, 0xACBC078Cu, 0xD23AE416u);   // ui_obj_objective_sel.vfx: the row frame, selected
+    vfx(0x20, 0x7BB9764Cu, 0xD902D5C3u);   // ui_obj_highlight.vfx: the highlight
+    rgba(0x50, 1.0f, 1.0f, 1.0f, 1.0f);    // active: white (the default)
+    rgba(0x60, 1.0f, 1.0f, 1.0f, 1.0f);    // inactive: white (the default)
+    rgba(0x70, 1.0f, 0.0f, 0.0f, 1.0f);    // invalid: red
+    rgba(0x80, 0.2f, 1.0f, 0.2f, 1.0f);    // completed: green
+}
+constexpr uint32_t kColourWhite = 0, kColourGreen = 3;   // the objective +0x6C: 0 +0x50 .. 3 +0x80 (0x01071050)
 List list{};
 uint32_t nodes[kRows][2]{};
 char lines[kRows][48]{}, details[kRows][420]{};
@@ -55,9 +75,8 @@ SRWLOCK lock = SRWLOCK_INIT;
 coop_scoreboard::Board board;
 uint32_t sequence = 0;
 DWORD sentAt = 0;
-volatile LONG swaps = 0, restores = 0, refreshes = 0, noLook = 0, sent = 0, received = 0, refused = 0, faults = 0;
-bool noLookLogged = false, firstLogged = false;
-DWORD lookTriedAt = 0;
+volatile LONG swaps = 0, restores = 0, refreshes = 0, sent = 0, received = 0, refused = 0, faults = 0;
+bool lookMade = false, firstLogged = false;
 
 int Filter(unsigned) { InterlockedIncrement(&faults); return EXCEPTION_EXECUTE_HANDLER; }
 uint32_t Addr(const void* p) { return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p)); }
@@ -100,55 +119,6 @@ bool Receive(const void* data, int size) {
     return true;
 }
 
-// The row look: a real objective's data (copied: values only, GUIDs, hashes and colours), kept
-// in DS2Profile.ini for a map without objectives.
-void SaveLook() {
-    if (mpnative::profilePath.empty()) return;
-    char hex[kDataBytes * 2 + 1];
-    for (unsigned i = 0; i < kDataBytes; ++i) std::snprintf(hex + i * 2, 3, "%02X", look.b[i]);
-    WritePrivateProfileStringA("MissionScoreboard", "RowLook", hex, mpnative::profilePath.c_str());
-}
-bool LoadLook() {
-    if (mpnative::profilePath.empty()) return false;
-    char hex[kDataBytes * 2 + 8] = "";
-    GetPrivateProfileStringA("MissionScoreboard", "RowLook", "", hex, sizeof(hex), mpnative::profilePath.c_str());
-    if (std::strlen(hex) != kDataBytes * 2) return false;
-    Data d{};
-    for (unsigned i = 0; i < kDataBytes; ++i) {
-        const char pair[3] = {hex[i * 2], hex[i * 2 + 1], 0};
-        char* end = nullptr;
-        const unsigned long v = std::strtoul(pair, &end, 16);
-        if (end != pair + 2) return false;
-        d.b[i] = static_cast<unsigned char>(v);
-    }
-    uint32_t g[4];
-    std::memcpy(g, d.b, 16);
-    if (!(g[0] | g[1] | g[2] | g[3])) return false;
-    look = d;
-    return true;
-}
-bool TakeLook(uint32_t realObj) {
-    uint32_t data = 0;
-    Data d{};
-    if (!realObj || !Read(realObj + kObjData, &data, 4) || data < 0x10000 || !Read(data, d.b, kDataBytes)) return false;
-    uint32_t g[4];
-    std::memcpy(g, d.b, 16);
-    if (!(g[0] | g[1] | g[2] | g[3])) return false;
-    Put<uint32_t>(d.b + kDataCount, 0);   // no "(n/m)" after a name
-    const bool changed = !haveLook || std::memcmp(d.b, look.b, kDataBytes) != 0;
-    look = d;
-    haveLook = true;
-    lookFrom = "an objective of this map";
-    if (changed) {
-        SaveLook();
-        uint32_t h[4];
-        std::memcpy(h, d.b + 0x20, 16);
-        gate::Event("mission scoreboard: row look taken from objective %08X (data %08X): frame %08X-%08X, highlight %08X-%08X; saved to DS2Profile.ini", realObj, data, g[0],
-                    g[3], h[0], h[3]);
-    }
-    return true;
-}
-
 // The texts of every row (from the packets now).
 void Texts(const coop_scoreboard::Packet* rows, unsigned n) {
     for (unsigned i = 0; i < n && i < kRows; ++i) {
@@ -182,21 +152,9 @@ unsigned Players(coop_scoreboard::Packet* out, bool* local, unsigned cap) {
 
 // The list of ours: the players, then the game's objectives (at most 12 rows together).
 bool Build(uint32_t real) {
-    uint32_t first = 0, count = 0, firstObj = 0, colour = 0;
+    uint32_t first = 0;
     Read(real + kListFirst, &first, 4);
-    Read(real + kListCount, &count, 4);
-    if (first) Read(first, &firstObj, 4);
-    if (firstObj && TakeLook(firstObj)) Read(firstObj + kObjColour, &colour, 4);
-    if (!haveLook && LoadLook()) { haveLook = true; lookFrom = "DS2Profile.ini"; }
-    if (!haveLook) {
-        InterlockedIncrement(&noLook);
-        if (!noLookLogged) {
-            noLookLogged = true;
-            gate::Event("mission scoreboard: NOT shown: this map has no objective to copy the row look from and none is saved yet (open the mission page once on a campaign map)");
-        }
-        return false;
-    }
-    if (colour > 3) colour = 0;
+    if (!lookMade) { MakeLook(); lookMade = true; }
     coop_scoreboard::Packet rows[kRows];
     bool local[kRows];
     const unsigned players = Players(rows, local, kRows);
@@ -207,7 +165,7 @@ bool Build(uint32_t real) {
         std::memset(o, 0, kObjBytes);
         Put<uint32_t>(o + kObjData, Addr(look.b));
         Put<uint32_t>(o + kObjNumber, 0);
-        Put<uint32_t>(o + kObjColour, colour);
+        Put<uint32_t>(o + kObjColour, local[n] ? kColourGreen : kColourWhite);   // this player's row green
         Put<uint32_t>(o + kObjLine, Addr(lines[n]));
         Put<uint32_t>(o + kObjLong, Addr(details[n]));
         nodes[n][0] = Addr(o);
@@ -231,7 +189,8 @@ bool Build(uint32_t real) {
     Put<uint32_t>(list.b + kListCount, n);
     if (!firstLogged) {
         firstLogged = true;
-        gate::Event("mission scoreboard: shown: %u player row(s) + %u objective row(s), the row look from %s; first row \"%s\"", playerRows, n - playerRows, lookFrom, lines[0]);
+        gate::Event("mission scoreboard: shown: %u player row(s) + %u objective row(s) (the game's objective row look: ui_obj_objective.vfx); first row \"%s\"", playerRows,
+                    n - playerRows, lines[0]);
     }
     return true;
 }
@@ -294,8 +253,6 @@ void Swap(uint32_t sm, int action) {
     }
     if (shown != real) return;   // somebody else's list: left alone
     // the page was just made (it set its own list): ours, the cursor on the same row
-    if (noLookLogged && !haveLook && GetTickCount() - lookTriedAt < 2000) return;   // no look: not every frame again
-    lookTriedAt = GetTickCount();
     const int at = CursorAt(real);
     if (!Build(real)) return;
     CursorTo(ours, at >= 0 && at < static_cast<int>(rowCount) ? at : (at == -2 ? 0 : -1));
@@ -331,10 +288,10 @@ void Install(FILE* log, const std::string& ini) {
 void WriteDiagnostics(FILE* log) {
     if (!hooked) return;
     static LONG last = -1;
-    const LONG sum = swaps + restores * 3 + refreshes * 7 + noLook * 11 + sent * 13 + received * 17 + refused * 19 + faults * 23;
+    const LONG sum = swaps + restores * 3 + refreshes * 7 + sent * 13 + received * 17 + refused * 19 + faults * 23;
     if (sum == last) return;
     last = sum;
-    std::fprintf(log, "mission scoreboard: pages=%ld restored=%ld refreshes=%ld no_row_look=%ld rows=%u (players %u) | packets sent=%ld received=%ld refused=%ld | faults=%ld\n", swaps,
-                 restores, refreshes, noLook, rowCount, playerRows, sent, received, refused, faults);
+    std::fprintf(log, "mission scoreboard: pages=%ld restored=%ld refreshes=%ld rows=%u (players %u) | packets sent=%ld received=%ld refused=%ld | faults=%ld\n", swaps,
+                 restores, refreshes, rowCount, playerRows, sent, received, refused, faults);
 }
 }  // namespace missionboard
