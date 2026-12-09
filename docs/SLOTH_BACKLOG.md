@@ -196,6 +196,15 @@ arms itself (flag bit 0 + sensor). The laser stays off - the laser-layout hook s
 laser layout and the beam-effects hook still forces the beams off for proximity mines, and the
 touch/body/trigger (arm hold) hooks are untouched, so players stay safe. STATUS: DONE (0.1.3.353).
 
+## 21. 0.1.3.352's Line Gun mine pull broke the build (the user, 2026-12-09)
+STATUS: DONE (0.1.3.354). f7e3241 introduced RefreshMines - collect the placed mines whenever the
+lasers OR the pull are active, so a laser-off (LineGunMineLasers=0) gun still drags - at line 210,
+but 'pull' was still defined ~308 with the kinesis globals, so RefreshMines used it before its
+declaration: a hard compile error (C2065 'pull' undeclared) on every build since 0.1.3.352, which is
+why the last install stayed on 0.1.3.351. Fix: an extern bool pull; forward declaration up front; the
+real definition stays at ~308. Line Gun mine pull and Repellant's repel behave exactly as before - this
+only makes 0.1.3.352's change compile again.
+
 ---
 
 ### Suggested order of implementation (each = one version bump + typecheck + test + push)

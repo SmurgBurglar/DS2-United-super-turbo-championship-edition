@@ -207,6 +207,9 @@ void PlanBeams() {
 // Collect the placed mines (from the gun's last alt-fire object and the Detonator's list), off its
 // own 500 ms refresh. Runs whenever the lasers OR the pull are active, so the drag has mines even
 // with the lasers off (the user: LineGunMineLasers=0 keeps the pull on). Returns true if one exists.
+// 0.1.3.354 build fix: 'pull' is defined ~308 but used here; declare it up front so the pull's own
+// globals stay visible (they were moved down with the kinesis machinery in 0.1.3.347).
+extern bool pull;
 bool RefreshMines(uint32_t me, DWORD now) {
     if (!(enabled || pull) || !(rigSpecial::lineOwned || force) || !inLevel) return false;
     if (static_cast<LONG>(now - refreshAt) < 500) return mineCount > 0;
