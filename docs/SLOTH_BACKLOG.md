@@ -120,12 +120,13 @@ effect's position, apply Stasis (existing stasis code) to the necro. Needs an ef
 GUID pick and a hit-position check; probe session recommended.
 
 ## 13. Debug tabs: host grants access per player (+ "all")
-STATUS: PLAN (medium). Panel-claim sync between peers already exists
-(src/coop_panel_claims.h: Claim with sender/serial/token). Tabs live in
-src/runtime_coop_debugmenu.inc (kTabCount, TabName, TEST tab rows since 0.177/0.1.3.330).
-PLAN: a row at the top of every tab listing connected peers (and ALL); toggling writes a
-per-peer grant replicated like the panel claims; tab actions check the grant for the
-calling peer. The host is the only one who can toggle grants.
+STATUS: DONE (0.1.3.343, 608cd55; build fix 0.1.3.345, 67d0468). namespace access in
+src/runtime_coop_debugmenu.inc: an ALL row plus one row per partner sits on top of every tab
+(host only, hidden in solo); Space toggles, the grants go out over the side channel as an
+80-byte 'DGRT' packet about once a second and when the partner list changes (runtime_coop.inc
+receive loop, debugmenu::access::OnBytes); each client's Allowed() gates opening the menu and
+the menu closes itself when the grant is taken away. New partners start denied; denying one
+partner while ALL is on turns ALL off and grants everyone except that one.
 
 ## 14. TEST tab: enable the RIG store in campaign
 STATUS: DONE (0.1.3.339, a153e12). TEST-tab row forces the shop open on campaign maps
@@ -161,7 +162,7 @@ change description; versions are embedded in the messages).
 1. #14 TEST-tab campaign store (small, reuses existing flag) - DONE a153e12 (0.1.3.339)
 2. #4 buff marker flash (self-contained, visual) - DONE 9b57bfd (0.1.3.339)
 3. #11 line-gun mine arm delay + damaging lasers (extends 0.1.3.329-332 work) - DONE 973ecbc (0.1.3.339) + 0.1.3.342
-4. #13 debug-tab access grants (uses existing claim sync)
+4. #13 debug-tab access grants (uses existing claim sync) - DONE 608cd55 (0.1.3.343) + 67d0468 (0.1.3.345)
 5. #8 resolution row Q/R + LB/RB (extends settings work)
 6. #16 locator reveals necros in MP
 7. #12 twitchy glow -> stasis
