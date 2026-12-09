@@ -4168,11 +4168,56 @@ void Install(const std::string& file) {
 // (+0x7C, 5 on a gun shot), through superk::CallHit (the game's whole handler, the hit reaction with
 // it). No template yet (no gun hit this session): the health set to 0 instead (no throw).
 // Never the unkillable ones (bosses, nests, tentacles, Guardians); the Ubermorph loses its limbs (0.224).
+// 0.1.3.349 (the user: "repell's ability to push enemys away was never finished"): the hit's
+// direction (+0x70) and push (+0x7C) never moved a body - the game's knockback is not part of this
+// hit path (the mine pull's first game log said the same: the one 0-amount hit taken came without
+// a drag, the rest refused by the game's gate). The throw is the body's own now: a kill launches
+// it away from Isaac at a RepellantForce-scaled speed and ThrowTick flies it (bot::MoveEntity, the
+// necro vent rescue's way) under gravity until it lands.
 namespace repel {
 float meters = 4.0f, force = 40.0f;   // 0.224: RepellantMeters 100; 0.1.3.265: 4 (the user)
 volatile LONG hits = 0, quiet = 0, refused = 0, lines = 0;
 DWORD lastAt = 0;
 alignas(16) unsigned char dd[hitmsg::kTemplateBytes];
+// 0.1.3.349: the bodies in flight. A launch registers the body, its speed away from Isaac (a
+// little up, as the hit aimed) and the ground it left from; ThrowTick integrates the arc every
+// frame and writes the position with bot::MoveEntity until the body is back at its launch height
+// (it landed), 2.5 s passed or the entity is gone. 32 slots; the oldest is recycled when full.
+struct Throw { uint32_t e = 0; float x = 0, y = 0, z = 0, vx = 0, vy = 0, vz = 0, floorY = 0; DWORD at = 0; };
+Throw thrown[32]{};
+volatile LONG throwLines = 0;
+DWORD lastThrowAt = 0;
+void LaunchThrow(uint32_t enemy, const coop_bot::Vec3& at, const coop_bot::Vec3& from) {
+    Throw* s = nullptr;
+    for (Throw& t : thrown) if (!t.e) { s = &t; break; }
+    if (!s) for (Throw& t : thrown) if (!s || t.at < s->at) s = &t;
+    if (!s) return;
+    coop_bot::Vec3 dir = coop_bot::Sub(at, from);
+    dir.y = 0.0f;
+    float len = coop_bot::Length(dir);
+    if (len < 0.01f) { dir = {1.0f, 0.0f, 0.0f}; len = 1.0f; }
+    dir = coop_bot::Scale(dir, 1.0f / len);
+    dir.y = 0.35f;   // up a little: thrown off, not into the floor
+    dir = coop_bot::Scale(dir, 1.0f / coop_bot::Length(dir));
+    const float speed = 1.0f + force * 0.15f;   // the default 40 leaves at 7 m/s; 5 (a gun shot's push) at 1.75
+    *s = Throw{enemy, at.x, at.y, at.z, dir.x * speed, dir.y * speed, dir.z * speed, at.y, GetTickCount()};
+    if (InterlockedIncrement(&throwLines) <= 12)
+        gate::Event("repellant: %08X thrown off at %.1f m/s (force %.0f)", enemy, speed, force);
+}
+void ThrowTick(DWORD now) {
+    const float dt = lastThrowAt ? static_cast<float>(static_cast<LONG>(now - lastThrowAt)) / 1000.0f : 0.0f;
+    lastThrowAt = now;
+    if (!(dt > 0.0f) || dt > 0.05f) return;   // a stalled frame: the arc waits for the next one
+    for (Throw& t : thrown) {
+        if (!t.e) continue;
+        uint32_t vt = 0;
+        if (!Read(t.e, &vt, 4) || static_cast<LONG>(now - t.at) > 2500) { t = Throw{}; continue; }   // gone, or its time is up
+        t.vy -= 15.0f * dt;   // gravity, a touch heavy so the arc reads as a throw
+        t.x += t.vx * dt; t.y += t.vy * dt; t.z += t.vz * dt;
+        if (t.y <= t.floorY && t.vy < 0.0f) { t = Throw{}; continue; }   // it landed: the body's own physics takes it from here
+        bot::MoveEntity(t.e, coop_bot::Vec3{t.x, t.y, t.z}, 0.0f);
+    }
+}
 bool Killable(coop_bot::EnemyKind k) {
     using EK = coop_bot::EnemyKind;
     return k != EK::Unknown && k != EK::Hunter && k != EK::Boss && k != EK::Nest && k != EK::GuardianTentacle && k != EK::Guardian;
@@ -4206,7 +4251,10 @@ void Strike(uint32_t me, uint32_t enemy, coop_bot::EnemyKind kind, const coop_bo
         float after = 1.0f;
         Read(hc + hits::kHealthCurrent, &after, 4);
         done = r == 1 && !(after > 0.0f);
-        if (done) InterlockedIncrement(&hits);
+        if (done) {
+            InterlockedIncrement(&hits);
+            LaunchThrow(enemy, at, mine);   // 0.1.3.349: the body flies off away from Isaac (the hit's own push never did)
+        }
         if (InterlockedIncrement(&lines) <= 40)
             gate::Event("repellant: %s %08X at %.1f m: kinesis hit %s (health %.0f -> %.0f, force %.0f, template: %s)", superk::KindName(kind), enemy, coop_bot::Distance(at, mine),
                         r == 1 ? "taken" : r == 0 ? "refused" : "FAULT", health, after, force, hitmsg::tmplSource);
@@ -4214,6 +4262,7 @@ void Strike(uint32_t me, uint32_t enemy, coop_bot::EnemyKind kind, const coop_bo
     if (!done) {
         if (hits::CallSetHealth(hc, 0.0f)) {
             InterlockedIncrement(&quiet);
+            LaunchThrow(enemy, at, mine);   // 0.1.3.349: the quiet kill is thrown too
             if (InterlockedIncrement(&lines) <= 40)
                 gate::Event("repellant: %s %08X killed by its health (the hit did not kill it)", superk::KindName(kind), enemy);
         } else {
@@ -4242,6 +4291,7 @@ void TearUber(uint32_t me, uint32_t e, const coop_bot::Vec3& at, const coop_bot:
     if (torn && InterlockedIncrement(&lines) <= 40) gate::Event("repellant: Ubermorph %08X at %.1f m: %d limb(s) torn off", e, coop_bot::Distance(at, mine), torn);
 }
 void Tick(DWORD now) {
+    ThrowTick(now);   // 0.1.3.349: a body in flight keeps flying after the buff ran out (or the level moved on)
     if (!On(survival_buffs::kRepellant) || now - lastAt < 100) return;
     lastAt = now;
     const uint32_t me = LocalCampaignPlayer();

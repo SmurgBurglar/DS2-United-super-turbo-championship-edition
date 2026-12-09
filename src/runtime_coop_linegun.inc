@@ -290,10 +290,19 @@ void DamageTick(DWORD now) {
 // Ghost copies on machines that do not own the enemy are skipped, as the laser pass skips them.
 // [Loadout] LineGunPull (0 = off, the lasers keep running) / LineGunPullRadius / LineGunPullForce /
 // LineGunPullMs / LineGunPullDamage.
+// 0.1.3.349 (the user: the mines' pull "never did" work): the first game log of 0.1.3.347 answered
+// the backlog's open question - a 0-amount hit carries no push (the one hit taken came without a
+// drag, the rest the game's gate refused). The drag is the body's own now, the way Repellant's
+// throw is (bot::MoveEntity): the scan runs at 20 Hz and moves every living enemy in reach a step
+// toward its nearest mine (LineGunPullForce/4 metres per second, stopping 0.45 m short of it).
+// The kinesis-marked hit keeps its per-enemy pullMs throttle and rides along as the bonus it
+// always was: the game's reaction when its gate takes it, and LineGunPullDamage's cut.
 float pullRadius = 6.0f, pullForce = 12.0f, pullDamage = 0.0f;
 bool pull = true;
 DWORD pullMs = 400, pullAt = 0;
 volatile LONG pullLines = 0;
+DWORD dragAt = 0;                 // 0.1.3.349: the drag's own 20 Hz gate
+volatile LONG dragLines = 0;
 constexpr unsigned kPullDdBytes = 0x100;         // hitmsg::kTemplateBytes, defined further down buffs.inc
 constexpr uint32_t kPullInflictor = 0x40000;     // superk's kTkInflictor: the hit reads as kinesis
 alignas(16) unsigned char pullDd[kPullDdBytes]{};
@@ -345,7 +354,7 @@ void Install(const std::string& ini) {
         pullDamage = std::isfinite(pd) && pd >= 0.0f ? (pd > 500.0f ? 500.0f : pd) : 0.0f;
         const int pms = GetPrivateProfileIntA("Loadout", "LineGunPullMs", 400, ini.c_str());
         pullMs = static_cast<DWORD>(pms < 100 ? 100 : (pms > 5000 ? 5000 : pms));
-        if (pull) Line("pull: the mines drag within %.1f m with force %.0f every %u ms (damage %.0f)", pullRadius, pullForce, pullMs, pullDamage);
+        if (pull) Line("pull: the mines drag within %.1f m at %.1f m/s (force %.0f), the hit every %u ms (damage %.0f)", pullRadius, pullForce * 0.25f, pullForce, pullMs, pullDamage);
     }
     if (!enabled) return;
     Line("lasers: %s (%s)", mineVtableRva ? "the mine class is known" : "watching for the mine class", kindFile.c_str());
@@ -354,12 +363,18 @@ void Install(const std::string& ini) {
 
 void PullTick(DWORD now) {
     if (!pull || !enabled || !(rigSpecial::lineOwned || force) || !inLevel) return;
-    if (static_cast<LONG>(now - pullAt) < static_cast<LONG>(pullMs)) return;
-    pullAt = now;
+    // 0.1.3.349: the drag (20 Hz) and the hit (per-enemy, pullMs) run off their own gates now; the
+    // hit's PullDue is only consulted on a hit gate so the throttle is not spent on drag scans.
+    const bool dragNow = static_cast<LONG>(now - dragAt) >= 50;
+    const bool hitNow = static_cast<LONG>(now - pullAt) >= static_cast<LONG>(pullMs);
+    if (!dragNow && !hitNow) return;
+    if (dragNow) dragAt = now;
+    if (hitNow) pullAt = now;
     if (!mineCount) return;   // CollectMines (RenderTick, every 500 ms) fills the list; no class known = none
     const uint32_t me = LocalCampaignPlayer();
     if (!me) return;
     const float r2 = pullRadius * pullRadius;
+    const float dragSpeed = pullForce * 0.25f;   // m/s: the default 12 drags at 3
     EachObject([&](uint32_t o, uint32_t vt) {
         if (bot_sense::KindOf(vt) == coop_bot::EnemyKind::Unknown || IsPlayerOrNecroEntity(o) || phantom::Is(o)) return;
         uint32_t proxy = 0;
@@ -372,11 +387,28 @@ void PullTick(DWORD now) {
             const float d2 = dx * dx + dy * dy + dz * dz;
             if (d2 < bestD2) { bestD2 = d2; best = static_cast<int>(i); }
         }
-        if (best < 0 || !PullDue(o, now)) return;
+        if (best < 0) return;
         const uint32_t hc = hits::FindHealthComponent(o);
         float health = 0.0f;
         if (!hc || !Read(hc + hits::kHealthCurrent, &health, 4) || !(health > 0.0f)) return;   // the dead are not dragged
         const Mine& m = mines[best];
+        // 0.1.3.349: the drag itself - a step toward the mine, stopping 0.45 m short of it
+        if (dragNow) {
+            const float dist = std::sqrt(bestD2);
+            if (dist > 0.5f) {
+                float step = dragSpeed * 0.05f;
+                const float maxStep = dist - 0.45f;
+                if (step > maxStep) step = maxStep;
+                if (step > 0.001f) {
+                    const float nx = p[0] + (m.x - p[0]) / dist * step;
+                    const float ny = p[1] + (m.y - p[1]) / dist * step;
+                    const float nz = p[2] + (m.z - p[2]) / dist * step;
+                    if (bot::MoveEntity(o, coop_bot::Vec3{nx, ny, nz}, 0.0f) && InterlockedIncrement(&dragLines) <= 12)
+                        Line("pull: %08X dragged toward mine %08X (%.1f m, %.1f m/s, the body moved)", o, m.object, dist, dragSpeed);
+                }
+            }
+        }
+        if (!hitNow || !PullDue(o, now)) return;
         coop_bot::Vec3 at{p[0], p[1], p[2]}, dir = coop_bot::Sub(coop_bot::Vec3{m.x, m.y + 0.3f, m.z}, at);
         const float len = coop_bot::Length(dir);
         if (!(len > 0.05f)) return;

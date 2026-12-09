@@ -168,6 +168,21 @@ to the mine. Amount is LineGunPullDamage (default 0: drags without cutting). Per
 LineGunPullRadius (6) / LineGunPullForce (12) / LineGunPullMs (400) / LineGunPullDamage (0).
 Not yet seen in game: whether a 0-amount hit still carries its push is the first thing the log
 ("linegun: pull:") will say next session; refused/fault counts are in the same line.
+UPDATE (0.1.3.349): the log answered it - it does not. The user's first game run (2026-12-09):
+one hit "taken" with no drag, the rest "refused" by the game's gate, and the user: the pull
+"never did". PullTick now moves the bodies itself (bot::MoveEntity, the way Repellant's throw does
+in the same version): a 20 Hz scan drags every living enemy in reach toward its nearest mine at
+LineGunPullForce/4 m/s, stopping 0.45 m short; the kinesis-marked hit keeps its pullMs throttle as
+the reaction/cut bonus. STATUS: DONE (0.1.3.349).
+
+## 19. Repellant's push was never finished (the user, 2026-12-09)
+STATUS: DONE (0.1.3.349). The killing hit's direction (+0x70) and push (+0x7C) never moved a body -
+the game's knockback is not part of the CallHit path (the mine pull's log said the same). repel now
+launches every killed body itself: LaunchThrow registers it at the kill (the done path and the quiet
+health-set path) with a speed of 1 + RepellantForce x 0.15 m/s away from Isaac and a little up;
+ThrowTick (every frame, even after the buff ends) integrates the arc under gravity and writes the
+position with bot::MoveEntity until the body is back at its launch height, 2.5 s pass or the entity
+goes. 32 slots, the oldest recycled. The Ubermorph is still only torn at (it regrows).
 
 ---
 

@@ -15,9 +15,10 @@
 //   Super Kinesis  the player who took it (only him) does 8x damage with what he throws by
 //                  kinesis ([Buffs] SuperKinesisDamage; the hit's INFLICTOR_TK_DAMAGE flag)
 //                  for DurationSeconds.
-//   Repellant      the player who took it (only him): every enemy within 3 m of his Isaac dies,
-//                  thrown off as by a kinesis hit ([Buffs] RepellantMeters, RepellantForce), for
-//                  DurationSeconds (0.222).
+//   Repellant      the player who took it (only him): every enemy within 3 m of his Isaac dies and
+//                  its body is thrown off away from him (0.1.3.349: a real launch, RepellantForce
+//                  scales the speed; before that the hit's push words never moved a body)
+//                  ([Buffs] RepellantMeters, RepellantForce), for DurationSeconds (0.222).
 //   Power Node     the player who took it (only him) gets one weapon upgrade free at the store
 //                  (a real power node in his inventory). Not one of the random power-ups: any enemy's death
 //                  may leave one ([Buffs] PowerNodePercent, 0.5).
