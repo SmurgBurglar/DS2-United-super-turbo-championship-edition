@@ -62,7 +62,7 @@ void Keep(int look, uint32_t entity, DWORD now, int buff = -1);
 void Tick(DWORD now);
 bool QuietSound(uint32_t hash);
 bool On(int look);
-void Configure(bool mine, bool floor);
+void Configure(bool mine, bool floor, bool link);
 }
 namespace rigSpecial {}  // runtime_rig_special.inc defines this at global scope
 #include "runtime_rig_special.inc"
@@ -1805,7 +1805,8 @@ void Install(FILE* log, const std::string& ini) {
     {   // 0.1.3.363: the picked effects (fxlook)
         const bool mine = GetPrivateProfileIntA("Loadout", "MineEffects", 1, ini.c_str()) != 0;
         const bool floor = GetPrivateProfileIntA("Buffs", "BeaconFloorEffect", 1, file.c_str()) != 0;
-        fxlook::Configure(mine, floor);
+        const bool link = GetPrivateProfileIntA("Debug", "DetonatorLinkEffect", 1, ini.c_str()) != 0;   // 0.1.3.364
+        fxlook::Configure(mine, floor, link);
         std::fprintf(log, "fx look: mine light + mine grab %s ([Loadout] MineEffects), buff marker floor %s ([Buffs] BeaconFloorEffect)\n", mine ? "on" : "off", floor ? "on" : "off");
     }
     if (uiProbeOn || tbox::enabled || marker::on) {
@@ -6391,11 +6392,96 @@ constexpr int kPerActor = 2;   // 0.198: Isaac's every joint too
 volatile LONG placed = 0, failed = 0, noColour = 0;   // noColour: effects with no colour at +0x8C (left as they are)
 DWORD refreshedAt = 0;
 int Count() { limbglow::Gather(); return limbglow::candCount; }
+// 0.1.3.364 (the user: the effect between Isaac's left hand and what kinesis holds, "unless you know
+// what it is add a setting to draw the current effect between Isaac and a mine from the detonator").
+// Not known: the kinesis grab code (0x0089B960) spawns its effect on the held object with an offset
+// point (the 8th argument, from 0x0088B710) and, with nothing held, on Isaac's "l_wrist" bone
+// (0x0089B9F6, the bone from the Player vtable +0x90 by name); neither call takes a second end. So
+// while the effect test runs, its current effect is also laid along the line from Isaac's left wrist
+// to every Detonator mine on the level's list, one copy every 0.5 m (free effects, as the Line Gun
+// lasers' dots), renewed with the rest of the test every second. Step through the effects and tell
+// which number draws the kinesis beam. [Debug] DetonatorLinkEffect=1 (DS2United.ini).
+// Logged: "effect test: link: ..." lines.
+bool linkOn = true;
+constexpr unsigned kLinkMax = 64;
+uint32_t linkDots[kLinkMax]{};
+constexpr uint32_t kDetMineListRva = 0x1C976B8, kDetMineCountRva = 0x1C979B8;
+void LinkClear() {
+    for (uint32_t& h : linkDots) {
+        if (h && turret::HandleLive(&h)) turret::SoftKillRaw(&h);
+        h = 0;
+    }
+}
+// the Player's bone by name (Player vtable +0x90, thiscall(this, &out, name); the bone is out >> 2, as
+// the kinesis code reads it)
+__declspec(noinline) bool NamedBone(uint32_t e, const char* name, uint32_t& bone) {
+    uint32_t vt = 0, fn = 0, out = 0;
+    if (!Read(e, &vt, 4) || !Read(vt + 0x90, &fn, 4) || fn < base + 0x1000 || fn >= base + gate::kRdataLo) return false;
+    __try {
+        reinterpret_cast<void(__thiscall*)(void*, uint32_t*, const char*)>(fn)(reinterpret_cast<void*>(static_cast<uintptr_t>(e)), &out, name);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+    bone = out >> 2;
+    return bone > 0 && bone < 400;
+}
+// Isaac's left wrist in the world; his chest when the bone cannot be read (said in `how`)
+bool HandPos(uint32_t me, float* p, const char*& how) {
+    float feet[3]{};
+    if (!Read(me + 0xC0, feet, 12)) return false;
+    uint32_t bone = 0, vt = 0, fn = 0;
+    alignas(16) float w[4]{};
+    if (NamedBone(me, "l_wrist", bone) && Read(me, &vt, 4) && Read(vt + bot_sense::kWorldBonePosSlot, &fn, 4) && bot_sense::WorldBonePos(me, fn, bone, w)) {
+        const float dx = w[0] - feet[0], dy = w[1] - feet[1], dz = w[2] - feet[2];
+        if (std::isfinite(w[0]) && std::isfinite(w[1]) && std::isfinite(w[2]) && dx * dx + dz * dz < 1.5f * 1.5f && dy > -0.3f && dy < 2.5f) {
+            std::memcpy(p, w, 12);
+            how = "the l_wrist bone";
+            return true;
+        }
+    }
+    p[0] = feet[0]; p[1] = feet[1] + 1.3f; p[2] = feet[2];
+    how = "his chest (the l_wrist bone was not readable)";
+    return true;
+}
+void Link(const uint32_t* guid) {
+    LinkClear();
+    if (!linkOn) return;
+    const uint32_t me = LocalCampaignPlayer();
+    float hand[3]{};
+    const char* how = "";
+    uint32_t count = 0;
+    if (!me || !HandPos(me, hand, how) || !Read(base + kDetMineCountRva, &count, 4) || !count || count > 64) return;
+    unsigned n = 0, mines = 0, failed = 0;
+    for (uint32_t i = 0; i < count && n < kLinkMax; ++i) {
+        uint32_t ref = 0;
+        float at[3]{};
+        if (!Read(base + kDetMineListRva + i * 12, &ref, 4) || ref < 0x10010 || !Read(ref - 0x10 + 0xC0, at, 12) || !std::isfinite(at[0]) || !std::isfinite(at[1]) ||
+            !std::isfinite(at[2]))
+            continue;
+        const float dx = at[0] - hand[0], dy = at[1] - hand[1], dz = at[2] - hand[2];
+        const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (!(d > 0.2f) || d > 40.0f) continue;
+        ++mines;
+        const unsigned steps = static_cast<unsigned>(d / 0.5f) + 1;
+        for (unsigned k = 0; k < steps && n < kLinkMax; ++k) {
+            const float t = (static_cast<float>(k) + 0.5f) / static_cast<float>(steps);
+            alignas(16) float m[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, hand[0] + dx * t, hand[1] + dy * t, hand[2] + dz * t, 1};
+            if (turret::CreateRaw(&linkDots[n], guid, m) && linkDots[n]) ++n;
+            else { linkDots[n] = 0; ++failed; }
+        }
+    }
+    static uint32_t said = 0;
+    if (mines && said != guid[0] + guid[3]) {
+        said = guid[0] + guid[3];
+        gate::Event("effect test: link: %08X-%08X from Isaac's left hand (%s) to %u Detonator mine(s): %u copies laid, %u not created", guid[0], guid[3], how, mines, n, failed);
+    }
+}
 void ClearAll() {
     for (Fx& f : fx) {
         if (f.glow.slot) limbglow::Stop(f.glow);
         f = Fx{};
     }
+    LinkClear();   // 0.1.3.364
 }
 // The effect on an entity at a bone (0xFFFF: the whole body); the start matrix is its own
 // (+0x90: the entity's world matrix, which every entity has).
@@ -6542,6 +6628,7 @@ void Apply(DWORD now) {
     for (const beacon::Beacon& b : beacon::beacons)
         if (beacon::Alive(b.entity)) markers += Put(b.entity, 0xFFFFu, guid) ? 1u : 0u;
     if (beacon::Alive(debugmenu::spawntest::markerObject)) markers += Put(debugmenu::spawntest::markerObject, 0xFFFFu, guid) ? 1u : 0u;
+    Link(guid);   // 0.1.3.364: along the line from Isaac's left hand to each Detonator mine
     refreshedAt = now;
     static int loggedPick = 0;
     if (loggedPick != pick) {
@@ -6692,9 +6779,10 @@ DWORD quietThread = 0, quietAt = 0;
 uint32_t quiet[8]{};
 volatile LONG quietCount = 0, muted = 0, soundLines = 0;
 
-void Configure(bool mine, bool floor) {
+void Configure(bool mine, bool floor, bool link) {
     mineOn = mine;
     floorOn = floor;
+    fxtest::linkOn = link;
 }
 bool On(int look) {
     switch (look) {
