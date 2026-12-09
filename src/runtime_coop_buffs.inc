@@ -62,7 +62,7 @@ void Keep(int look, uint32_t entity, DWORD now, int buff = -1);
 void Tick(DWORD now);
 bool QuietSound(uint32_t hash);
 bool On(int look);
-void Configure(bool mine, bool floor, bool link);
+void Configure(bool mine, bool floor, bool link, bool beam);
 }
 namespace rigSpecial {}  // runtime_rig_special.inc defines this at global scope
 #include "runtime_rig_special.inc"
@@ -1806,7 +1806,8 @@ void Install(FILE* log, const std::string& ini) {
         const bool mine = GetPrivateProfileIntA("Loadout", "MineEffects", 1, ini.c_str()) != 0;
         const bool floor = GetPrivateProfileIntA("Buffs", "BeaconFloorEffect", 1, file.c_str()) != 0;
         const bool link = GetPrivateProfileIntA("Debug", "DetonatorLinkEffect", 1, ini.c_str()) != 0;   // 0.1.3.364
-        fxlook::Configure(mine, floor, link);
+        const bool beam = GetPrivateProfileIntA("Loadout", "DetonatorKinesisBeam", 1, ini.c_str()) != 0;   // 0.1.3.366
+        fxlook::Configure(mine, floor, link, beam);
         std::fprintf(log, "fx look: mine light + mine grab %s ([Loadout] MineEffects), buff marker floor %s ([Buffs] BeaconFloorEffect)\n", mine ? "on" : "off", floor ? "on" : "off");
     }
     if (uiProbeOn || tbox::enabled || marker::on) {
@@ -6769,6 +6770,7 @@ const Def kDefs[kLookCount] = {{"mine light (effect 1)", 0x18701DA0u, 0xF91A313B
                                {"repel (effect 6)", 0xAB08E629u, 0x15123879u},
                                {"buff floor (effect 7)", 0x8ABFFFFFu, 0x8DE55BD5u}};
 bool mineOn = true, floorOn = true;
+bool beamOn = true;   // 0.1.3.366: [Loadout] DetonatorKinesisBeam (BeamTick below)
 struct Entry { int look; uint32_t entity; uint32_t bone; uint32_t slot; DWORD startedAt, keptAt; int buff; };
 Entry table[128]{};
 volatile LONG started = 0, restarted = 0, failed = 0, stopped = 0, full = 0, coloured = 0, plain = 0;
@@ -6779,7 +6781,8 @@ DWORD quietThread = 0, quietAt = 0;
 uint32_t quiet[8]{};
 volatile LONG quietCount = 0, muted = 0, soundLines = 0;
 
-void Configure(bool mine, bool floor, bool link) {
+void Configure(bool mine, bool floor, bool link, bool beam) {
+    beamOn = beam;
     mineOn = mine;
     floorOn = floor;
     fxtest::linkOn = link;
@@ -6892,7 +6895,100 @@ void Keep(int look, uint32_t entity, DWORD now, int buff) {
         if (!e->slot && (!e->startedAt || now - e->startedAt >= 1000)) Start(*e, now);
     }
 }
+// 0.1.3.366 (the user: the kinesis effect between Isaac's left hand and what he grabs plays "whether
+// isaac's kinesis picks something up or not"; draw it between Isaac and the Detonator's mines). What
+// the exe does: on every kinesis use, 0x008A4AC5 starts PlayerSettings +0x494 on the held object and
+// 0x008A4B01 starts +0x4A4 (the effect test's effect 5) through the kinesis effect helper 0x0089B570
+// in its mode 2: a free effect (no parent) placed at the kinesis target point (state +0xB0) and turned
+// to point at Isaac's "l_wrist" bone by 0x00843B00 (cdecl(matrix, dir, 0, 0.01f, 1), only when the
+// two are more than 0.1 m apart). Here the same effect, read from PlayerSettings +0x4A4 as the game
+// reads it, stands at every Detonator mine (the level's list) within 30 m and points at Isaac's left
+// wrist, turned again every tick as he moves (SetMatrix), made again when it has ended (at most every
+// 0.3 s); a sound started inside its spawn is muted with the mine light's. [Loadout]
+// DetonatorKinesisBeam=1. Logged: "detonator beam: ..." lines.
+struct Beam { uint32_t mine; uint32_t handle; DWORD seen, madeAt; };
+Beam beams[16]{};
+volatile LONG beamMade = 0, beamRemade = 0, beamFailed = 0, beamLines = 0;
+bool BeamGuid(uint32_t* g) {
+    uint32_t settings = 0, attrs = 0;
+    if (Read(base + limbglow::kSettingsRva, &settings, 4) && settings && Read(settings + 0xC, &attrs, 4) && attrs && Read(attrs + 0x4A4, g, 16) && g[0] &&
+        g[0] == g[1] && g[1] == g[2])
+        return true;
+    g[0] = g[1] = g[2] = 0x8B65EFA5u;   // what +0x4A4 held in every log so far
+    g[3] = 0x0D698311u;
+    return false;
+}
+__declspec(noinline) bool Aim(float* matrix, const float* dir) {
+    __try {
+        reinterpret_cast<void(__cdecl*)(float*, const float*, int, float, int)>(base + 0x443B00)(matrix, dir, 0, 0.01f, 1);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+void BeamDrop(Beam& b) {
+    if (b.handle && turret::HandleLive(&b.handle)) turret::SoftKillRaw(&b.handle);
+    b = Beam{};
+}
+void BeamTick(DWORD now) {
+    const bool running = mpmap::LmState(nullptr) == coop_mpmap::kRunning && !debugmenu::InMainMenu();
+    const uint32_t me = running && beamOn ? LocalCampaignPlayer() : 0;
+    float hand[3]{};
+    const char* how = "";
+    uint32_t count = 0;
+    if (!me || !fxtest::HandPos(me, hand, how) || !Read(base + fxtest::kDetMineCountRva, &count, 4) || count > 64) count = 0;
+    uint32_t g[4];
+    const bool live = count && BeamGuid(g);
+    if (count && !live) {
+        static bool said = false;
+        if (!said) { said = true; gate::Event("detonator beam: PlayerSettings +0x4A4 not readable: using %08X-%08X", g[0], g[3]); }
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t ref = 0;
+        float at[3]{};
+        if (!Read(base + fxtest::kDetMineListRva + i * 12, &ref, 4) || ref < 0x10010) continue;
+        const uint32_t mine = ref - 0x10;
+        if (!Read(mine + 0xC0, at, 12) || !std::isfinite(at[0]) || !std::isfinite(at[1]) || !std::isfinite(at[2])) continue;
+        alignas(16) float dir[4] = {hand[0] - at[0], hand[1] - at[1], hand[2] - at[2], 0.0f};
+        const float d = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+        if (d > 30.0f) continue;
+        Beam* b = nullptr;
+        for (Beam& x : beams) if (x.mine == mine) { b = &x; break; }
+        if (!b) {
+            for (Beam& x : beams) if (!x.mine) { b = &x; break; }
+            if (!b) break;
+            *b = Beam{mine, 0, 0, 0};
+        }
+        b->seen = now;
+        alignas(16) float m[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, at[0], at[1], at[2], 1};
+        if (d > 0.1f) {
+            dir[0] /= d; dir[1] /= d; dir[2] /= d;
+            Aim(m, dir);
+        }
+        if (b->handle && turret::HandleLive(&b->handle)) { turret::SetMatrixRaw(&b->handle, m); continue; }
+        if (b->madeAt && now - b->madeAt < 300) continue;
+        const bool again = b->madeAt != 0;
+        b->madeAt = now;
+        b->handle = 0;
+        quietThread = GetCurrentThreadId();
+        const bool ok = turret::CreateRaw(&b->handle, g, m) && b->handle;
+        quietThread = 0;
+        if (!ok) { b->handle = 0; if (InterlockedIncrement(&beamFailed) <= 5) gate::Event("detonator beam: %08X-%08X did NOT start at mine %08X", g[0], g[3], mine); continue; }
+        InterlockedIncrement(again ? &beamRemade : &beamMade);
+        if (InterlockedIncrement(&beamLines) <= 12)
+            gate::Event("detonator beam: %08X-%08X %s at mine %08X, pointing at Isaac's left hand (%s), %.1f m", g[0], g[3], again ? "started again (the last one ended)" : "started",
+                        mine, how, d);
+    }
+    for (Beam& b : beams)
+        if (b.mine && b.seen != now) BeamDrop(b);
+    static DWORD said = 0;
+    if (beamMade && now - said > 60000) {
+        said = now;
+        gate::Event("detonator beam: started %ld, started again %ld (a beam that keeps ending is short-lived), failed %ld", beamMade, beamRemade, beamFailed);
+    }
+}
 void Tick(DWORD now) {
+    BeamTick(now);   // 0.1.3.366
     const bool running = mpmap::LmState(nullptr) == coop_mpmap::kRunning && !debugmenu::InMainMenu();
     for (Entry& e : table) {
         if (!e.entity) continue;

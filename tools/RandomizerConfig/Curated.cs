@@ -1019,6 +1019,7 @@ namespace DS2CoopConfig
             add(C(Multiplayer, "Loadout", "LineGunVacuumMs", 4000, 500, 30000, "Line Gun mine: vacuum pull time (ms)",
                 "How long one vacuum pull lasts before the enemy is let go (then a 3 s rest)."));
             add(B(Multiplayer, "Loadout", "LineGunPullItems", 1, "Line Gun mine: draws in items", "Loose pickups and kinesis props within a mine's pull radius are drawn to the mine."));
+            add(B(Multiplayer, "Loadout", "DetonatorKinesisBeam", 1, "Detonator mines: kinesis beam to Isaac", "Each Detonator mine shows the kinesis beam pointing at Isaac's left hand."));
             add(B(Multiplayer, "Loadout", "MineEffects", 1, "Mine effects", "A Line Gun mine shows an effect while it holds an enemy."));
             add(B(Multiplayer, "MpMap", "Enabled", 0, "Multiplayer map visit",
                 "Plays a multiplayer map in single player: press the key below twice within 3 seconds in the campaign, and again on the map to go back to your checkpoint. Survival and the main menu entries build on it. Back up your save first.")
