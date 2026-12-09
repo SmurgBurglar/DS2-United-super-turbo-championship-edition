@@ -156,6 +156,19 @@ STATUS: DONE. `docs/CHANGELOG_CATALOG.md` - all 182 commits from the first publi
 release to 0.1.3.338, oldest first, each line one change (the commit message is the
 change description; versions are embedded in the messages).
 
+## 18. Line Gun bench Special: the mines pull enemies toward them (new task, session of 2026-12-09)
+STATUS: DONE (0.1.3.347). PullTick in src/runtime_coop_linegun.inc: while the bench Special is
+filled (rigSpecial::lineOwned, or the TEST tab's force), every living enemy within
+LineGunPullRadius metres of a placed mine takes a kinesis-marked hit every LineGunPullMs
+aimed at that mine - the same machinery as Repellant (repel::Strike: hitmsg's DamageData
+template, superk::CallHit/JointOf, inflictor 0x40000) with the direction (+0x70) reversed toward
+the mine and the push (+0x7C) at LineGunPullForce, so the game's own knockback drags the enemy
+to the mine. Amount is LineGunPullDamage (default 0: drags without cutting). Per-enemy throttle
+(32 slots), ghost copies and phantoms skipped, the dead left alone. INI: [Loadout] LineGunPull /
+LineGunPullRadius (6) / LineGunPullForce (12) / LineGunPullMs (400) / LineGunPullDamage (0).
+Not yet seen in game: whether a 0-amount hit still carries its push is the first thing the log
+("linegun: pull:") will say next session; refused/fault counts are in the same line.
+
 ---
 
 ### Suggested order of implementation (each = one version bump + typecheck + test + push)

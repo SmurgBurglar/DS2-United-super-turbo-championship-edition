@@ -1,4 +1,9 @@
 // Dead Space 2 United by Richard Hafer.
+// 0.1.3.347: the kinesis hit machinery the mine pull reuses (hitmsg's template, superk's CallHit and
+// JointOf) is defined further down runtime_coop_buffs.inc; forward declarations so this file, which
+// buffs.inc includes at line 57, can call it. Same signatures as the definitions below.
+namespace hitmsg { const unsigned char* Template(); }
+namespace superk { __declspec(noinline) int CallHit(uint32_t npc, uint32_t component, uint32_t dd); __declspec(noinline) int JointOf(uint32_t entity, uint32_t zone); }
 // Line Gun bench Special upgrade (0.1.3.329; runtime_rig_special.inc appends the cell): once it is
 // filled in single-player story, glowing dots link each placed Line Gun mine to its nearest other
 // mine, so a laid line reads as one laser ([Loadout] LineGunMineLasers).
@@ -274,6 +279,33 @@ void DamageTick(DWORD now) {
     });
 }
 
+// --- the pull (0.1.3.347, the user: "special final linegun node upgrade makes it's mines pull
+// enemys toward them"): the mines drag ---
+// While the bench Special is filled (rigSpecial::lineOwned, or the TEST tab's force), every living
+// enemy within LineGunPullRadius metres of a placed mine takes a kinesis-marked hit every
+// LineGunPullMs milliseconds: the hit's direction (+0x70) points at that mine, its push (+0x7C) is
+// LineGunPullForce and its amount is LineGunPullDamage (default 0 - it drags, it does not cut).
+// The same machinery as Repellant (repel::Strike in runtime_coop_buffs.inc) with the direction
+// reversed: the game's own knockback carries the enemy to the mine, the hit reaction with it.
+// Ghost copies on machines that do not own the enemy are skipped, as the laser pass skips them.
+// [Loadout] LineGunPull (0 = off, the lasers keep running) / LineGunPullRadius / LineGunPullForce /
+// LineGunPullMs / LineGunPullDamage.
+float pullRadius = 6.0f, pullForce = 12.0f, pullDamage = 0.0f;
+bool pull = true;
+DWORD pullMs = 400, pullAt = 0;
+volatile LONG pullLines = 0;
+constexpr unsigned kPullDdBytes = 0x100;         // hitmsg::kTemplateBytes, defined further down buffs.inc
+constexpr uint32_t kPullInflictor = 0x40000;     // superk's kTkInflictor: the hit reads as kinesis
+alignas(16) unsigned char pullDd[kPullDdBytes]{};
+struct PullSeen { uint32_t e; DWORD at; };
+PullSeen pulled[32]{};
+// At most one pull per enemy per pullMs (the table is small and recycles stale slots, as PartTryDue's is).
+bool PullDue(uint32_t e, DWORD now) {
+    for (PullSeen& s : pulled) if (s.e == e) { if (static_cast<LONG>(now - s.at) < static_cast<LONG>(pullMs)) return false; s.at = now; return true; }
+    for (PullSeen& s : pulled) if (!s.e || static_cast<LONG>(now - s.at) > 30000) { s = PullSeen{e, now}; return true; }
+    return false;
+}
+
 void Install(const std::string& ini) {
     enabled = GetPrivateProfileIntA("Loadout", "LineGunMineLasers", 1, ini.c_str()) != 0;
     const size_t slash = ini.find_last_of("\\/");
@@ -298,14 +330,85 @@ void Install(const std::string& ini) {
         const int ms = GetPrivateProfileIntA("Loadout", "LineGunLaserTickMs", 500, ini.c_str());
         damageMs = static_cast<DWORD>(ms < 100 ? 100 : (ms > 5000 ? 5000 : ms));
     }
+    // 0.1.3.347: the pull settings, read whether or not the lasers are on
+    pull = GetPrivateProfileIntA("Loadout", "LineGunPull", 1, ini.c_str()) != 0;
+    {
+        char text[32] = "";
+        GetPrivateProfileStringA("Loadout", "LineGunPullRadius", "6", text, sizeof(text), ini.c_str());
+        const float pr = static_cast<float>(std::atof(text));
+        pullRadius = std::isfinite(pr) && pr > 0.0f ? (pr > 50.0f ? 50.0f : pr) : 6.0f;
+        GetPrivateProfileStringA("Loadout", "LineGunPullForce", "12", text, sizeof(text), ini.c_str());
+        const float pf = static_cast<float>(std::atof(text));
+        pullForce = std::isfinite(pf) && pf > 0.0f ? (pf > 200.0f ? 200.0f : pf) : 12.0f;
+        GetPrivateProfileStringA("Loadout", "LineGunPullDamage", "0", text, sizeof(text), ini.c_str());
+        const float pd = static_cast<float>(std::atof(text));
+        pullDamage = std::isfinite(pd) && pd >= 0.0f ? (pd > 500.0f ? 500.0f : pd) : 0.0f;
+        const int pms = GetPrivateProfileIntA("Loadout", "LineGunPullMs", 400, ini.c_str());
+        pullMs = static_cast<DWORD>(pms < 100 ? 100 : (pms > 5000 ? 5000 : pms));
+        if (pull) Line("pull: the mines drag within %.1f m with force %.0f every %u ms (damage %.0f)", pullRadius, pullForce, pullMs, pullDamage);
+    }
     if (!enabled) return;
     Line("lasers: %s (%s)", mineVtableRva ? "the mine class is known" : "watching for the mine class", kindFile.c_str());
     if (laserDamage > 0.0f) Line("lasers: the beams cut %.0f per %u ms within %.1f m of a segment", laserDamage, damageMs, laserRadius);
+}
+
+void PullTick(DWORD now) {
+    if (!pull || !enabled || !(rigSpecial::lineOwned || force) || !inLevel) return;
+    if (static_cast<LONG>(now - pullAt) < static_cast<LONG>(pullMs)) return;
+    pullAt = now;
+    if (!mineCount) return;   // CollectMines (RenderTick, every 500 ms) fills the list; no class known = none
+    const uint32_t me = LocalCampaignPlayer();
+    if (!me) return;
+    const float r2 = pullRadius * pullRadius;
+    EachObject([&](uint32_t o, uint32_t vt) {
+        if (bot_sense::KindOf(vt) == coop_bot::EnemyKind::Unknown || IsPlayerOrNecroEntity(o) || phantom::Is(o)) return;
+        uint32_t proxy = 0;
+        if (Read(o + bot_sense::kEntityReflectable + hits::kReflectableProxy, &proxy, 4) && proxy && !hits::Authoritative(proxy)) return;
+        float p[3]{};
+        if (!ObjectPos(o, p)) return;
+        int best = -1; float bestD2 = r2;
+        for (unsigned i = 0; i < mineCount; ++i) {
+            const float dx = mines[i].x - p[0], dy = mines[i].y - p[1], dz = mines[i].z - p[2];
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < bestD2) { bestD2 = d2; best = static_cast<int>(i); }
+        }
+        if (best < 0 || !PullDue(o, now)) return;
+        const uint32_t hc = hits::FindHealthComponent(o);
+        float health = 0.0f;
+        if (!hc || !Read(hc + hits::kHealthCurrent, &health, 4) || !(health > 0.0f)) return;   // the dead are not dragged
+        const Mine& m = mines[best];
+        coop_bot::Vec3 at{p[0], p[1], p[2]}, dir = coop_bot::Sub(coop_bot::Vec3{m.x, m.y + 0.3f, m.z}, at);
+        const float len = coop_bot::Length(dir);
+        if (!(len > 0.05f)) return;
+        dir = coop_bot::Scale(dir, 1.0f / len);
+        std::memset(pullDd, 0, sizeof(pullDd));
+        const unsigned char* tp = hitmsg::Template();
+        for (unsigned off : {0x00u, 0x54u, 0x5Cu, 0x60u, 0x64u, 0x68u, 0x6Cu, 0x90u}) std::memcpy(pullDd + off, tp + off, 4);
+        const float where[4] = {at.x, at.y + 1.0f, at.z, 1.0f};
+        const float d[3] = {dir.x, dir.y, dir.z};
+        const float amount = pullDamage;
+        const float forceNow = pullForce;
+        const int joint = superk::JointOf(o, 10);
+        const uint32_t part = joint >= 0 ? static_cast<uint32_t>(joint) : 0u;
+        const uint32_t attacker = me + 0x10;
+        std::memcpy(pullDd + 0x40, where, 16);
+        std::memcpy(pullDd + 0x50, &amount, 4);
+        std::memcpy(pullDd + 0x58, &part, 4);
+        std::memcpy(pullDd + 0x70, d, 12);
+        std::memcpy(pullDd + 0x7C, &forceNow, 4);
+        std::memcpy(pullDd + 0x80, &attacker, 4);
+        std::memcpy(pullDd + 0x94, &kPullInflictor, 4);
+        const int r = superk::CallHit(o, hc, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(pullDd)));
+        if (InterlockedIncrement(&pullLines) <= 20)
+            Line("pull: %08X dragged toward mine %08X (%.1f m, force %.0f, damage %.0f, hit %s)", o, m.object,
+                std::sqrt(bestD2), pullForce, pullDamage, r == 1 ? "taken" : r == 0 ? "refused" : "FAULT");
+    });
 }
 
 void Tick(DWORD now) {
     DiscoveryTick(now);
     RenderTick(now);
     DamageTick(now);   // 0.1.3.342: the segments planned by RenderTick cut whatever crosses them
+    PullTick(now);     // 0.1.3.347: the mines drag whatever stands near them
 }
 }
