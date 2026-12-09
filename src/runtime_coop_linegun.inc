@@ -413,8 +413,11 @@ void PullTick(DWORD now) {
                     const float nx = p[0] + (m.x - p[0]) / dist * step;
                     const float ny = p[1] + (m.y - p[1]) / dist * step;
                     const float nz = p[2] + (m.z - p[2]) / dist * step;
-                    if (bot::MoveEntity(o, coop_bot::Vec3{nx, ny, nz}, 0.0f) && InterlockedIncrement(&dragLines) <= 12)
-                        Line("pull: %08X dragged toward mine %08X (%.1f m, %.1f m/s, the body moved)", o, m.object, dist, dragSpeed);
+                    if (bot::MoveEntity(o, coop_bot::Vec3{nx, ny, nz}, 0.0f)) {
+                        tklook::Touch(o, now);   // 0.1.3.355: the kinesis look and sound on what is pulled
+                        if (InterlockedIncrement(&dragLines) <= 12)
+                            Line("pull: %08X dragged toward mine %08X (%.1f m, %.1f m/s, the body moved)", o, m.object, dist, dragSpeed);
+                    }
                 }
             }
         }

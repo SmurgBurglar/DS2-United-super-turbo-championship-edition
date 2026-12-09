@@ -52,6 +52,8 @@ volatile LONG ammoAsks = 0, activations = 0, remoteActivations = 0, marksSets = 
 bool endShown[survival_buffs::kBuffEnd]{};
 constexpr DWORD kMarksFreshMs = 1500;
 
+// 0.1.3.355: kinesis look on what Repellant pushes and Line Gun mines pull (tklook, before skcolor)
+namespace tklook { void Touch(uint32_t enemy, DWORD now); void Tick(DWORD now); void NoteSpawn(uint32_t ret, const uint32_t* guid); void NoteSound(uint32_t hash); }
 namespace rigSpecial {}  // runtime_rig_special.inc defines this at global scope
 #include "runtime_rig_special.inc"
 #include "runtime_coop_linegun.inc"   // buffs::lineLasers: the Line Gun bench Special's mine lasers (0.1.3.329)
@@ -1776,7 +1778,12 @@ void Install(FILE* log, const std::string& ini) {
     airMode = static_cast<int>(GetPrivateProfileIntA("Buffs", "AirTimer", 3, file.c_str()));
     ownBoxKind = static_cast<int>(GetPrivateProfileIntA("Buffs", "AirTimerBox", 0, file.c_str()));
     airMute = GetPrivateProfileIntA("Buffs", "AirTimerMute", 1, file.c_str()) != 0;
-    if (airMode == 3 && airMute) airMute = InstallBeepMute(log);
+    {   // 0.1.3.355: the sound start hook is always in (tklook learns the kinesis hold sound); the
+        // beep mute itself still only with AirTimer=3 and AirTimerMute=1, as before
+        const bool want = airMode == 3 && airMute;
+        const bool soundHooked = InstallBeepMute(log);
+        airMute = want && soundHooked;
+    }
     airTimer = airMode > 0;
     uiProbeOn = GetPrivateProfileIntA("Buffs", "UiProbe", 0, file.c_str()) != 0;
     tbox::enabled = GetPrivateProfileIntA("Buffs", "TutorialBox", 1, file.c_str()) != 0;
@@ -1874,6 +1881,7 @@ void LiveReload(DWORD now) {
                 berserkMelee, berserkKillMs, superKinesis, nameCard ? 1 : 0, noticePlace);
 }
 void TimerTick(DWORD now) {
+    tklook::Tick(now);   // 0.1.3.355: kinesis look on pushed/pulled enemies: released 0.6 s after
     rigSpecial::Tick(now);
     lineLasers::Tick(now);   // 0.1.3.329: mine-class discovery + the beams between mines
     if (!timerBars) return;
@@ -2401,6 +2409,7 @@ volatile LONG soundsMuted = 0, soundLines = 0;
 // beep each second; the repeat detection below only caught the second after a few beeps). The
 // show plays them inside the game's own show call, before ownShown: ownShowing covers that.
 void* __fastcall OnSoundStart(void* manager, void*, uint32_t hash, void* options) {
+    if (hash) tklook::NoteSound(hash);   // 0.1.3.355: learns the kinesis hold sound during a grab
     if ((ownShown || ownShowing) && airMute && hash) {
         for (unsigned i = 0; i < muteFirstCount; ++i)
             if (muteFirst[i] == hash) { InterlockedIncrement(&soundsMutedFirst); return nullptr; }
@@ -4366,8 +4375,10 @@ void Tick(DWORD now) {
         if (!Shove(e, mine, at, dt)) {
             if (InterlockedIncrement(&lines) <= 40)
                 gate::Event("repellant: %s %08X at %.1f m: could not shove (no transform)", superk::KindName(k), e, coop_bot::Distance(at, mine));
-        } else if (InterlockedIncrement(&lines) <= 40) {
-            gate::Event("repellant: %s %08X at %.1f m shoved away (%.0f m/s)", superk::KindName(k), e, coop_bot::Distance(at, mine), shoveSpeed);
+        } else {
+            tklook::Touch(e, now);   // 0.1.3.355: the kinesis look and sound on what is pushed
+            if (InterlockedIncrement(&lines) <= 40)
+                gate::Event("repellant: %s %08X at %.1f m shoved away (%.0f m/s)", superk::KindName(k), e, coop_bot::Distance(at, mine), shoveSpeed);
         }
     }
 }
@@ -5729,6 +5740,151 @@ void Install(FILE* log, const std::string& ini) {
     std::fprintf(log, "fx probe on ([Debug] FxProbe=1): world spawns %s, UI spawns through the store's hook\n", ok ? "hooked" : "NOT hooked");
 }
 }  // namespace fxprobe
+// 0.1.3.355 (the user: Repellant's push and the Line Gun mines' pull should look and sound like Isaac's
+// kinesis holding something). The look is learned from the game rather than guessed: the effect kinesis
+// starts on the held object comes through the world effect spawn from 0x0089B965 with its GUID from the
+// kinesis tuning (read in skcolor::OnSpawn, the hook already there), and the sounds that start in the
+// 600 ms after that spawn are the grab/hold sounds (OnSoundStart). A sound heard in two grabs is kept.
+// Both are saved in plugins\DS2KinesisLook.txt so they work from the next start without a grab first.
+// An affected enemy gets the effect on a body joint (limbbomb::FxOn), refreshed every 1.5 s while it is
+// pushed or pulled and stopped 0.6 s after; the sound plays on it through Entity::PlaySound (vtable
+// +0xA4, 0x007D1610, default options) when it starts being affected, at most every 3 s per enemy.
+// [Buffs] KinesisLookOnPush=1 / KinesisSoundOnPush=1 (DS2Survival.ini). Logged: "tk look: ..." lines.
+namespace tklook {
+bool fxOn = true, soundOn = true, loaded = false;
+uint32_t fx[4]{};
+volatile LONG haveFx = 0;
+uint32_t sounds[2]{};
+volatile LONG soundCount = 0;
+volatile DWORD grabAt = 0;
+SRWLOCK lock = SRWLOCK_INIT;
+uint32_t heard[2][8]{};   // the sounds of the last two grabs
+unsigned heardN[2]{}, grabIndex = 0;
+volatile LONG lines = 0, fxSpawned = 0, fxFailed = 0, played = 0, playRefused = 0;
+struct Slot { uint32_t e; limbglow::Glow glow; DWORD fxAt, soundAt, lastTouch; };
+Slot slots[32]{};
+constexpr uint32_t kEntityPlaySoundRva = 0x3D1610;
+std::string Path() {
+    const size_t cut = settingsFile.find_last_of("\\/");
+    return (cut == std::string::npos ? std::string() : settingsFile.substr(0, cut + 1)) + "DS2KinesisLook.txt";
+}
+void Save() {
+    FILE* f = nullptr;
+    if (fopen_s(&f, Path().c_str(), "w") || !f) return;
+    if (haveFx) std::fprintf(f, "fx=%08X-%08X-%08X-%08X\n", fx[0], fx[1], fx[2], fx[3]);
+    for (LONG i = 0; i < soundCount && i < 2; ++i) std::fprintf(f, "sound=%08X\n", sounds[i]);
+    std::fclose(f);
+}
+void Load() {
+    loaded = true;
+    fxOn = GetPrivateProfileIntA("Buffs", "KinesisLookOnPush", 1, settingsFile.c_str()) != 0;
+    soundOn = GetPrivateProfileIntA("Buffs", "KinesisSoundOnPush", 1, settingsFile.c_str()) != 0;
+    FILE* f = nullptr;
+    if (fopen_s(&f, Path().c_str(), "r") || !f) { gate::Event("tk look: nothing learned yet (%s): grab something with kinesis once", Path().c_str()); return; }
+    char line[96];
+    while (std::fgets(line, sizeof(line), f)) {
+        unsigned a = 0, b = 0, c = 0, d = 0;
+        if (sscanf_s(line, "fx=%8X-%8X-%8X-%8X", &a, &b, &c, &d) == 4) { fx[0] = a; fx[1] = b; fx[2] = c; fx[3] = d; haveFx = 1; }
+        else if (sscanf_s(line, "sound=%8X", &a) == 1 && a && soundCount < 2) sounds[soundCount++] = a;
+    }
+    std::fclose(f);
+    gate::Event("tk look: loaded effect %08X-%08X (%s), %ld sound(s) %08X %08X; effect %s, sound %s", fx[0], fx[3], haveFx ? "known" : "not learned",
+                soundCount, sounds[0], sounds[1], fxOn ? "on" : "off ([Buffs] KinesisLookOnPush=0)", soundOn ? "on" : "off ([Buffs] KinesisSoundOnPush=0)");
+}
+// the effect spawn from kinesis code: the held object's effect
+void NoteSpawn(uint32_t ret, const uint32_t* guid) {
+    if (!LocalCampaignPlayer()) return;
+    const DWORD now = GetTickCount();
+    AcquireSRWLockExclusive(&lock);
+    if (now - grabAt > 1500) { grabIndex ^= 1; heardN[grabIndex] = 0; }
+    grabAt = now;
+    const bool changed = !haveFx || std::memcmp(fx, guid, 16) != 0;
+    if (changed) { std::memcpy(fx, guid, 16); haveFx = 1; }
+    ReleaseSRWLockExclusive(&lock);
+    if (changed) {
+        Save();
+        gate::Event("tk look: learned the held-object effect %08X-%08X-%08X-%08X (from %08X)", guid[0], guid[1], guid[2], guid[3], ret);
+    }
+}
+// any thread: a sound starting within 600 ms of the held-object effect is a grab/hold sound
+void NoteSound(uint32_t hash) {
+    const DWORD at = grabAt;
+    if (!at || GetTickCount() - at > 600) return;
+    bool keep = false, dup = false;
+    AcquireSRWLockExclusive(&lock);
+    unsigned& n = heardN[grabIndex];
+    for (unsigned i = 0; i < n; ++i) if (heard[grabIndex][i] == hash) dup = true;
+    if (!dup && n < 8) {
+        heard[grabIndex][n++] = hash;
+        const unsigned other = grabIndex ^ 1;
+        for (unsigned i = 0; i < heardN[other]; ++i) if (heard[other][i] == hash) keep = true;
+        for (LONG i = 0; i < soundCount; ++i) if (sounds[i] == hash) keep = false;   // already kept
+        if (keep && soundCount < 2) sounds[soundCount++] = hash;
+        else keep = false;
+    }
+    ReleaseSRWLockExclusive(&lock);
+    if (!dup && InterlockedIncrement(&lines) <= 40)
+        gate::Event("tk look: sound %08X started %lu ms after the held-object effect%s", hash, static_cast<unsigned long>(GetTickCount() - at), keep ? ": heard in two grabs, kept" : "");
+    if (keep) Save();
+}
+__declspec(noinline) bool PlayOn(uint32_t e, uint32_t hash) {
+    uint32_t vt = 0, fn = 0;
+    if (!Read(e, &vt, 4) || !Read(vt + 0xA4, &fn, 4) || fn != base + kEntityPlaySoundRva) return false;   // only the game's own Entity::PlaySound
+    __try {
+        reinterpret_cast<void*(__thiscall*)(void*, uint32_t, void*)>(base + kEntityPlaySoundRva)(reinterpret_cast<void*>(static_cast<uintptr_t>(e)), hash, nullptr);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+// game thread: this enemy is being pushed or pulled now
+void Touch(uint32_t e, DWORD now) {
+    if (!loaded) Load();
+    if (!e || (!fxOn && !soundOn)) return;
+    Slot* s = nullptr;
+    for (Slot& x : slots) if (x.e == e) { s = &x; break; }
+    const bool fresh = !s;
+    if (!s) {
+        for (Slot& x : slots) if (!x.e) { s = &x; break; }
+        if (!s) {   // full: reuse the one touched longest ago
+            s = &slots[0];
+            for (Slot& x : slots) if (x.lastTouch < s->lastTouch) s = &x;
+            if (s->glow.slot) limbglow::Stop(s->glow);
+        }
+        *s = Slot{};
+        s->e = e;
+    }
+    s->lastTouch = now;
+    if (fxOn && haveFx && (!s->glow.slot || now - s->fxAt >= 1500)) {
+        if (s->glow.slot) limbglow::Stop(s->glow);
+        const int joint = superk::JointOf(e, 10);
+        uint32_t g[4];
+        std::memcpy(g, fx, 16);
+        if (limbbomb::FxOn(s->glow, e, joint >= 0 ? static_cast<uint32_t>(joint) : 0u, g)) InterlockedIncrement(&fxSpawned);
+        else if (InterlockedIncrement(&fxFailed) <= 10) gate::Event("tk look: effect did not spawn on %08X (joint %d)", e, joint);
+        s->fxAt = now;
+    }
+    if (soundOn && soundCount && (fresh || now - s->soundAt >= 3000)) {
+        s->soundAt = now;
+        bool any = false;
+        for (LONG i = 0; i < soundCount && i < 2; ++i) any |= PlayOn(e, sounds[i]);
+        if (any) InterlockedIncrement(&played);
+        else if (InterlockedIncrement(&playRefused) <= 10) gate::Event("tk look: no sound on %08X (its PlaySound slot is not Entity::PlaySound)", e);
+    }
+}
+void Tick(DWORD now) {
+    for (Slot& s : slots) {
+        if (!s.e || now - s.lastTouch < 600) continue;
+        if (s.glow.slot) limbglow::Stop(s.glow);
+        s = Slot{};
+    }
+    static DWORD said = 0;
+    if ((fxSpawned || played) && now - said > 60000) {
+        said = now;
+        gate::Event("tk look: effects %ld (failed %ld), sounds %ld (refused %ld)", fxSpawned, fxFailed, played, playRefused);
+    }
+}
+}  // namespace tklook
 // 0.1.3.238 (the user: "players with buffs have red kinesis rather than blue, but only that
 // player"): the effect probe found no colour of its own on a running effect (0.1.3.237: no
 // colour-like fields in an element's first 0x200 bytes; +0x8C is no tint), so the colour is the
@@ -5812,6 +5968,11 @@ void OnLoad(safetyhook::Context& ctx) {
 }
 void OnSpawn(safetyhook::Context& ctx) {
     __try {
+        {   // 0.1.3.355: tklook learns the effect kinesis starts on what Isaac holds (0x0089B965)
+            uint32_t ret = 0, gp = 0, g[4]{};
+            if (Read(static_cast<uint32_t>(ctx.esp), &ret, 4) && ret == static_cast<uint32_t>(base) + 0x49B965 &&
+                Read(static_cast<uint32_t>(ctx.esp) + 8, &gp, 4) && gp && Read(gp, g, 16)) tklook::NoteSpawn(ret, g);
+        }
         if (!on || !hooked || !cloneCount || !On(survival_buffs::kSuperKinesis)) return;
         uint32_t a[7]{}, g[4]{};   // the return address, &out, &guid, matrix, bone, 0, entity
         if (!Read(static_cast<uint32_t>(ctx.esp), a, sizeof(a)) || !a[2] || !Read(a[2], g, 16)) return;

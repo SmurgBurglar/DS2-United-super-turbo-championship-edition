@@ -940,6 +940,8 @@ namespace DS2CoopConfig
             add(C(Curses, "Buffs", "Repellant", 2, 0, 100, "Repellant (weight)", "How often this power-up drops against the others. 0 = never. Every enemy that comes close to the taker dies, thrown off as by kinesis."));
             add(C(Curses, "Buffs", "RepellantMeters", 4, 1, 200, "Repellant: radius (m)", "How close an enemy may come to the taker's Isaac while Repellant runs."));
             add(C(Curses, "Buffs", "RepellantForce", 40, 1, 200, "Repellant: throw force", "How hard the killing hit throws the body. 5 is about a gun shot's."));
+            add(B(Curses, "Buffs", "KinesisLookOnPush", 1, "Kinesis look on pushed/pulled enemies", "Enemies that Repellant pushes or a Line Gun mine pulls show Isaac's kinesis hold effect. Learned the first time you grab something with kinesis."));
+            add(B(Curses, "Buffs", "KinesisSoundOnPush", 1, "Kinesis sound on pushed/pulled enemies", "Enemies that Repellant pushes or a Line Gun mine pulls make the kinesis hold sound. Learned from your own kinesis grabs."));
             add(C(Curses, "Buffs", "MarkerSkin", 0, 0, 2, "Marker script on Isaac", "While a power-up runs, Marker glyphs crawl over Isaac in its colour. 0 = off, 2 = always."));
             add(B(Curses, "Buffs", "ChaosBrawl", 1, "Chaos: enemies land their blows", "Under Chaos an enemy next to the enemy it targets hurts it about once a second (without this they only posture)."));
             add(C(Curses, "Buffs", "SuperKinesisRed", 1, 0, 1, "Super Kinesis: red kinesis", "1 = the taker's own kinesis effects turn red while Super Kinesis runs; other players' kinesis keeps its colour. 0 = off."));
