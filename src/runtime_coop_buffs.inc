@@ -4175,7 +4175,7 @@ void Install(const std::string& file) {
 // it away from Isaac at a RepellantForce-scaled speed and ThrowTick flies it (bot::MoveEntity, the
 // necro vent rescue's way) under gravity until it lands.
 namespace repel {
-float meters = 4.0f, force = 40.0f;   // 0.224: RepellantMeters 100; 0.1.3.265: 4 (the user)
+float meters = 4.0f, force = 40.0f, shoveSpeed = 25.0f;   // 0.224: RepellantMeters 100; shoveSpeed (0.X): push-away speed
 volatile LONG hits = 0, quiet = 0, refused = 0, lines = 0;
 DWORD lastAt = 0;
 alignas(16) unsigned char dd[hitmsg::kTemplateBytes];
@@ -4290,6 +4290,28 @@ void TearUber(uint32_t me, uint32_t e, const coop_bot::Vec3& at, const coop_bot:
     }
     if (torn && InterlockedIncrement(&lines) <= 40) gate::Event("repellant: Ubermorph %08X at %.1f m: %d limb(s) torn off", e, coop_bot::Distance(at, mine), torn);
 }
+// Push an enemy away from Isaac with an outward velocity impulse (no damage, no health change): the
+// push instead of kill (0.X). The direction is flat, from Isaac to the enemy; every movable Havok body
+// gets the same speed (tk::SetRagdollLinearVelocity: it activates the body and writes setLinearVelocity),
+// so the whole ragdoll slides away. Safe when Kinesis itself is not installed (the setter is a fixed
+// function). Returns true if at least one body moved.
+bool Shove(uint32_t enemy, const coop_bot::Vec3& mine, const coop_bot::Vec3& at) {
+    const uint32_t comp = tk::HavokComponent(enemy);
+    if (!comp) return false;
+    uint32_t bodies = 0, count = 0;
+    if (!Read(comp + tk::kCompBodies, &bodies, 4) || !bodies || !Read(comp + tk::kCompBodyCount, &count, 4) || !count) return false;
+    coop_bot::Vec3 dir = coop_bot::Sub(at, mine);
+    dir.y = 0.0f;
+    float len = coop_bot::Length(dir);
+    if (len < 0.01f) { dir = {1.0f, 0.0f, 0.0f}; } else dir = coop_bot::Scale(dir, 1.0f / len);
+    const float v[3] = {dir.x * shoveSpeed, 0.0f, dir.z * shoveSpeed};
+    for (unsigned i = 0; i < count && i < 64; ++i) {
+        uint32_t body = 0;
+        if (!Read(bodies + i * 4, &body, 4) || !body) continue;
+        if (tk::SetRagdollLinearVelocity(body, v)) { InterlockedIncrement(&hits); return true; }
+    }
+    return false;
+}
 void Tick(DWORD now) {
     ThrowTick(now);   // 0.1.3.349: a body in flight keeps flying after the buff ran out (or the level moved on)
     if (!On(survival_buffs::kRepellant) || now - lastAt < 100) return;
@@ -4343,7 +4365,14 @@ void Tick(DWORD now) {
         const uint32_t hc = hits::FindHealthComponent(e);
         float health = 0.0f;
         if (!hc || !Read(hc + hits::kHealthCurrent, &health, 4) || !(health > 0.0f)) continue;
-        Strike(me, e, k, mine, at, hc, health);
+        // 0.X (the user: push enemies away instead of killing): shove the in-range enemy outward with a
+        // velocity impulse (no damage). The game's hit handler is kept for the limb bomb (limbbomb::Blast).
+        if (!Shove(e, mine, at)) {
+            if (InterlockedIncrement(&lines) <= 40)
+                gate::Event("repellant: %s %08X at %.1f m: no movable body to shove", superk::KindName(k), e, coop_bot::Distance(at, mine));
+        } else if (InterlockedIncrement(&lines) <= 40) {
+            gate::Event("repellant: %s %08X at %.1f m shoved away (%.0f m/s)", superk::KindName(k), e, coop_bot::Distance(at, mine), shoveSpeed);
+        }
     }
 }
 void Install(const std::string& file) {
@@ -4351,6 +4380,8 @@ void Install(const std::string& file) {
     meters = static_cast<float>(m < 1 ? 1 : m > 200 ? 200 : m);
     const int f = static_cast<int>(GetPrivateProfileIntA("Buffs", "RepellantForce", 40, file.c_str()));
     force = static_cast<float>(f < 1 ? 1 : f > 200 ? 200 : f);
+    const int s = static_cast<int>(GetPrivateProfileIntA("Buffs", "RepellantShoveSpeed", 25, file.c_str()));
+    shoveSpeed = static_cast<float>(s < 1 ? 1 : s > 200 ? 200 : s);
 }
 }  // namespace repel
 namespace killstats {
