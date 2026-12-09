@@ -4199,6 +4199,36 @@ alignas(16) unsigned char dd[hitmsg::kTemplateBytes];
 struct Throw { uint32_t e = 0; float x = 0, y = 0, z = 0, vx = 0, vy = 0, vz = 0, floorY = 0; DWORD at = 0; };
 Throw thrown[32]{};
 volatile LONG throwLines = 0;
+// 0.1.3.361 (the user: "repel sometimes pushes enemies through walls"): bot::MoveEntity sets the
+// position outright, so nothing stopped a shove or a throw at a wall. Before each move the game's own
+// line-of-sight ray (bot::CastRay) runs from the enemy along the move, at knee and chest height, out
+// to the step plus kBodyRoom: the move is cut to stop kBodyRoom short of whatever it hits (a wall, a
+// crate, another body). A ray that cannot be cast moves nothing. Returns how far it may go (0..want).
+constexpr float kBodyRoom = 0.6f;
+volatile LONG wallStops = 0, rayFails = 0, wallLines = 0;
+float FreeRun(uint32_t enemy, const coop_bot::Vec3& from, const coop_bot::Vec3& dir, float want) {
+    if (!(want > 0.0f)) return 0.0f;
+    const float reach = want + kBodyRoom;
+    float allowed = want;
+    for (float h : {0.5f, 1.2f}) {
+        const coop_bot::Vec3 a{from.x, from.y + h, from.z}, b{from.x + dir.x * reach, from.y + h + dir.y * reach, from.z + dir.z * reach};
+        float fraction = 1.0f;
+        uint32_t hit = 0;
+        if (!bot::CastRay(a, b, enemy, fraction, hit)) {
+            if (InterlockedIncrement(&rayFails) == 1) gate::Event("repellant: the wall ray could not be cast: nothing is moved until it can");
+            return 0.0f;
+        }
+        if (fraction >= 0.999f || hit == enemy || (hit && hit - 0x10 == enemy)) continue;
+        const float room = fraction * reach - kBodyRoom;
+        if (room < allowed) allowed = room;
+    }
+    if (allowed < want) {
+        InterlockedIncrement(&wallStops);
+        if (InterlockedIncrement(&wallLines) <= 20)
+            gate::Event("repellant: %08X stopped short of a wall (%.2f of %.2f m)", enemy, allowed > 0.0f ? allowed : 0.0f, want);
+    }
+    return allowed > 0.0f ? allowed : 0.0f;
+}
 DWORD lastThrowAt = 0;
 void LaunchThrow(uint32_t enemy, const coop_bot::Vec3& at, const coop_bot::Vec3& from) {
     Throw* s = nullptr;
@@ -4226,6 +4256,10 @@ void ThrowTick(DWORD now) {
         uint32_t vt = 0;
         if (!Read(t.e, &vt, 4) || static_cast<LONG>(now - t.at) > 2500) { t = Throw{}; continue; }   // gone, or its time is up
         t.vy -= 15.0f * dt;   // gravity, a touch heavy so the arc reads as a throw
+        {   // 0.1.3.361: a wall ends the flight (the body's own physics takes it from there)
+            const float sx = t.vx * dt, sz = t.vz * dt, flat = std::sqrt(sx * sx + sz * sz);
+            if (flat > 0.0001f && FreeRun(t.e, coop_bot::Vec3{t.x, t.y, t.z}, coop_bot::Vec3{sx / flat, 0.0f, sz / flat}, flat) < flat) { t = Throw{}; continue; }
+        }
         t.x += t.vx * dt; t.y += t.vy * dt; t.z += t.vz * dt;
         if (t.y <= t.floorY && t.vy < 0.0f) { t = Throw{}; continue; }   // it landed: the body's own physics takes it from here
         bot::MoveEntity(t.e, coop_bot::Vec3{t.x, t.y, t.z}, 0.0f);
@@ -4369,7 +4403,8 @@ bool Shove(uint32_t enemy, const coop_bot::Vec3& mine, const coop_bot::Vec3& at,
     dir.y = 0.0f;
     float len = coop_bot::Length(dir);
     if (len < 0.01f) { dir = {1.0f, 0.0f, 0.0f}; } else dir = coop_bot::Scale(dir, 1.0f / len);
-    const float step = shoveSpeed * dt;
+    const float step = FreeRun(enemy, at, dir, shoveSpeed * dt);   // 0.1.3.361: never through a wall
+    if (!(step > 0.001f)) return false;
     const coop_bot::Vec3 to{at.x + dir.x * step, at.y, at.z + dir.z * step};
     InterlockedIncrement(&hits);
     return bot::MoveEntity(enemy, to, 0.0f);
@@ -4433,7 +4468,7 @@ void Tick(DWORD now) {
         // moves a living enemy); no damage, no kill. The game's hit handler is kept for the limb bomb (limbbomb::Blast).
         if (!Shove(e, mine, at, dt)) {
             if (InterlockedIncrement(&lines) <= 40)
-                gate::Event("repellant: %s %08X at %.1f m: could not shove (no transform)", superk::KindName(k), e, coop_bot::Distance(at, mine));
+                gate::Event("repellant: %s %08X at %.1f m: not shoved (a wall in the way, or no transform)", superk::KindName(k), e, coop_bot::Distance(at, mine));
         } else {
             tklook::Touch(e, now);   // 0.1.3.355: the kinesis look and sound on what is pushed
             if (InterlockedIncrement(&lines) <= 40)
