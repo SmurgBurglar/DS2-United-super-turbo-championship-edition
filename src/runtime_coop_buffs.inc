@@ -6909,13 +6909,16 @@ void Keep(int look, uint32_t entity, DWORD now, int buff) {
 struct Beam { uint32_t mine; uint32_t handle; DWORD seen, madeAt; uint32_t wrist; DWORD wristAt; };   // wrist: the TEST tab's second copy
 Beam beams[16]{};
 volatile LONG beamMade = 0, beamRemade = 0, beamFailed = 0, beamLines = 0;
+// 0.1.3.368 (the user stepped the TEST tab row through every effect: "it seemed to be effect 4"):
+// the beam is PlayerSettings +0x494 (17B1A102-8F0D0EB7), the effect 0x008A4AC5 starts on the held
+// object on every kinesis use (helper mode 0); 0.1.3.366-367 used +0x4A4 (effect 5, a short burst).
 bool BeamGuid(uint32_t* g) {
     uint32_t settings = 0, attrs = 0;
-    if (Read(base + limbglow::kSettingsRva, &settings, 4) && settings && Read(settings + 0xC, &attrs, 4) && attrs && Read(attrs + 0x4A4, g, 16) && g[0] &&
+    if (Read(base + limbglow::kSettingsRva, &settings, 4) && settings && Read(settings + 0xC, &attrs, 4) && attrs && Read(attrs + 0x494, g, 16) && g[0] &&
         g[0] == g[1] && g[1] == g[2])
         return true;
-    g[0] = g[1] = g[2] = 0x8B65EFA5u;   // what +0x4A4 held in every log so far
-    g[3] = 0x0D698311u;
+    g[0] = g[1] = g[2] = 0x17B1A102u;   // what +0x494 held in every log so far
+    g[3] = 0x8F0D0EB7u;
     return false;
 }
 __declspec(noinline) bool Aim(float* matrix, const float* dir) {
@@ -6941,7 +6944,7 @@ const char* BeamNext(char* out, size_t size) {
     limbglow::Gather();
     beamPick = limbglow::candCount ? (beamPick + 1) % (limbglow::candCount + 1) : 0;
     for (Beam& b : beams) if (b.mine) BeamDrop(b);
-    if (!beamPick) std::snprintf(out, size, "Mine beam: back to effect 5 (%s)", beamOn ? "DetonatorKinesisBeam on" : "off");
+    if (!beamPick) std::snprintf(out, size, "Mine beam: back to effect 4 (%s)", beamOn ? "DetonatorKinesisBeam on" : "off");
     else std::snprintf(out, size, "Mine beam: effect %d of %d, %08X-%08X", beamPick, limbglow::candCount, limbglow::cands[beamPick - 1].guid[0], limbglow::cands[beamPick - 1].guid[3]);
     gate::Event("detonator beam: TEST tab: %s", out);
     return out;
@@ -6959,7 +6962,7 @@ void BeamTick(DWORD now) {
     const bool live = count && (test || BeamGuid(g));
     if (count && !live) {
         static bool said = false;
-        if (!said) { said = true; gate::Event("detonator beam: PlayerSettings +0x4A4 not readable: using %08X-%08X", g[0], g[3]); }
+        if (!said) { said = true; gate::Event("detonator beam: PlayerSettings +0x494 not readable: using %08X-%08X", g[0], g[3]); }
     }
     for (uint32_t i = 0; i < count; ++i) {
         uint32_t ref = 0;
