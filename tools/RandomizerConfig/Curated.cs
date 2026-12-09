@@ -940,6 +940,8 @@ namespace DS2CoopConfig
             add(C(Curses, "Buffs", "Repellant", 2, 0, 100, "Repellant (weight)", "How often this power-up drops against the others. 0 = never. Every enemy that comes close to the taker dies, thrown off as by kinesis."));
             add(C(Curses, "Buffs", "RepellantMeters", 4, 1, 200, "Repellant: radius (m)", "How close an enemy may come to the taker's Isaac while Repellant runs."));
             add(C(Curses, "Buffs", "RepellantForce", 40, 1, 200, "Repellant: throw force", "How hard the killing hit throws the body. 5 is about a gun shot's."));
+            add(C(Curses, "Buffs", "RepellantHitMs", 700, 100, 10000, "Repellant: hit every (ms)", "How often Repellant's kinesis hits each enemy it pushes: each hit staggers it and deals Repellant hit damage."));
+            add(C(Curses, "Buffs", "RepellantHitDamage", 5, 0, 1000, "Repellant: hit damage", "Damage of each Repellant kinesis hit. A hit that kills throws the body away with the throw force."));
             add(B(Curses, "Buffs", "KinesisLookOnPush", 1, "Kinesis look on pushed/pulled enemies", "Enemies that Repellant pushes or a Line Gun mine pulls show Isaac's kinesis hold effect. Learned the first time you grab something with kinesis."));
             add(B(Curses, "Buffs", "KinesisSoundOnPush", 1, "Kinesis sound on pushed/pulled enemies", "Enemies that Repellant pushes or a Line Gun mine pulls make the kinesis hold sound. Learned from your own kinesis grabs."));
             add(C(Curses, "Buffs", "MarkerSkin", 0, 0, 2, "Marker script on Isaac", "While a power-up runs, Marker glyphs crawl over Isaac in its colour. 0 = off, 2 = always."));

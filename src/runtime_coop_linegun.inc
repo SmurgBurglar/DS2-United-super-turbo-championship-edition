@@ -319,6 +319,19 @@ alignas(16) unsigned char pullDd[kPullDdBytes]{};
 struct PullSeen { uint32_t e; DWORD at; };
 PullSeen pulled[32]{};
 // At most one pull per enemy per pullMs (the table is small and recycles stale slots, as PartTryDue's is).
+// 0.1.3.356 (the user: the mine's kinesis "should initially stagger and stay connected with them
+// within the radius of the mine's grab range"): the hit lands once, when an enemy is caught - in reach
+// after 1.5 s or more out of it - and the kinesis look (tklook) stays on it for as long as it is in reach.
+struct Caught { uint32_t e; DWORD seen; };
+Caught caught[32]{};
+bool FirstCatch(uint32_t e, DWORD now) {
+    for (Caught& c : caught) if (c.e == e) { const bool again = now - c.seen > 1500; c.seen = now; return again; }
+    Caught* s = nullptr;
+    for (Caught& c : caught) if (!c.e || now - c.seen > 1500) { s = &c; break; }
+    if (!s) { s = &caught[0]; for (Caught& c : caught) if (c.seen < s->seen) s = &c; }
+    *s = Caught{e, now};
+    return true;
+}
 bool PullDue(uint32_t e, DWORD now) {
     for (PullSeen& s : pulled) if (s.e == e) { if (static_cast<LONG>(now - s.at) < static_cast<LONG>(pullMs)) return false; s.at = now; return true; }
     for (PullSeen& s : pulled) if (!s.e || static_cast<LONG>(now - s.at) > 30000) { s = PullSeen{e, now}; return true; }
@@ -402,6 +415,8 @@ void PullTick(DWORD now) {
         float health = 0.0f;
         if (!hc || !Read(hc + hits::kHealthCurrent, &health, 4) || !(health > 0.0f)) return;   // the dead are not dragged
         const Mine& m = mines[best];
+        tklook::Touch(o, now);   // 0.1.3.356: the kinesis look stays on whatever is in reach, moving or not
+        const bool caughtNow = FirstCatch(o, now);   // every scan: keeps it caught while in reach
         // 0.1.3.349: the drag itself - a step toward the mine, stopping 0.45 m short of it
         if (dragNow) {
             const float dist = std::sqrt(bestD2);
@@ -413,15 +428,12 @@ void PullTick(DWORD now) {
                     const float nx = p[0] + (m.x - p[0]) / dist * step;
                     const float ny = p[1] + (m.y - p[1]) / dist * step;
                     const float nz = p[2] + (m.z - p[2]) / dist * step;
-                    if (bot::MoveEntity(o, coop_bot::Vec3{nx, ny, nz}, 0.0f)) {
-                        tklook::Touch(o, now);   // 0.1.3.355: the kinesis look and sound on what is pulled
-                        if (InterlockedIncrement(&dragLines) <= 12)
-                            Line("pull: %08X dragged toward mine %08X (%.1f m, %.1f m/s, the body moved)", o, m.object, dist, dragSpeed);
-                    }
+                    if (bot::MoveEntity(o, coop_bot::Vec3{nx, ny, nz}, 0.0f) && InterlockedIncrement(&dragLines) <= 12)
+                        Line("pull: %08X dragged toward mine %08X (%.1f m, %.1f m/s, the body moved)", o, m.object, dist, dragSpeed);
                 }
             }
         }
-        if (!hitNow || !PullDue(o, now)) return;
+        if (!caughtNow) return;   // 0.1.3.356: one stagger when caught (was a hit every LineGunPullMs)
         coop_bot::Vec3 at{p[0], p[1], p[2]}, dir = coop_bot::Sub(coop_bot::Vec3{m.x, m.y + 0.3f, m.z}, at);
         const float len = coop_bot::Length(dir);
         if (!(len > 0.05f)) return;
@@ -431,7 +443,7 @@ void PullTick(DWORD now) {
         for (unsigned off : {0x00u, 0x54u, 0x5Cu, 0x60u, 0x64u, 0x68u, 0x6Cu, 0x90u}) std::memcpy(pullDd + off, tp + off, 4);
         const float where[4] = {at.x, at.y + 1.0f, at.z, 1.0f};
         const float d[3] = {dir.x, dir.y, dir.z};
-        const float amount = pullDamage;
+        const float amount = pullDamage >= 1.0f ? pullDamage : 1.0f;   // 0.1.3.356: at least 1, so the gate takes it and it staggers
         const float forceNow = pullForce;
         const int joint = superk::JointOf(o, 10);
         const uint32_t part = joint >= 0 ? static_cast<uint32_t>(joint) : 0u;

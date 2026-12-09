@@ -4280,6 +4280,61 @@ void Strike(uint32_t me, uint32_t enemy, coop_bot::EnemyKind kind, const coop_bo
     }
     killstats::Note(me, kTkInflictor, enemy);
 }
+// 0.1.3.356 (the user: "make the kinesis effect from repel stagger enemies every time it hits them and
+// deal a small amount of damage, if it kills an enemy that enemy's body should be thrown away with
+// force"): every RepellantHitMs per enemy the push lands as the game's own kinesis hit (superk::CallHit:
+// the gate takes RepellantHitDamage, the hit reaction 0x00ECAF60 is the stagger), aimed away from Isaac
+// with RepellantForce; a hit that kills throws the body off (LaunchThrow) and counts as a kinesis kill.
+unsigned hitMs = 700;
+float hitDamage = 5.0f;
+struct Pulsed { uint32_t e; DWORD at; };
+Pulsed pulsed[32]{};
+volatile LONG pulses = 0, pulseKills = 0, pulseRefused = 0, pulseLines = 0;
+bool PulseDue(uint32_t e, DWORD now) {
+    for (Pulsed& p : pulsed) if (p.e == e) { if (now - p.at < hitMs) return false; p.at = now; return true; }
+    Pulsed* s = nullptr;
+    for (Pulsed& p : pulsed) if (!p.e || now - p.at > 10000) { s = &p; break; }
+    if (!s) { s = &pulsed[0]; for (Pulsed& p : pulsed) if (p.at < s->at) s = &p; }
+    *s = Pulsed{e, now};
+    return true;
+}
+void Pulse(uint32_t me, uint32_t enemy, coop_bot::EnemyKind kind, const coop_bot::Vec3& mine, const coop_bot::Vec3& at, uint32_t hc, float health) {
+    const unsigned char* tp = hitmsg::Template();
+    std::memset(dd, 0, sizeof(dd));
+    for (uint32_t o : {0x00u, 0x54u, 0x5Cu, 0x60u, 0x64u, 0x68u, 0x6Cu, 0x90u}) std::memcpy(dd + o, tp + o, 4);
+    coop_bot::Vec3 dir = coop_bot::Sub(at, mine);
+    dir.y = 0.0f;
+    float len = coop_bot::Length(dir);
+    if (len < 0.01f) { dir = {1.0f, 0.0f, 0.0f}; len = 1.0f; }
+    dir = coop_bot::Scale(dir, 1.0f / len);
+    dir.y = 0.35f;
+    dir = coop_bot::Scale(dir, 1.0f / coop_bot::Length(dir));
+    const float where[4] = {at.x, at.y + 1.0f, at.z, 1.0f};
+    const float d[3] = {dir.x, dir.y, dir.z};
+    const float amount = hitDamage;
+    const int joint = superk::JointOf(enemy, 10);
+    const uint32_t part = joint >= 0 ? static_cast<uint32_t>(joint) : 0u, attacker = me + 0x10, inflictor = kTkInflictor;
+    std::memcpy(dd + 0x40, where, 16);
+    std::memcpy(dd + 0x50, &amount, 4);
+    std::memcpy(dd + 0x58, &part, 4);
+    std::memcpy(dd + 0x70, d, 12);
+    std::memcpy(dd + 0x7C, &force, 4);
+    std::memcpy(dd + 0x80, &attacker, 4);
+    std::memcpy(dd + 0x94, &inflictor, 4);
+    const int r = superk::CallHit(enemy, hc, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(dd)));
+    float after = health;
+    Read(hc + hits::kHealthCurrent, &after, 4);
+    const bool killed = r == 1 && !(after > 0.0f);
+    if (r == 1) InterlockedIncrement(&pulses); else InterlockedIncrement(&pulseRefused);
+    if (killed) {
+        InterlockedIncrement(&pulseKills);
+        LaunchThrow(enemy, at, mine);
+        killstats::Note(me, kTkInflictor, enemy);
+    }
+    if (InterlockedIncrement(&pulseLines) <= 40)
+        gate::Event("repellant: %s %08X at %.1f m: kinesis pulse %s (health %.0f -> %.0f, damage %.0f)%s", superk::KindName(kind), enemy, coop_bot::Distance(at, mine),
+                    r == 1 ? "taken (stagger)" : r == 0 ? "refused" : "FAULT", health, after, hitDamage, killed ? ", killed: body thrown" : "");
+}
 // 0.224 (the user: "have repellant dismember the ubermorph"): it cannot die (it regrows), so every
 // limb it has comes off by the pull's hit (superk::HitZone: the game's whole hit, the reaction with
 // it), at most once a second per Ubermorph; a limb the hit leaves is cut.
@@ -4380,6 +4435,7 @@ void Tick(DWORD now) {
             if (InterlockedIncrement(&lines) <= 40)
                 gate::Event("repellant: %s %08X at %.1f m shoved away (%.0f m/s)", superk::KindName(k), e, coop_bot::Distance(at, mine), shoveSpeed);
         }
+        if (PulseDue(e, now)) Pulse(me, e, k, mine, at, hc, health);   // 0.1.3.356: stagger + damage; a kill is thrown
     }
 }
 void Install(const std::string& file) {
@@ -4389,6 +4445,10 @@ void Install(const std::string& file) {
     force = static_cast<float>(f < 1 ? 1 : f > 200 ? 200 : f);
     const int s = static_cast<int>(GetPrivateProfileIntA("Buffs", "RepellantShoveSpeed", 25, file.c_str()));
     shoveSpeed = static_cast<float>(s < 1 ? 1 : s > 200 ? 200 : s);
+    const int hm = static_cast<int>(GetPrivateProfileIntA("Buffs", "RepellantHitMs", 700, file.c_str()));
+    hitMs = static_cast<unsigned>(hm < 100 ? 100 : hm > 10000 ? 10000 : hm);
+    const int hd = static_cast<int>(GetPrivateProfileIntA("Buffs", "RepellantHitDamage", 5, file.c_str()));
+    hitDamage = static_cast<float>(hd < 0 ? 0 : hd > 1000 ? 1000 : hd);
 }
 }  // namespace repel
 namespace killstats {
