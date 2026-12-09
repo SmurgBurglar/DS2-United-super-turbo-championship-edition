@@ -4290,31 +4290,26 @@ void TearUber(uint32_t me, uint32_t e, const coop_bot::Vec3& at, const coop_bot:
     }
     if (torn && InterlockedIncrement(&lines) <= 40) gate::Event("repellant: Ubermorph %08X at %.1f m: %d limb(s) torn off", e, coop_bot::Distance(at, mine), torn);
 }
-// Push an enemy away from Isaac with an outward velocity impulse (no damage, no health change): the
-// push instead of kill (0.X). The direction is flat, from Isaac to the enemy; every movable Havok body
-// gets the same speed (tk::SetRagdollLinearVelocity: it activates the body and writes setLinearVelocity),
-// so the whole ragdoll slides away. Safe when Kinesis itself is not installed (the setter is a fixed
-// function). Returns true if at least one body moved.
-bool Shove(uint32_t enemy, const coop_bot::Vec3& mine, const coop_bot::Vec3& at) {
-    const uint32_t comp = tk::HavokComponent(enemy);
-    if (!comp) return false;
-    uint32_t bodies = 0, count = 0;
-    if (!Read(comp + tk::kCompBodies, &bodies, 4) || !bodies || !Read(comp + tk::kCompBodyCount, &count, 4) || !count) return false;
+// Push an in-range living enemy away from Isaac by REPOSITIONING it (0.1.3.351 fix): a body-velocity
+// write is overwritten every frame by a living enemy's AI, so the first attempt - SetRagdollLinearVelocity
+// on the ragdoll bodies - did not repel anything. bot::MoveEntity writes the entity's and character
+// controller's world matrix directly, so it moves a living enemy; no damage, no kill (health untouched).
+// The direction is flat, from Isaac to the enemy; `dt` is the tick's seconds and step = shoveSpeed * dt
+// is how far this push goes. Safe when Kinesis itself is not installed. Returns true if it moved.
+bool Shove(uint32_t enemy, const coop_bot::Vec3& mine, const coop_bot::Vec3& at, float dt) {
     coop_bot::Vec3 dir = coop_bot::Sub(at, mine);
     dir.y = 0.0f;
     float len = coop_bot::Length(dir);
     if (len < 0.01f) { dir = {1.0f, 0.0f, 0.0f}; } else dir = coop_bot::Scale(dir, 1.0f / len);
-    const float v[3] = {dir.x * shoveSpeed, 0.0f, dir.z * shoveSpeed};
-    for (unsigned i = 0; i < count && i < 64; ++i) {
-        uint32_t body = 0;
-        if (!Read(bodies + i * 4, &body, 4) || !body) continue;
-        if (tk::SetRagdollLinearVelocity(body, v)) { InterlockedIncrement(&hits); return true; }
-    }
-    return false;
+    const float step = shoveSpeed * dt;
+    const coop_bot::Vec3 to{at.x + dir.x * step, at.y, at.z + dir.z * step};
+    InterlockedIncrement(&hits);
+    return bot::MoveEntity(enemy, to, 0.0f);
 }
 void Tick(DWORD now) {
     ThrowTick(now);   // 0.1.3.349: a body in flight keeps flying after the buff ran out (or the level moved on)
     if (!On(survival_buffs::kRepellant) || now - lastAt < 100) return;
+    const float dt = std::min((lastAt ? static_cast<float>(now - lastAt) : 100.0f) / 1000.0f, 0.1f);
     lastAt = now;
     const uint32_t me = LocalCampaignPlayer();
     coop_bot::Vec3 mine{};
@@ -4365,11 +4360,12 @@ void Tick(DWORD now) {
         const uint32_t hc = hits::FindHealthComponent(e);
         float health = 0.0f;
         if (!hc || !Read(hc + hits::kHealthCurrent, &health, 4) || !(health > 0.0f)) continue;
-        // 0.X (the user: push enemies away instead of killing): shove the in-range enemy outward with a
-        // velocity impulse (no damage). The game's hit handler is kept for the limb bomb (limbbomb::Blast).
-        if (!Shove(e, mine, at)) {
+        // 0.1.3.351 (the user: repel did nothing - a body-velocity write is overridden by a living enemy's
+        // AI). Reposition the in-range enemy outward with bot::MoveEntity (a direct transform override, so it
+        // moves a living enemy); no damage, no kill. The game's hit handler is kept for the limb bomb (limbbomb::Blast).
+        if (!Shove(e, mine, at, dt)) {
             if (InterlockedIncrement(&lines) <= 40)
-                gate::Event("repellant: %s %08X at %.1f m: no movable body to shove", superk::KindName(k), e, coop_bot::Distance(at, mine));
+                gate::Event("repellant: %s %08X at %.1f m: could not shove (no transform)", superk::KindName(k), e, coop_bot::Distance(at, mine));
         } else if (InterlockedIncrement(&lines) <= 40) {
             gate::Event("repellant: %s %08X at %.1f m shoved away (%.0f m/s)", superk::KindName(k), e, coop_bot::Distance(at, mine), shoveSpeed);
         }
