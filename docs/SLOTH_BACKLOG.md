@@ -186,6 +186,18 @@ goes. 32 slots, the oldest recycled. The Ubermorph is still only torn at (it reg
 
 ---
 
+## 20. The modded detonator's alt-fire mine stopped arming with its animation (the user, 2026-12-09)
+STATUS: DONE (0.1.3.353). A proximity mine was armed shut - the hooked frame step wrote state 1
+directly (kMineRequestedState/kMineCurrentState) and called CallArm instead of running the game's
+own step, so no opening move or armed loop played, and the user asked to undo that and keep the
+mine's laser off. OnMineStep/CallArm and the stepHook are removed, so each remembered mine now runs
+the game's native frame step: it plays its opening move (spec+0x128) and armed loop (spec+0x12C) and
+arms itself (flag bit 0 + sensor). The laser stays off - the laser-layout hook still skips the
+laser layout and the beam-effects hook still forces the beams off for proximity mines, and the
+touch/body/trigger (arm hold) hooks are untouched, so players stay safe. STATUS: DONE (0.1.3.353).
+
+---
+
 ### Suggested order of implementation (each = one version bump + typecheck + test + push)
 1. #14 TEST-tab campaign store (small, reuses existing flag) - DONE a153e12 (0.1.3.339)
 2. #4 buff marker flash (self-contained, visual) - DONE 9b57bfd (0.1.3.339)

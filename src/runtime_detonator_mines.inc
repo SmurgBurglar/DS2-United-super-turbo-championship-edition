@@ -39,16 +39,16 @@
 //    that follows (Gun::Shoot, hooked) is tagged as above. Event 29 still covers
 //    an alt fire that gets through (a bot's, or a press the filter missed).
 //
-//    A proximity mine stays shut and has no laser (0.1.3.332). The mine's frame
-//    step (0x00DC68E0, from its update 0x00DE0220) waits for its animation to
-//    end (0x0074D420) and then acts on the requested state: 0 plays the opening
-//    move (spec+0x128) and asks for 1; 1 arms it (0x00DC66E0(1): flag bit 0, the
-//    laser layout 0x00DAF780, the sensor 0x00DB9330, beam effects on through
-//    0x00DA2F90(1)) and plays the armed loop (spec+0x12C); 2 triggered, 3 off,
-//    4 gone. For a remembered mine the hooked step arms it at once with no
-//    animation (requested 0 or 1) and leaves 2, 3 and 4 to the game. The laser
-//    layout is skipped for it and its beam effects are only ever switched off,
-//    so nothing sets it off but the 3 m check, its touch sensor and gunfire.
+//    A proximity mine arms with its normal opening move + armed loop and shows no
+//    laser (0.1.3.353). The mine's frame step (0x00DC68E0, from its update
+//    0x00DE0220) waits for its animation to end (0x0074D420) and then acts on the
+//    requested state: 0 plays the opening move (spec+0x128) and asks for 1; 1 arms
+//    it (0x00DC66E0(1): flag bit 0, the laser layout 0x00DAF780, the sensor
+//    0x00DB9330, beam effects on through 0x00DA2F90(1)) and plays the armed loop
+//    (spec+0x12C); 2 triggered, 3 off, 4 gone. A remembered mine runs this normal
+//    step so it animates; the laser layout is skipped for it and its beam effects
+//    are only ever switched off, so nothing sets it off but the 3 m check, its
+//    touch sensor and gunfire.
 //
 // 3. The bench's Special node (type 13, hash E72D58F9) makes the mines safe for
 //    players instead of its own bonus. DetonatorGun's upgrade pass (0x00DC6AC0)
@@ -94,13 +94,13 @@ constexpr DWORD kPendingMs = 900;   // a remapped press waits this long for its 
 constexpr uint32_t kMineStepRva = 0x9C68E0, kMineArmRva = 0x9C66E0, kLaserLayoutRva = 0x9AF780, kBeamFxRva = 0x9A2F90;
 constexpr uint32_t kMineRequestedState = 0x260;
 
-safetyhook::InlineHook altHook, plantedHook, shootHook, stepHook, layoutHook, beamFxHook;
+safetyhook::InlineHook altHook, plantedHook, shootHook, layoutHook, beamFxHook;
 safetyhook::MidHook beamHook, touchHook, bodyHook;
 bool installed = false, safeInstalled = false;
 uint32_t proximity[kMineSlots]{};   // game thread only: the alt-fire hook, the planted delegate, Tick
 uint32_t playerSafe[kMineSlots]{};  // game thread only: planted with the Special bought
 volatile LONG altShots = 0, altEmpty = 0, altGhost = 0, altFaults = 0, tagged = 0, untagged = 0, triggered = 0, dropped = 0, plantFaults = 0;
-volatile LONG remapped = 0, primaryTagged = 0, shutArmed = 0, layoutsSkipped = 0, armFaults = 0;
+volatile LONG remapped = 0, primaryTagged = 0, layoutsSkipped = 0;
 uint32_t pendingGun = 0;            // game thread: the gun whose next shot is a proximity mine
 DWORD pendingUntil = 0;
 volatile LONG safeMines = 0, safeFull = 0, playersIgnored = 0, beamIgnored = 0, touchIgnored = 0, bodyIgnored = 0;
@@ -345,26 +345,7 @@ bool IsProximity(uint32_t mine) {
     for (uint32_t m : proximity) if (m == mine) return true;
     return false;
 }
-__declspec(noinline) bool CallArm(uint32_t mine) {
-    __try {
-        reinterpret_cast<void(__thiscall*)(void*, int)>(base + kMineArmRva)(reinterpret_cast<void*>(mine), 1);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
-}
-// The mine's frame step: a proximity mine arms shut, with no opening or armed move.
-void __fastcall OnMineStep(uint32_t mine, void*) {
-    uint32_t requested = 0, flags = 0;
-    if (!IsProximity(mine) || !Read(mine + kMineRequestedState, &requested, 4) || requested >= 2) {
-        stepHook.thiscall<void>(reinterpret_cast<void*>(mine));
-        return;
-    }
-    if (Read(mine + kMineFlags, &flags, 4) && (flags & 1)) return;   // armed already: nothing to play
-    const uint32_t one = 1;
-    WriteBytes(mine + kMineRequestedState, &one, 4);
-    WriteBytes(mine + kMineCurrentState, &one, 4);
-    if (CallArm(mine)) InterlockedIncrement(&shutArmed);
-    else InterlockedIncrement(&armFaults);
-}
+
 void __fastcall OnLaserLayout(uint32_t mine, void*) {
     if (IsProximity(mine)) { InterlockedIncrement(&layoutsSkipped); return; }
     layoutHook.thiscall<void>(reinterpret_cast<void*>(mine));
@@ -563,7 +544,7 @@ bool InstallAltFire(FILE* log) {
     std::fprintf(log, "detonator_mines arm hold %s at %08X (%u s)\n", triggerHook ? "installed" : "FAILED",
                  static_cast<unsigned>(base + kTriggerRva), static_cast<unsigned>(kArmHoldMs / 1000u));
     shootHook = safetyhook::create_inline(reinterpret_cast<void*>(base + kShootRva), reinterpret_cast<void*>(OnShoot));
-    // A proximity mine stays shut and has no laser.
+    // A proximity mine arms with its normal animation but shows no laser.
     static const unsigned char stepExpected[] = {0x56, 0x8B, 0xF1, 0xE8};
     static const unsigned char armExpected[] = {0x80, 0x7C, 0x24, 0x04, 0x00, 0x56, 0x8B, 0xF1};
     static const unsigned char layoutExpected[] = {0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0, 0x81, 0xEC, 0xC4, 0x01, 0x00, 0x00};
@@ -585,9 +566,8 @@ bool InstallAltFire(FILE* log) {
     if (shutOk) {
         layoutHook = safetyhook::create_inline(reinterpret_cast<void*>(base + kLaserLayoutRva), reinterpret_cast<void*>(OnLaserLayout));
         beamFxHook = safetyhook::create_inline(reinterpret_cast<void*>(base + kBeamFxRva), reinterpret_cast<void*>(OnBeamFx));
-        if (layoutHook && beamFxHook) stepHook = safetyhook::create_inline(reinterpret_cast<void*>(base + kMineStepRva), reinterpret_cast<void*>(OnMineStep));
-        std::fprintf(log, "detonator_mines proximity mines: %s (step %s, laser layout %s, beam effects %s)\n",
-                     stepHook ? "stay shut, no laser" : "hooks FAILED, they open and show a laser", stepHook ? "ok" : "FAILED",
+        std::fprintf(log, "detonator_mines proximity mines: %s (laser layout %s, beam effects %s)\n",
+                     layoutHook && beamFxHook ? "arm with animation, laser off" : "hooks FAILED, they show a laser",
                      layoutHook ? "ok" : "FAILED", beamFxHook ? "ok" : "FAILED");
     }
     if (shootHook) coop::detonatorPad = PadTick;
@@ -606,12 +586,12 @@ void WriteDiagnostics(FILE* log) {
     if (!installed && !safeInstalled) return;
     static LONG last = -1;
     const LONG sum = remapped + primaryTagged + altShots + altEmpty + altGhost + altFaults + tagged + untagged + triggered + dropped + plantFaults + safeMines + safeFull +
-                     beamIgnored + touchIgnored + bodyIgnored + shutArmed + layoutsSkipped + armFaults;
+                     beamIgnored + touchIgnored + bodyIgnored + layoutsSkipped;
     if (sum == last) return;
     last = sum;
     std::fprintf(log, "detonator_mines remapped_presses=%ld primary_tagged=%ld alt_shots=%ld empty=%ld ghost=%ld faults=%ld tagged=%ld untagged=%ld triggered=%ld over_64=%ld plant_faults=%ld "
-                      "player_safe=%ld safe_full=%ld players_ignored beam=%ld touch=%ld body=%ld | shut_armed=%ld lasers_skipped=%ld arm_faults=%ld\n",
+                      "player_safe=%ld safe_full=%ld players_ignored beam=%ld touch=%ld body=%ld | lasers_skipped=%ld\n",
                  remapped, primaryTagged, altShots, altEmpty, altGhost, altFaults, tagged, untagged, triggered, dropped, plantFaults, safeMines, safeFull, beamIgnored, touchIgnored,
-                 bodyIgnored, shutArmed, layoutsSkipped, armFaults);
+                 bodyIgnored, layoutsSkipped);
 }
 }  // namespace detonator_mines
