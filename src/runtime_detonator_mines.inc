@@ -499,6 +499,7 @@ void Tick() {
         if (!m) continue;
         uint32_t state = 0, flags = 0;
         if (!InList(m) || !Read(m + kMineCurrentState, &state, 4) || state >= 2) { m = 0; continue; }   // triggered, off or gone
+        coop::buffs::fxlook::Keep(coop::buffs::fxlook::kMineLight, m, now);   // 0.1.3.363: effect 1's light (its sound muted)
         if (state == 1 && Read(m + kMineFlags, &flags, 4) && (flags & 1) && Read(m + kEntityPos, where[count], 12)) armed[count++] = m;
     }
     if (!count) return;

@@ -947,7 +947,8 @@ namespace DS2CoopConfig
             add(C(Curses, "Buffs", "RepellantForce", 40, 1, 200, "Repellant: throw force", "How hard the killing hit throws the body. 5 is about a gun shot's."));
             add(C(Curses, "Buffs", "RepellantHitMs", 700, 100, 10000, "Repellant: hit every (ms)", "How often Repellant's kinesis hits each enemy it pushes: each hit staggers it and deals Repellant hit damage."));
             add(C(Curses, "Buffs", "RepellantHitDamage", 5, 0, 1000, "Repellant: hit damage", "Damage of each Repellant kinesis hit. A hit that kills throws the body away with the throw force."));
-            add(B(Curses, "Buffs", "KinesisLookOnPush", 1, "Kinesis look on pushed/pulled enemies", "Enemies that Repellant pushes or a Line Gun mine pulls show Isaac's kinesis hold effect. Learned the first time you grab something with kinesis."));
+            add(B(Curses, "Buffs", "KinesisLookOnPush", 1, "Kinesis look on pushed enemies", "Enemies that Repellant pushes show a kinesis effect (the effect test's effect 6)."));
+            add(B(Curses, "Buffs", "BeaconFloorEffect", 1, "Glow under power-up Markers", "A glow under each power-up's Marker, in the power-up's colour."));
             add(B(Curses, "Buffs", "KinesisSoundOnPush", 1, "Kinesis sound on pushed/pulled enemies", "Enemies that Repellant pushes or a Line Gun mine pulls make the kinesis hold sound. Learned from your own kinesis grabs."));
             add(C(Curses, "Buffs", "MarkerSkin", 0, 0, 2, "Marker script on Isaac", "While a power-up runs, Marker glyphs crawl over Isaac in its colour. 0 = off, 2 = always."));
             add(B(Curses, "Buffs", "ChaosBrawl", 1, "Chaos: enemies land their blows", "Under Chaos an enemy next to the enemy it targets hurts it about once a second (without this they only posture)."));
@@ -1016,6 +1017,8 @@ namespace DS2CoopConfig
                 "Enemies a Line Gun mine catches play the game's own decompression pull (the blown-out-into-vacuum struggle) toward the mine, as if it were a broken window. Off = the plain drag and stagger."));
             add(C(Multiplayer, "Loadout", "LineGunVacuumMs", 4000, 500, 30000, "Line Gun mine: vacuum pull time (ms)",
                 "How long one vacuum pull lasts before the enemy is let go (then a 3 s rest)."));
+            add(B(Multiplayer, "Loadout", "LineGunPullItems", 1, "Line Gun mine: draws in items", "Loose pickups and kinesis props within a mine's pull radius are drawn to the mine."));
+            add(B(Multiplayer, "Loadout", "MineEffects", 1, "Mine effects", "The Detonator's alt-fire mines glow (no sound); a Line Gun mine shows an effect while it holds an enemy."));
             add(B(Multiplayer, "MpMap", "Enabled", 0, "Multiplayer map visit",
                 "Plays a multiplayer map in single player: press the key below twice within 3 seconds in the campaign, and again on the map to go back to your checkpoint. Survival and the main menu entries build on it. Back up your save first.")
                 .Under("Multiplayer map visit")

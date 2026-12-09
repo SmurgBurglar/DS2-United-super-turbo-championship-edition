@@ -54,6 +54,16 @@ constexpr DWORD kMarksFreshMs = 1500;
 
 // 0.1.3.355: kinesis look on what Repellant pushes and Line Gun mines pull (tklook, before skcolor)
 namespace tklook { void Touch(uint32_t enemy, DWORD now); void Tick(DWORD now); void NoteSpawn(uint32_t ret, const uint32_t* guid); void NoteSound(uint32_t hash); }
+// 0.1.3.363: the effects the user picked from the effect test, kept on mines, pushed enemies and buff
+// markers (below, after fxtest). Game thread only.
+namespace fxlook {
+enum Look : int { kMineLight, kMineGrab, kRepel, kBuffFloor, kLookCount };
+void Keep(int look, uint32_t entity, DWORD now, int buff = -1);
+void Tick(DWORD now);
+bool QuietSound(uint32_t hash);
+bool On(int look);
+void Configure(bool mine, bool floor);
+}
 namespace rigSpecial {}  // runtime_rig_special.inc defines this at global scope
 #include "runtime_rig_special.inc"
 #include "runtime_coop_linegun.inc"   // buffs::lineLasers: the Line Gun bench Special's mine lasers (0.1.3.329)
@@ -1792,6 +1802,12 @@ void Install(FILE* log, const std::string& ini) {
     uiProbeOn = GetPrivateProfileIntA("Buffs", "UiProbe", 0, file.c_str()) != 0;
     tbox::enabled = GetPrivateProfileIntA("Buffs", "TutorialBox", 1, file.c_str()) != 0;
     marker::on = GetPrivateProfileIntA("Dementia", "MarkerText", 1, ini.c_str()) != 0 && GetPrivateProfileIntA("Dementia", "Enabled", 0, ini.c_str()) != 0;
+    {   // 0.1.3.363: the picked effects (fxlook)
+        const bool mine = GetPrivateProfileIntA("Loadout", "MineEffects", 1, ini.c_str()) != 0;
+        const bool floor = GetPrivateProfileIntA("Buffs", "BeaconFloorEffect", 1, file.c_str()) != 0;
+        fxlook::Configure(mine, floor);
+        std::fprintf(log, "fx look: mine light + mine grab %s ([Loadout] MineEffects), buff marker floor %s ([Buffs] BeaconFloorEffect)\n", mine ? "on" : "off", floor ? "on" : "off");
+    }
     if (uiProbeOn || tbox::enabled || marker::on) {
         static const unsigned char kLocStaticHead0[] = {0x8B, 0x44, 0x24, 0x04, 0x8B, 0x0D, 0xC8, 0x13, 0x02, 0x02};
         static const unsigned char kLocHead0[] = {0x51, 0x56, 0x57, 0x8B, 0xF9, 0x8B, 0x77, 0x34};
@@ -2414,6 +2430,7 @@ volatile LONG soundsMuted = 0, soundLines = 0;
 // show plays them inside the game's own show call, before ownShown: ownShowing covers that.
 void* __fastcall OnSoundStart(void* manager, void*, uint32_t hash, void* options) {
     if (hash) tklook::NoteSound(hash);   // 0.1.3.355: learns the kinesis hold sound during a grab
+    if (hash && fxlook::QuietSound(hash)) return nullptr;   // 0.1.3.363: the Detonator mine light's own sound
     if ((ownShown || ownShowing) && airMute && hash) {
         for (unsigned i = 0; i < muteFirstCount; ++i)
             if (muteFirst[i] == hash) { InterlockedIncrement(&soundsMutedFirst); return nullptr; }
@@ -5954,15 +5971,9 @@ void Touch(uint32_t e, DWORD now) {
         s->e = e;
     }
     s->lastTouch = now;
-    if (fxOn && haveFx && (!s->glow.slot || now - s->fxAt >= 1500)) {
-        if (s->glow.slot) limbglow::Stop(s->glow);
-        const int joint = superk::JointOf(e, 10);
-        uint32_t g[4];
-        std::memcpy(g, fx, 16);
-        if (limbbomb::FxOn(s->glow, e, joint >= 0 ? static_cast<uint32_t>(joint) : 0u, g)) InterlockedIncrement(&fxSpawned);
-        else if (InterlockedIncrement(&fxFailed) <= 10) gate::Event("tk look: effect did not spawn on %08X (joint %d)", e, joint);
-        s->fxAt = now;
-    }
+    // 0.1.3.363: the look is effect 6 through fxlook (on limb bones; 0.1.3.355-362 gave the joint number
+    // as the bone and nothing showed)
+    if (fxOn) fxlook::Keep(fxlook::kRepel, e, now);
     if (soundOn && soundCount && (fresh || now - s->soundAt >= 3000)) {
         s->soundAt = now;
         bool any = false;
@@ -6000,8 +6011,9 @@ void Tick(DWORD now) {
 namespace skcolor {
 bool on = true, hooked = false;
 safetyhook::MidHook loadHook, spawnHook;
-struct Clone { uint32_t original[4]; alignas(16) uint32_t guid[4]; uint8_t* data; volatile LONG ready; };
-Clone clones[32]{};
+// tag 0: a red kinesis copy; tag b+1 (0.1.3.363): effect 7 in buff b's colour, the buff marker's floor
+struct Clone { uint32_t original[4]; alignas(16) uint32_t guid[4]; uint8_t* data; volatile LONG ready; int tag; };
+Clone clones[48]{};
 volatile LONG cloneCount = 0, made = 0, refused = 0, swaps = 0, lines = 0, sizesSeen = 0;
 DWORD localAt = 0;
 const float kRed[3] = {1.0f, 0.1f, 0.1f};
@@ -6021,12 +6033,60 @@ uint32_t SizeOf(const uint8_t* data, uint32_t beside, bool& fromBeside) {
     if (beside > last && beside <= 0x40000) { fromBeside = true; return beside; }
     return last + 0x800;
 }
+// 0.1.3.363: effect 7 (8ABFFFFF-8DE55BD5, the buff marker's floor) gets a copy per buff, each painted the
+// buff's colour, made the same way as the red kinesis copies. A later load of the effect (the next level)
+// makes them again in the same slots.
+constexpr uint32_t kFloorA = 0x8ABFFFFFu, kFloorD = 0x8DE55BD5u;
+volatile LONG floorMade = 0;
+void FloorCopies(uint32_t data, uint32_t beside, const uint32_t* g) {
+    const uint8_t* raw = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(data));
+    bool fromBeside = false;
+    const uint32_t size = SizeOf(raw, beside, fromBeside);
+    if (!size) { gate::Event("sk colour: buff floor effect %08X-%08X loads but its size is not readable: no coloured copies", g[0], g[3]); return; }
+    unsigned made = 0, painted = 0;
+    for (unsigned b = 0; b < survival_buffs::kBuffCount; ++b) {
+        Clone* c = nullptr;
+        for (Clone& x : clones) if (x.tag == static_cast<int>(b + 1)) { c = &x; break; }
+        if (!c) {
+            const LONG at = InterlockedIncrement(&cloneCount) - 1;
+            if (at >= static_cast<LONG>(std::size(clones))) { InterlockedIncrement(&refused); break; }
+            c = &clones[at];
+        }
+        InterlockedExchange(&c->ready, 0);
+        uint8_t* copy = static_cast<uint8_t*>(VirtualAlloc(nullptr, size + 0x40, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));   // kept for good
+        if (!copy || !Read(data, copy, size)) { InterlockedIncrement(&refused); continue; }
+        std::memcpy(c->original, g, 16);
+        std::memcpy(c->guid, g, 16);
+        c->guid[3] ^= 0x5ED0F100u + b;
+        c->data = copy;
+        c->tag = static_cast<int>(b + 1);
+        if (!reinterpret_cast<bool(__cdecl*)(uint8_t*)>(base + fxcolor::kPatchInitRva)(copy)) { InterlockedIncrement(&refused); continue; }
+        const uint32_t guidAt = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(c->guid));
+        std::memcpy(copy + 0x10, &guidAt, 4);
+        reinterpret_cast<void(__cdecl*)(uint8_t*)>(base + 0x2A0A60)(copy);
+        const uint32_t argb = survival_buffs::Color(static_cast<int>(b));
+        const float rgb[3] = {static_cast<float>((argb >> 16) & 255) / 255.0f, static_cast<float>((argb >> 8) & 255) / 255.0f, static_cast<float>(argb & 255) / 255.0f};
+        painted += fxcolor::PaintBuffer(copy, rgb);
+        InterlockedExchange(&c->ready, 1);
+        ++made;
+    }
+    InterlockedIncrement(&floorMade);
+    gate::Event("sk colour: buff floor effect %08X-%08X loads (%u bytes, %s): %u coloured copies registered, %u colour field(s) painted", g[0], g[3], size,
+                fromBeside ? "size from the word beside it" : "last record + 0x800", made, painted);
+}
+// the buff's coloured copy of effect 7, or null
+const uint32_t* BuffGuid(int b) {
+    for (const Clone& c : clones)
+        if (c.tag == b + 1 && c.ready) return c.guid;
+    return nullptr;
+}
 void OnLoad(safetyhook::Context& ctx) {
     __try {
         if (!hooked) return;   // 0.1.3.239: the copies are made whatever SuperKinesisRed says; it decides the swap
         uint32_t data = 0, beside = 0, gp = 0, g[4]{};
         if (!Read(static_cast<uint32_t>(ctx.esp) + 8, &data, 4) || !data || !Read(static_cast<uint32_t>(ctx.esp) + 0xC, &beside, 4)) return;
         if (!Read(static_cast<uint32_t>(ctx.ebx) + 4, &gp, 4) || !gp || !Read(gp, g, 16)) return;
+        if (g[0] == kFloorA && g[3] == kFloorD) { FloorCopies(data, beside, g); return; }   // 0.1.3.363
         uint8_t* raw = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(data));
         const ds2fx::Effect* e = fxcolor::Find(raw);
         if (!e || (e->group != ds2fx::kKinesis && e->group != ds2fx::kKinesisThrow)) return;
@@ -6042,6 +6102,7 @@ void OnLoad(safetyhook::Context& ctx) {
         uint8_t* copy = static_cast<uint8_t*>(VirtualAlloc(nullptr, size + 0x40, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
         if (!copy || !Read(data, copy, size)) { InterlockedIncrement(&refused); return; }
         Clone& c = clones[at];
+        c.tag = 0;
         std::memcpy(c.original, g, 16);
         std::memcpy(c.guid, g, 16);
         c.guid[3] ^= 0x5ED0C0DEu;   // its own GUID: the same but for the last word
@@ -6078,7 +6139,7 @@ void OnSpawn(safetyhook::Context& ctx) {
         const LONG count = cloneCount, n = count < static_cast<LONG>(std::size(clones)) ? count : static_cast<LONG>(std::size(clones));
         for (LONG i = 0; i < n; ++i) {
             Clone& c = clones[i];
-            if (!c.ready || std::memcmp(c.original, g, 16) != 0) continue;
+            if (!c.ready || c.tag || std::memcmp(c.original, g, 16) != 0) continue;
             const uint32_t me = LocalCampaignPlayer();
             const DWORD now = GetTickCount();
             const bool mine = me && (a[6] == me || a[6] == me + 0x10);
@@ -6279,6 +6340,7 @@ void Tick(DWORD now) {
         }
         if (hit) {
             hit->seen = true;
+            fxlook::Keep(fxlook::kBuffFloor, hit->entity, now, hit->buff);   // 0.1.3.363: effect 7 in the buff's colour
             // 0.1.3.339 (the user: "make the buff markers flash before dissapeering"): while the drop
             // is about to go, the Marker and its glow pulse (~3 Hz) instead of standing steady
             const bool expiring = SeenExpiring(hit->pos, hit->buff, now);
@@ -6343,7 +6405,13 @@ __declspec(noinline) bool Put(uint32_t entity, uint32_t bone, const uint32_t* gu
     if (!free) return false;
     alignas(16) float matrix[16]{};
     if (!Read(entity + 0x90, matrix, sizeof(matrix))) return false;
-    uint32_t out = 0, slot = 0;
+    // 0.1.3.363: the handle goes straight into the kept slot. The game's effect keeps the handle's
+    // address (element +8) and writes 0 there when it ends; 0.1.3.235-0.1.3.362 handed it a local
+    // here, so an effect that ended later (at exit, at a level change) wrote into stale stack: the
+    // crashes at exit in the effect's destructor 0x006D89E6 and the heap fault 0x013FBCDC.
+    uint32_t out = 0;
+    uint32_t& slot = free->glow.slot;
+    slot = 0;
     __try {
         reinterpret_cast<void*(__cdecl*)(uint32_t*, const uint32_t*, const float*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t)>(base + limbglow::kSpawnFxRva)(
             &out, guid, matrix, bone, 0u, entity, bone, 0u);
@@ -6356,7 +6424,6 @@ __declspec(noinline) bool Put(uint32_t entity, uint32_t bone, const uint32_t* gu
     if (!slot) { InterlockedIncrement(&failed); return false; }
     free->entity = entity;
     free->glow.entity = entity;
-    free->glow.slot = slot;
     if (colour > 0) {   // 0.203: only where +0x8C holds a colour (0.187-0.202 wrote it into every effect: the crash at 0x006D99DD)
         float was[4]{};
         if (Read(slot + limbglow::kTint, was, sizeof(was)) && was[3] > 0.05f && was[3] <= 4.0f && was[0] >= 0.0f && was[0] <= 4.0f && was[1] >= 0.0f && was[1] <= 4.0f &&
@@ -6593,6 +6660,166 @@ void Tick(DWORD now) {
     if (!refreshedAt || now - refreshedAt >= 1000) Apply(now);
 }
 }  // namespace fxtest
+// 0.1.3.363 (the user, after the effect test: "apply the light from effect 1 (without the sound) to the
+// mines from the detonators alt fire. effect 2 should be applied to the mine when it grabs an enemy ...
+// Effect 6 should be applied to enemy's effected by repel. effect 7 should be beneath a buff marker colour
+// coded for each one"). The numbers are the effect test's (PlayerSettings +464, +474, +4B4, +4C4). One
+// keeper for all four: Keep() puts the effect on the entity (an enemy on two limb bones, as the test
+// did; a mine or a Marker on the whole body, bone 0xFFFF) and Tick stops it 0.6 s after the last Keep.
+// The handle lives in this table: the game's effect keeps the handle's address (element +8) and zeroes
+// it when the effect ends, so one that ended by itself is started again, at most once a second. Effect 6
+// is what 0.1.3.355's kinesis look already spawned (AB08E629), on a joint number given as a bone: it
+// showed nowhere. The mine light's sound: a sound started inside its spawn call is learned and muted,
+// and the learned ones for 1.5 s after each of its starts; another sound in the 0.6 s after one is only
+// logged. The buff floor uses the coloured copy of effect 7 for the buff (skcolor makes one per buff
+// as the effect loads); the effect's own colour when there is none.
+// [Loadout] MineEffects=1 (DS2United.ini) for both mine looks, [Buffs] KinesisLookOnPush for repel,
+// [Buffs] BeaconFloorEffect=1 (DS2Survival.ini) for the markers. Logged: "fx look: ..." lines.
+namespace fxlook {
+struct Def { const char* name; uint32_t a, d; };
+const Def kDefs[kLookCount] = {{"mine light (effect 1)", 0x18701DA0u, 0xF91A313Bu},
+                               {"mine grab (effect 2)", 0x0F887577u, 0x470460C1u},
+                               {"repel (effect 6)", 0xAB08E629u, 0x15123879u},
+                               {"buff floor (effect 7)", 0x8ABFFFFFu, 0x8DE55BD5u}};
+bool mineOn = true, floorOn = true;
+struct Entry { int look; uint32_t entity; uint32_t bone; uint32_t slot; DWORD startedAt, keptAt; int buff; };
+Entry table[128]{};
+volatile LONG started = 0, restarted = 0, failed = 0, stopped = 0, full = 0, coloured = 0, plain = 0;
+LONG startLines[kLookCount]{};
+LONG perLook[kLookCount]{};
+// the mine light's sound
+DWORD quietThread = 0, quietAt = 0;
+uint32_t quiet[8]{};
+volatile LONG quietCount = 0, muted = 0, soundLines = 0;
+
+void Configure(bool mine, bool floor) {
+    mineOn = mine;
+    floorOn = floor;
+}
+bool On(int look) {
+    switch (look) {
+    case kMineLight:
+    case kMineGrab: return mineOn;
+    case kRepel: return tklook::fxOn;
+    case kBuffFloor: return floorOn;
+    default: return false;
+    }
+}
+bool QuietSound(uint32_t hash) {
+    if (quietThread && quietThread == GetCurrentThreadId()) {   // inside the mine light's own spawn call
+        bool known = false;
+        const LONG n = quietCount;
+        for (LONG i = 0; i < n && i < 8; ++i) known |= quiet[i] == hash;
+        if (!known && n < 8) {
+            quiet[n] = hash;
+            InterlockedIncrement(&quietCount);
+            gate::Event("fx look: sound %08X started inside the mine light's spawn: muted (and for 1.5 s after each mine light)", hash);
+        }
+        InterlockedIncrement(&muted);
+        return true;
+    }
+    const DWORD at = quietAt;
+    if (!at) return false;
+    const DWORD since = GetTickCount() - at;
+    if (since > 1500) return false;
+    const LONG n = quietCount;
+    for (LONG i = 0; i < n && i < 8; ++i)
+        if (quiet[i] == hash) { InterlockedIncrement(&muted); return true; }
+    if (since <= 600 && InterlockedIncrement(&soundLines) <= 30)
+        gate::Event("fx look: sound %08X started %lu ms after a mine light (not muted; if it is the light's, tell)", hash, static_cast<unsigned long>(since));
+    return false;
+}
+void GuidOf(const Entry& e, uint32_t* g) {
+    const Def& d = kDefs[e.look];
+    g[0] = g[1] = g[2] = d.a;
+    g[3] = d.d;
+    if (e.look == kBuffFloor && e.buff >= 0) {
+        if (const uint32_t* c = skcolor::BuffGuid(e.buff)) { std::memcpy(g, c, 16); InterlockedIncrement(&coloured); }
+        else InterlockedIncrement(&plain);
+    }
+}
+__declspec(noinline) bool CallSpawn(Entry& e, const uint32_t* g, const float* matrix) {
+    uint32_t out = 0;
+    __try {
+        reinterpret_cast<void*(__cdecl*)(uint32_t*, const uint32_t*, const float*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t)>(base + limbglow::kSpawnFxRva)(
+            &out, g, matrix, e.bone, 0u, e.entity, e.bone, 0u);
+        reinterpret_cast<void(__thiscall*)(void*, uint32_t*)>(base + limbglow::kSlotAssignRva)(&e.slot, &out);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        InterlockedIncrement(&limbglow::faults);
+        e.slot = 0;
+        return false;
+    }
+    return e.slot != 0;
+}
+__declspec(noinline) void CallStop(Entry& e) {
+    __try {
+        if (e.slot) reinterpret_cast<void(__thiscall*)(void*)>(base + limbglow::kSlotStopRva)(&e.slot);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        InterlockedIncrement(&limbglow::faults);
+    }
+    e.slot = 0;
+}
+void Start(Entry& e, DWORD now) {
+    alignas(16) float matrix[16]{};
+    const bool again = e.startedAt != 0;
+    e.startedAt = now;
+    if (!Read(e.entity + 0x90, matrix, sizeof(matrix))) { InterlockedIncrement(&failed); return; }
+    uint32_t g[4];
+    GuidOf(e, g);
+    e.slot = 0;
+    const bool quietOne = e.look == kMineLight;
+    if (quietOne) quietThread = GetCurrentThreadId();
+    const bool ok = CallSpawn(e, g, matrix);
+    if (quietOne) { quietThread = 0; quietAt = GetTickCount(); }
+    if (!ok) {
+        if (InterlockedIncrement(&failed) <= 10) gate::Event("fx look: %s did NOT start on %08X (bone %X)", kDefs[e.look].name, e.entity, e.bone);
+        return;
+    }
+    InterlockedIncrement(again ? &restarted : &started);
+    ++perLook[e.look];
+    if (!again && ++startLines[e.look] <= 4)
+        gate::Event("fx look: %s on %08X (bone %X%s): started, GUID %08X-%08X", kDefs[e.look].name, e.entity, e.bone, e.bone == 0xFFFFu ? ", the whole body" : "",
+                    g[0], g[3]);
+}
+void Keep(int look, uint32_t entity, DWORD now, int buff) {
+    if (!entity || look < 0 || look >= kLookCount || !On(look)) return;
+    uint32_t bones[2] = {0xFFFFu, 0};
+    int n = 1;
+    if (look == kRepel) {
+        n = fxtest::LimbBones(entity, bones, 2);
+        if (n <= 0) { bones[0] = 0xFFFFu; n = 1; }
+    }
+    for (int i = 0; i < n; ++i) {
+        Entry* e = nullptr;
+        for (Entry& x : table)
+            if (x.entity == entity && x.look == look && x.bone == bones[i]) { e = &x; break; }
+        if (e && e->buff != buff) { CallStop(*e); e->startedAt = 0; e->buff = buff; }   // another buff on the same Marker
+        if (!e) {
+            for (Entry& x : table)
+                if (!x.entity && !x.slot) { e = &x; break; }
+            if (!e) { InterlockedIncrement(&full); return; }
+            *e = Entry{look, entity, bones[i], 0, 0, 0, buff};
+        }
+        e->keptAt = now;
+        if (!e->slot && (!e->startedAt || now - e->startedAt >= 1000)) Start(*e, now);
+    }
+}
+void Tick(DWORD now) {
+    const bool running = mpmap::LmState(nullptr) == coop_mpmap::kRunning && !debugmenu::InMainMenu();
+    for (Entry& e : table) {
+        if (!e.entity) continue;
+        if (running && now - e.keptAt < 600) continue;
+        if (e.slot) { CallStop(e); InterlockedIncrement(&stopped); }
+        e = Entry{};
+    }
+    static DWORD said = 0;
+    if ((started || failed) && now - said > 60000) {
+        said = now;
+        gate::Event("fx look: started %ld (again %ld, failed %ld, table full %ld), stopped %ld; light %ld, grab %ld, repel %ld, floor %ld (coloured %ld, plain %ld); sounds muted %ld",
+                    started, restarted, failed, full, stopped, perLook[kMineLight], perLook[kMineGrab], perLook[kRepel], perLook[kBuffFloor], coloured, plain, muted);
+    }
+}
+}  // namespace fxlook
 // 0.1.3.240 (the user: "a version of the cyst projectile that has no collision so it can be stuck to
 // an enemy", for a curse, an enemy variant and a player buff alike, going off when shot, when the
 // enemy dies or near a player). Step 1, evidence: how a wall cyst's mine comes into the world is not
@@ -8102,6 +8329,7 @@ void Tick(DWORD now) {
     rider::Tick(now);
     beacon::Tick(now);
     fxtest::Tick(now);
+    fxlook::Tick(now);   // 0.1.3.363: the picked effects on mines, pushed enemies and buff markers
     limbbomb::SafeTick(now);   // 0.1.3.248
     cystmine::Tick(now);   // 0.1.3.240
     hunterlook::SafeTick(now);   // 0.1.3.281: the Hunter test

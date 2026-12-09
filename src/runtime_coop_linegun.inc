@@ -312,6 +312,7 @@ bool pull = true;
 bool vacuumProbe = true;   // 0.1.3.357: [Debug] DecompressionProbe, the vacuum probe below
 bool vacuum = true;        // 0.1.3.359: [Loadout] LineGunVacuum, the vacuum pull below
 DWORD vacuumMs = 4000;     // 0.1.3.359: [Loadout] LineGunVacuumMs
+bool pullItems = true;     // 0.1.3.363: [Loadout] LineGunPullItems, PullItem below
 DWORD pullMs = 400, pullAt = 0;
 volatile LONG pullLines = 0;
 DWORD dragAt = 0;                 // 0.1.3.349: the drag's own 20 Hz gate
@@ -369,6 +370,7 @@ void Install(const std::string& ini) {
     pull = GetPrivateProfileIntA("Loadout", "LineGunPull", 1, ini.c_str()) != 0;
     vacuumProbe = GetPrivateProfileIntA("Debug", "DecompressionProbe", 1, ini.c_str()) != 0;   // 0.1.3.357
     vacuum = GetPrivateProfileIntA("Loadout", "LineGunVacuum", 1, ini.c_str()) != 0;   // 0.1.3.359
+    pullItems = GetPrivateProfileIntA("Loadout", "LineGunPullItems", 1, ini.c_str()) != 0;   // 0.1.3.363
     {
         const int vms = GetPrivateProfileIntA("Loadout", "LineGunVacuumMs", 4000, ini.c_str());
         vacuumMs = static_cast<DWORD>(vms < 500 ? 500 : (vms > 30000 ? 30000 : vms));
@@ -637,6 +639,64 @@ void VacuumDropAll(DWORD now, const char* why) {
     VacuumForget(now);
 }
 
+// 0.1.3.363 (the user: "the mines should also draw in items from the environment"): loose pickups
+// (an Item / PickupItem nobody carries, not hidden) and kinesis props (a kinesis component) in a mine's
+// reach are drawn to it through their Havok bodies' velocity (tk::SetRagdollLinearVelocity: dynamic
+// bodies only), at LineGunPullForce/2 m/s, slowing in the last metre and held 0.6 m short of the mine.
+// [Loadout] LineGunPullItems=1. Logged: "pull: item ..." lines.
+volatile LONG itemLines = 0, itemsDrawn = 0, itemsNoBody = 0;
+void PullItem(uint32_t o, uint32_t vt) {
+    if ((mineVtableRva && vt == base + mineVtableRva) || IsPlayerOrNecroEntity(o)) return;
+    static const uint32_t kItemHash = gate::NameHash("Item"), kPickupHash = gate::NameHash("PickupItem");
+    const bool item = gate::IsA(o, vt, kPickupHash) || gate::IsA(o, vt, kItemHash);
+    if (item) {
+        uint32_t owner = 0;
+        unsigned char hidden = 0;
+        if (!Read(o + bot_sense::kItemOwner, &owner, 4) || owner || !Read(o + bot_sense::kHiddenCount, &hidden, 1) || hidden) return;
+    } else {
+        unsigned char type = 0;
+        if (!Read(base + bot::kTkTypeRva, &type, 1) || !type || !bot::TkComponentOf(o, type)) return;
+    }
+    if (turret::IsBody(o) || gadgets::IsBody(o)) return;
+    float p[3]{};
+    if (!ObjectPos(o, p)) return;
+    int best = -1;
+    float bestD2 = pullRadius * pullRadius;
+    for (unsigned i = 0; i < mineCount; ++i) {
+        const float dx = mines[i].x - p[0], dy = mines[i].y - p[1], dz = mines[i].z - p[2];
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < bestD2) { bestD2 = d2; best = static_cast<int>(i); }
+    }
+    if (best < 0) return;
+    const Mine& m = mines[best];
+    const uint32_t comp = tk::HavokComponent(o);
+    uint32_t bodies = 0, n = 0;
+    unsigned moved = 0;
+    if (comp && Read(comp + tk::kCompBodies, &bodies, 4) && Read(comp + tk::kCompBodyCount, &n, 4) && bodies && n && n <= tk::kMaxBodies) {
+        for (uint32_t i = 0; i < n && i < 8; ++i) {
+            uint32_t body = 0;
+            float bp[3]{};
+            if (!Read(bodies + i * 4, &body, 4) || !body || !Read(body + tk::kBodyPos, bp, 12) || !std::isfinite(bp[0]) || !std::isfinite(bp[1]) || !std::isfinite(bp[2])) continue;
+            const float dx = m.x - bp[0], dy = m.y + 0.3f - bp[1], dz = m.z - bp[2];
+            const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+            float speed = pullForce * 0.5f;
+            if (speed > (dist - 0.6f) * 3.0f) speed = (dist - 0.6f) * 3.0f;
+            if (speed < 0.0f) speed = 0.0f;
+            const float v[3] = {dist > 0.01f ? dx / dist * speed : 0.0f, dist > 0.01f ? dy / dist * speed : 0.0f, dist > 0.01f ? dz / dist * speed : 0.0f};
+            if (tk::SetRagdollLinearVelocity(body, v)) ++moved;
+        }
+    }
+    if (moved) {
+        InterlockedIncrement(&itemsDrawn);
+        if (InterlockedIncrement(&itemLines) <= 16)
+            Line("pull: item %08X (%s, class %08X) drawn toward mine %08X (%.1f m, %u body(ies))", o, item ? "a pickup" : "a kinesis prop", vt - static_cast<uint32_t>(base), m.object,
+                 std::sqrt(bestD2), moved);
+    } else if (InterlockedIncrement(&itemsNoBody) <= 10) {
+        Line("pull: item %08X (%s, class %08X) in a mine's reach has no movable body (Havok component %08X, %u bodies): not drawn", o, item ? "a pickup" : "a kinesis prop",
+             vt - static_cast<uint32_t>(base), comp, n);
+    }
+}
+
 void PullTick(DWORD now) {
     if (!inLevel) { for (Stand& s : stands) if (s.active) { s.active = false; s.released = now; } return; }   // 0.1.3.359: the level went: call nothing
     if (!pull || !(rigSpecial::lineOwned || force)) { VacuumDropAll(now, "the pull is off"); return; }   // 0.1.3.352: the pull no longer needs the lasers on
@@ -654,7 +714,8 @@ void PullTick(DWORD now) {
     const float r2 = pullRadius * pullRadius;
     const float dragSpeed = pullForce * 0.25f;   // m/s: the default 12 drags at 3
     EachObject([&](uint32_t o, uint32_t vt) {
-        if (bot_sense::KindOf(vt) == coop_bot::EnemyKind::Unknown || IsPlayerOrNecroEntity(o) || phantom::Is(o)) return;
+        if (bot_sense::KindOf(vt) == coop_bot::EnemyKind::Unknown) { if (dragNow && pullItems) PullItem(o, vt); return; }   // 0.1.3.363
+        if (IsPlayerOrNecroEntity(o) || phantom::Is(o)) return;
         uint32_t proxy = 0;
         if (Read(o + bot_sense::kEntityReflectable + hits::kReflectableProxy, &proxy, 4) && proxy && !hits::Authoritative(proxy)) return;
         float p[3]{};
@@ -673,7 +734,7 @@ void PullTick(DWORD now) {
             return;
         }
         const Mine& m = mines[best];
-        tklook::Touch(o, now);   // 0.1.3.356: the kinesis look stays on whatever is in reach, moving or not
+        fxlook::Keep(fxlook::kMineGrab, m.object, now);   // 0.1.3.363: effect 2 on the mine while it holds an enemy (was the kinesis look on the enemy)
         const bool caughtNow = FirstCatch(o, now);   // every scan: keeps it caught while in reach
         if (caughtNow) VacuumProbe(o, vt);   // 0.1.3.357: read-only, the first of each kind
         if (dragNow && VacuumTick(o, &m, p, now)) return;   // 0.1.3.359: the game's own decompression pull has it
