@@ -551,6 +551,8 @@ namespace DS2CoopConfig
                 "At the next start the game's unpacked code is written once to plugins\\DS2Image.bin (about 24 MB) for disassembly on this PC. Keep it private."));
             add(B(Extras, "Debug", "FxProbe", 0, "Research: log every effect",
                 "Every effect the game starts is logged once with its owner and whether its copy has its own colour (fx probe lines in DS2United.log). Read only."));
+            add(B(Extras, "Debug", "DecompressionProbe", 1, "Research: decompression probe",
+                "Logs a real window decompression in the campaign, and the first enemy of each kind a Line Gun mine catches: its decompression component and that component's methods (\"linegun: vacuum probe\" lines in DS2United.log). Needed for the mine's blown-into-vacuum animation. Read only."));
             add(C(Extras, "Debug", "PadHoldMs", 700, 200, 3000, "Controller hold time (ms)",
                 "How long Y (the debug menu) or X (the server browser) must be held."));
             add(B(Extras, "Browser", "PadHold", 1, "Hold X opens the server browser",

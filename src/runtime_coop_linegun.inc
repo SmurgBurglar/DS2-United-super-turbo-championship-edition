@@ -309,6 +309,7 @@ void DamageTick(DWORD now) {
 // always was: the game's reaction when its gate takes it, and LineGunPullDamage's cut.
 float pullRadius = 6.0f, pullForce = 12.0f, pullDamage = 0.0f;
 bool pull = true;
+bool vacuumProbe = true;   // 0.1.3.357: [Debug] DecompressionProbe, the vacuum probe below
 DWORD pullMs = 400, pullAt = 0;
 volatile LONG pullLines = 0;
 DWORD dragAt = 0;                 // 0.1.3.349: the drag's own 20 Hz gate
@@ -364,6 +365,7 @@ void Install(const std::string& ini) {
     }
     // 0.1.3.347: the pull settings, read whether or not the lasers are on
     pull = GetPrivateProfileIntA("Loadout", "LineGunPull", 1, ini.c_str()) != 0;
+    vacuumProbe = GetPrivateProfileIntA("Debug", "DecompressionProbe", 1, ini.c_str()) != 0;   // 0.1.3.357
     {
         char text[32] = "";
         GetPrivateProfileStringA("Loadout", "LineGunPullRadius", "6", text, sizeof(text), ini.c_str());
@@ -382,6 +384,57 @@ void Install(const std::string& ini) {
     if (!enabled) return;
     Line("lasers: %s (%s)", mineVtableRva ? "the mine class is known" : "watching for the mine class", kindFile.c_str());
     if (laserDamage > 0.0f) Line("lasers: the beams cut %.0f per %u ms within %.1f m of a segment", laserDamage, damageMs, laserRadius);
+}
+
+// --- the vacuum probe (0.1.3.357, the user: "make enemies affected by the kinesis mine play their
+// 'being blown out into vacuum' animation") ---
+// What the exe says (unpacked deadspace2.exe, 09.12.): an enemy's state table goes to
+// "decompressionPulled" when flag 0x24 of its flag set (entity+0x298, bit 4 of +0x29C) is raised -
+// the same set the game's death raises 0x25 ("dead") in (0x00EB55D5); the setter is 0x00EA52F0,
+// thiscall(entity, id). The state's DecompressionReactSM (0x00B9D2E0) drives everything through the
+// enemy's DecompressionReactComponent (component type byte 0x0209001A, looked up as 0x007CF080 does)
+// and that component is given its pull source - the window's entity, vtable 0x01B43D98, handler
+// 0x00BA8C00 - through its own vtable +0x20 before the flag goes up. Raising the flag without a
+// source would run that machine on nothing, so nothing is raised yet: the first caught enemy of
+// each kind logs its component and the component's vtable slots, which is what the trigger needs
+// (what +0x20 reads from the source, so a mine can stand in for the window). Read-only.
+// [Debug] DecompressionProbe (on by default; also the campaign probe in runtime_coop_phasing.inc).
+constexpr uint32_t kDecompTypeByteRva = 0x1C9001A, kCompMap = 0x44, kCompTable = 0x48, kFlagSet = 0x298;
+uint32_t probedKinds[8]{};
+unsigned probedCount = 0;
+void VacuumProbe(uint32_t enemy, uint32_t vt) {
+    if (!vacuumProbe || probedCount >= std::size(probedKinds)) return;
+    for (unsigned i = 0; i < probedCount; ++i) if (probedKinds[i] == vt) return;
+    probedKinds[probedCount++] = vt;
+    const uint32_t kindRva = vt - static_cast<uint32_t>(base);
+    uint32_t flags[2]{}, table = 0, map = 0, comp = 0, compVt = 0;
+    unsigned char type = 0, index = 0xFF;
+    Read(enemy + kFlagSet, flags, 8);
+    const bool haveType = Read(base + kDecompTypeByteRva, &type, 1);
+    if (haveType && Read(enemy + kCompTable, &table, 4) && table > 0x10000 && Read(enemy + kCompMap, &map, 4) && map > 0x10000 &&
+        Read(map + type + 0xC, &index, 1) && index < 0x80)
+        Read(table + index * 4u, &comp, 4);
+    if (!comp || comp < 0x10000 || !Read(comp, &compVt, 4)) {
+        gate::Event("linegun: vacuum probe: enemy %08X (class %08X, flags %08X %08X, decompressing %d): no DecompressionReactComponent (type %u, table %08X, map %08X, index %u)",
+             enemy, kindRva, flags[0], flags[1], (flags[1] >> 4) & 1, type, table, map, index);
+        return;
+    }
+    char slots[260];
+    size_t used = 0;
+    for (uint32_t off = 0x0; off <= 0x60 && used < sizeof(slots) - 16; off += 4) {
+        uint32_t fn = 0;
+        Read(compVt + off, &fn, 4);
+        used += static_cast<size_t>(std::snprintf(slots + used, sizeof(slots) - used, " +%02X=%08X", off, fn));
+    }
+    uint32_t words[16]{};
+    Read(comp, words, sizeof(words));
+    char dump[200];
+    size_t u2 = 0;
+    for (uint32_t w : words) u2 += static_cast<size_t>(std::snprintf(dump + u2, sizeof(dump) - u2, " %08X", w));
+    gate::Event("linegun: vacuum probe: enemy %08X (class %08X, flags %08X %08X, decompressing %d) DecompressionReactComponent %08X vtable %08X (type %u, index %u)",
+         enemy, kindRva, flags[0], flags[1], (flags[1] >> 4) & 1, comp, compVt, type, index);
+    gate::Event("linegun: vacuum probe: component vtable slots:%s", slots);
+    gate::Event("linegun: vacuum probe: component words:%s", dump);
 }
 
 void PullTick(DWORD now) {
@@ -417,6 +470,7 @@ void PullTick(DWORD now) {
         const Mine& m = mines[best];
         tklook::Touch(o, now);   // 0.1.3.356: the kinesis look stays on whatever is in reach, moving or not
         const bool caughtNow = FirstCatch(o, now);   // every scan: keeps it caught while in reach
+        if (caughtNow) VacuumProbe(o, vt);   // 0.1.3.357: read-only, the first of each kind
         // 0.1.3.349: the drag itself - a step toward the mine, stopping 0.45 m short of it
         if (dragNow) {
             const float dist = std::sqrt(bestD2);
