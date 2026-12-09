@@ -479,17 +479,30 @@ bool BytesAre(uint32_t va, const unsigned char* want, size_t n) {
     unsigned char got[16]{};
     return n <= sizeof(got) && Read(va, got, n) && std::memcmp(got, want, n) == 0;
 }
+// 0.1.3.362: the game's own bytes, or an inline hook's jump there (E9 rel32 into our own module or
+// another hook: the laser diagnostics hook SetBehaviorFlag/ClearBehaviorFlag, and a hook runs the
+// original). 0.1.3.359 wanted the bytes only, so with those hooks in the pull switched itself off.
+const char* SiteState(uint32_t va, const unsigned char* want, size_t n) {
+    if (BytesAre(va, want, n)) return "game bytes";
+    unsigned char first = 0;
+    return Read(va, &first, 1) && first == 0xE9 ? "hooked (a jump, called through it)" : nullptr;
+}
 void VacuumInstall() {
     static const unsigned char setFlag[] = {0x56, 0x57, 0x8B, 0x7C, 0x24, 0x0C, 0x8B, 0xF1};
     static const unsigned char clearFlag[] = {0x8B, 0xD1, 0x56, 0x8B, 0x74, 0x24, 0x08, 0x8B};
     static const unsigned char startPull[] = {0x8B, 0x44, 0x24, 0x04, 0x53, 0x56, 0x8B, 0xD9};
     static const unsigned char clearPull[] = {0x56, 0x57, 0x8B, 0xF9, 0x8B, 0x4F, 0x14, 0x8D};
     uint32_t s20 = 0, s28 = 0;
-    vacuumOk = BytesAre(base + kSetFlagRva, setFlag, 8) && BytesAre(base + kClearFlagRva, clearFlag, 8) &&
-               BytesAre(base + kStartPullRva, startPull, 8) && BytesAre(base + kClearPullRva, clearPull, 8) &&
-               Read(base + kCompVtableRva + 0x20, &s20, 4) && s20 == base + kStartPullRva &&
-               Read(base + kCompVtableRva + 0x28, &s28, 4) && s28 == base + kClearPullRva;
-    gate::Event("linegun: vacuum: %s (LineGunVacuum=%d, %u ms per pull)", vacuumOk ? "ready, the exe matches" : "OFF: the exe's bytes differ", vacuum ? 1 : 0, vacuumMs);
+    const char* set = SiteState(base + kSetFlagRva, setFlag, 8);
+    const char* clear = SiteState(base + kClearFlagRva, clearFlag, 8);
+    const char* start = SiteState(base + kStartPullRva, startPull, 8);
+    const char* stop = SiteState(base + kClearPullRva, clearPull, 8);
+    const bool slots = Read(base + kCompVtableRva + 0x20, &s20, 4) && s20 == base + kStartPullRva && Read(base + kCompVtableRva + 0x28, &s28, 4) &&
+                       s28 == base + kClearPullRva;
+    vacuumOk = set && clear && start && stop && slots;
+    gate::Event("linegun: vacuum: %s (LineGunVacuum=%d, %u ms per pull): set flag %s, clear flag %s, start pull %s, end pull %s, component slots %s",
+                vacuumOk ? "ready" : "OFF", vacuum ? 1 : 0, vacuumMs, set ? set : "DIFFERENT", clear ? clear : "DIFFERENT", start ? start : "DIFFERENT",
+                stop ? stop : "DIFFERENT", slots ? "match" : "DIFFERENT");
 }
 uint32_t DecompComponent(uint32_t enemy) {
     uint32_t table = 0, map = 0, comp = 0, vt = 0;
