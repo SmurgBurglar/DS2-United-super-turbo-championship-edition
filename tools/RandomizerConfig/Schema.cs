@@ -433,19 +433,6 @@ namespace DS2CoopConfig
                 .Warn(WhenOff(M("ZoneUnloadHeal"), "Off: elevators and doors can hang forever at high frame rates (above about 95 FPS).")));
             add(I(Loading, Main, "ZoneUnloadHealDelayMs", 250, 0, 5000, "Zone fix delay (ms)",
                 "How long a package has to hold an area switch up before the fix steps in."));
-            add(I(DisplayControls, Main, "FpsCap", 60, 0, 240, "Frame rate cap",
-                "Applies live after saving. 0 leaves the mod uncapped. Values from 1 to 29 are raised to 30.")
-                .Adjust(v => v < 0 ? 0 : v > 240 ? 240 : (v > 0 && v < 30) ? 30 : v)
-                .Note("Uncapped (0) is fine now: the zone switch fix solved the elevator hangs. A cap only matters if something still stalls; then try 60.")
-                .Warn(m =>
-                {
-                    long v = m.Int(M("FpsCap"));
-                    if (v > 0 && v < 30) return "The plugin raises this to 30.";
-                    if (v == 0 && !m.On(M("ZoneUnloadHeal"))) return "Uncapped without the zone switch fix can hang elevators.";
-                    return null;
-                }));
-            add(B(DisplayControls, "Display", "IndependentFrameRate", 0, "Independent frame rate",
-                "Let the Frame rate cap control pacing by bypassing native VSync and refresh-based limiting. Requires a restart to apply the new presentation settings."));
             add(I(DisplayControls, "Controls", "QuickTurn", 0, 0, 360, "Quick turn while aiming",
                 "0 = off, 360 = input direction, 180 = about-face, 90 or 45 = angle steps. Applies live from either the configurator or the game's Controls menu.")
                 .Adjust(v => v == 1 ? 360 : (v == 360 || v == 180 || v == 90 || v == 45) ? v : 0));
@@ -454,6 +441,8 @@ namespace DS2CoopConfig
                 .Adjust(v => v >= 1 && v <= 3 ? v : 0));
             add(I(DisplayControls, "Controls", "UIInputDevice", 0, 0, 2, "UI button prompts",
                 "0 = automatic, 1 = keyboard and mouse prompts, 2 = controller prompts. Applies live."));
+            add(I(DisplayControls, "Audio", "MasterVolume", 100, 0, 100, "Master volume",
+                "0 to 100. The game's own volume in the Windows mixer, on top of its Music, Voice and SFX levels. Also on the game's Audio settings page. Applies live."));
             add(I(Loading, Main, "NavPowerPoolKiB", 4608, 0, 65536, "Pathfinding memory (KiB)",
                 "Memory for enemy pathfinding. Retail has 576 KiB, enough for about 160 enemies; one more and the game stops with \"ran out of available heap memory\". 0 = retail, 4608 = eight times retail.")
                 .Warn(m =>

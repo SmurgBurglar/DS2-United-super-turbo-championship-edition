@@ -6,7 +6,10 @@ namespace gamemode::native { bool SettingsMenuExpanded(); }
 namespace native_settings {
 #include "options.inc"
 
-constexpr int kVisualsRows = 7, kControlsRows = 8;
+constexpr int kVisualsRows = 7, kControlsRows = 8, kAudioRows = 5;
+constexpr int kVisualsAdded = 1;   // Refresh Rate (display_mode.inc)
+constexpr int kControlsRebindRow = 7;   // "$UIMenu_Control_Rebind_lc" (Change Controls), built at 0x010D7227
+constexpr uintptr_t kRebindLabel = 0x1779600;
 constexpr int kVisualsMovieExtra = 2, kControlsMovieExtra = 3;   // tools/build_settings_menus.py
 constexpr uintptr_t kIteratorOffset = 0x5C;
 constexpr uintptr_t kScreenNameOffset = 0x1A2;
@@ -18,10 +21,9 @@ struct RowList {
     Row* rows;
     int count, capacity, navigationCount;
 };
-#include "display_mode_probe.inc"
 
-safetyhook::InlineHook visualsBuilder, controlsBuilder;
-safetyhook::MidHook visualsAllocation, controlsAllocation, promptMaskHook;
+safetyhook::InlineHook visualsBuilder, controlsBuilder, audioBuilder;
+safetyhook::MidHook visualsAllocation, controlsAllocation, audioAllocation, promptMaskHook;
 safetyhook::InlineHook updateRowHook, fixedRowHook, selectRowHook, selectClipHook;
 safetyhook::MidHook clipIndexHook, layoutHook;
 bool viewportReady = false;
@@ -35,9 +37,11 @@ thread_local InlineValue* inlineValue = nullptr;
 int VisibleSlots(uintptr_t screen) {
     uintptr_t vtable = 0;
     if (!Read(screen, &vtable, sizeof(vtable))) return 0;
-    if (vtable != base + 0x177BAE8 && vtable != base + 0x177BC58) return 0;
+    if (vtable != base + 0x177BAE8 && vtable != base + 0x177BC58 && vtable != base + 0x177B9A8) return 0;
     char id[4]{};
     if (!Read(screen + kScreenNameOffset, id, sizeof(id))) return 0;
+    // 0.1.3.374: the Audio page (constructor 0x010EFF60, five rows)
+    if (vtable == base + 0x177B9A8 && !std::memcmp(id, "PC05", 4)) return kAudioRows;
     if (vtable == base + 0x177BAE8 && !std::memcmp(id, "PC06", 4)) return kVisualsRows;
     if (vtable == base + 0x177BC58 && !std::memcmp(id, "PC07", 4)) return kControlsRows;
     return 0;
@@ -49,7 +53,8 @@ settings_viewport::Window WindowFor(uintptr_t iterator) {
     if (!stock) return {};
     const auto& rows = *reinterpret_cast<const RowList*>(screen + kRowListOffset);
     if (rows.count <= stock || rows.count > rows.capacity || rows.count != rows.navigationCount) return {};
-    const int extra = stock == kVisualsRows ? kVisualsMovieExtra : kControlsMovieExtra;
+    // Audio has no expanded movie: its added row scrolls into the stock slots.
+    const int extra = stock == kVisualsRows ? kVisualsMovieExtra : stock == kControlsRows ? kControlsMovieExtra : 0;
     const int slots = stock + (gamemode::native::SettingsMenuExpanded() ? extra : 0);
     const int selected = *reinterpret_cast<const int*>(iterator + kIteratorSelection);
     return settings_viewport::AtSelection(rows.count, slots, selected);
@@ -71,7 +76,8 @@ void SetClipIndex(SafetyHookContext& ctx) {
     if (!inlineValue || inlineValue->iterator != ctx.esi) return;
     const uintptr_t screen = ctx.esi - kIteratorOffset;
     // PC06's m4/m5 and PC07's m7 are button clips with no DisplayValue field.
-    const bool labelOnly = VisibleSlots(screen) == kVisualsRows ? (slot == 4 || slot == 5) : slot == 7;
+    const int stock = VisibleSlots(screen);
+    const bool labelOnly = stock == kVisualsRows ? (slot == 4 || slot == 5) : stock == kControlsRows && slot == 7;
     if (!labelOnly) return;
     auto& label = *reinterpret_cast<const char**>(screen + kLabelTextOffset);
     const auto value = *reinterpret_cast<const char* const*>(screen + kValueTextOffset);
@@ -104,6 +110,9 @@ void __fastcall UpdateRow(void* iterator, void*, int logical, int force) {
     else
         updateRowHook.thiscall<void>(iterator, logical, force);
 }
+
+#include "display_mode.inc"
+#include "master_volume.inc"
 
 int __fastcall SelectRow(void* iterator, void*, int logical) {
     const uintptr_t address = reinterpret_cast<uintptr_t>(iterator);
@@ -176,25 +185,81 @@ Row* ExtensionRows(void* screen, int vanilla, int extra) {
 
 void __fastcall BuildVisuals(void* screen, void*) {
     visualsBuilder.thiscall<void>(screen);
-    ProbeVisualRows(screen);
-    if (auto* rows = ExtensionRows(screen, kVisualsRows, std::size(kVisualsOptions))) {
-        for (size_t i = 0; i < std::size(kVisualsOptions); ++i) kVisualsOptions[i](rows[i]);
+    if (auto* rows = ExtensionRows(screen, kVisualsRows, kVisualsAdded)) {
+        SetRefreshRow(rows[0]);
+        const bool split = SplitResolutionRow(screen, kVisualsRows);
         static bool logged = false;
         if (!logged) {
             gate::Event("native settings: Visuals rows added");
+            if (settingsLog) {
+                std::fprintf(settingsLog, "native settings: Visuals: Refresh Rate row added, Resolution row %s\n",
+                             split ? "split from it" : "left as the game's own (combined)");
+                std::fflush(settingsLog);
+            }
             logged = true;
         }
     }
 }
 
+// 0.1.3.374: the rows United adds to Controls sit above Change Controls. The
+// game builds Change Controls last (row 8); its handler (0x0109BA00) takes no
+// row index, so the whole 0x60-byte row moves to the end, the added rows one up.
+Row* RowsOf(void* screen) { return reinterpret_cast<RowList*>(static_cast<uint8_t*>(screen) + kRowListOffset)->rows; }
+bool IsRebind(const Row& row) { return reinterpret_cast<uintptr_t>(row.label) == base + kRebindLabel; }
+void RotateRows(Row* rows, int first, int last, bool rebindToEnd) {
+    alignas(Row) unsigned char held[sizeof(Row)];
+    if (rebindToEnd) {
+        std::memcpy(held, rows + first, sizeof(Row));
+        std::memmove(rows + first, rows + first + 1, sizeof(Row) * (last - first));
+        std::memcpy(rows + last, held, sizeof(Row));
+    } else {
+        std::memcpy(held, rows + last, sizeof(Row));
+        std::memmove(rows + first + 1, rows + first, sizeof(Row) * (last - first));
+        std::memcpy(rows + first, held, sizeof(Row));
+    }
+}
+
 void __fastcall BuildControls(void* screen, void*) {
+    constexpr int expanded = kControlsRows + static_cast<int>(std::size(kControlsOptions));
+    const int last = expanded - 1;
+    // A rebuild of a screen moved before: put Change Controls back where the game builds it.
+    {
+        auto& list = *reinterpret_cast<RowList*>(static_cast<uint8_t*>(screen) + kRowListOffset);
+        if (VisibleSlots(reinterpret_cast<uintptr_t>(screen)) == kControlsRows && list.rows &&
+            list.count == expanded && IsRebind(list.rows[last]) && !IsRebind(list.rows[kControlsRebindRow]))
+            RotateRows(list.rows, kControlsRebindRow, last, false);
+    }
     controlsBuilder.thiscall<void>(screen);
     if (auto* rows = ExtensionRows(screen, kControlsRows, std::size(kControlsOptions))) {
         for (size_t i = 0; i < std::size(kControlsOptions); ++i) kControlsOptions[i](rows[i]);
+        Row* all = RowsOf(screen);
+        const bool moved = IsRebind(all[kControlsRebindRow]);
+        if (moved) RotateRows(all, kControlsRebindRow, last, true);
         static bool logged = false;
         if (!logged) {
             gate::Event("native settings: Controls rows added");
+            if (settingsLog) {
+                std::fprintf(settingsLog, "native settings: Controls: rows added%s\n",
+                             moved ? ", above Change Controls" : " after the game's rows (Change Controls not where expected)");
+                std::fflush(settingsLog);
+            }
             logged = true;
+        }
+    }
+}
+
+void __fastcall BuildAudio(void* screen, void*) {
+    audioBuilder.thiscall<void>(screen);
+    if (auto* rows = ExtensionRows(screen, kAudioRows, std::size(kAudioOptions))) {
+        for (size_t i = 0; i < std::size(kAudioOptions); ++i) kAudioOptions[i](rows[i]);
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            ApplyMasterVolume(values[MasterVolume], "Audio page opened");
+            if (settingsLog) {
+                std::fprintf(settingsLog, "native settings: Audio: Master Volume row added\n");
+                std::fflush(settingsLog);
+            }
         }
     }
 }
@@ -209,8 +274,35 @@ void SelectPromptBindings(SafetyHookContext& ctx) {
     if (choice == 2) ctx.eax = controller;
 }
 
-void Install(FILE* log, const std::string& ini, const std::string& randomizerIni) {
-    LoadOptions(ini, randomizerIni);
+// 0.1.3.374: Classic aiming is the default. The controls settings read
+// Control.AimingPosition with a fallback of 1 (center), push 1 at 0x010B4EC1;
+// the fallback becomes 0 (classic). A saved choice is still read as saved.
+void PatchAimingDefault(FILE* log) {
+    static const unsigned char kPush[] = {0x6A, 0x01, 0x68, 0x78, 0xE8, 0xB2, 0x01};   // push 1 / push "Control.AimingPosition"
+    unsigned char now[sizeof(kPush)]{};
+    const uintptr_t site = base + 0xCB4EC1;
+    if (!Read(site, now, sizeof(now)) || std::memcmp(now, kPush, sizeof(now))) {
+        std::fprintf(log, "native settings: aiming default NOT patched (bytes at 010B4EC1 differ)\n");
+        return;
+    }
+    DWORD old = 0;
+    if (!VirtualProtect(reinterpret_cast<void*>(site + 1), 1, PAGE_EXECUTE_READWRITE, &old)) {
+        std::fprintf(log, "native settings: aiming default NOT patched (VirtualProtect error %lu)\n", GetLastError());
+        return;
+    }
+    *reinterpret_cast<volatile unsigned char*>(site + 1) = 0x00;
+    VirtualProtect(reinterpret_cast<void*>(site + 1), 1, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(site + 1), 1);
+    uintptr_t global = 0;
+    int aiming = -1;
+    if (Read(base + 0x1C212F0, &global, sizeof(global)) && global) Read(global + 0x88, &aiming, sizeof(aiming));
+    std::fprintf(log, "native settings: aiming default is classic (Control.AimingPosition fallback 1 -> 0); current aiming %d (0 classic, 1 center, -1 not loaded yet)\n", aiming);
+}
+
+void Install(FILE* log, const std::string& ini) {
+    settingsLog = log;
+    LoadOptions(ini);
+    PatchAimingDefault(log);
 
     static const unsigned char kVisualsReserve[] = {0x51, 0xE8, 0x88, 0x82, 0xFE, 0xFF, 0x83, 0xC4, 0x14};
     static const unsigned char kControlsReserve[] = {0x51, 0xE8, 0x7B, 0x7A, 0xFE, 0xFF, 0x83, 0xC4, 0x14};
@@ -222,7 +314,7 @@ void Install(FILE* log, const std::string& ini, const std::string& randomizerIni
     viewportReady = InstallViewport(log);
     if (!viewportReady) return;
     if (hook_site::InstallMid(log, "native settings Visuals capacity", base + 0xCF0162,
-                              kVisualsReserve, sizeof(kVisualsReserve), ReserveRows<kVisualsRows, std::size(kVisualsOptions)>, visualsAllocation)) {
+                              kVisualsReserve, sizeof(kVisualsReserve), ReserveRows<kVisualsRows, kVisualsAdded>, visualsAllocation)) {
         hook_site::Install(log, "native settings Visuals rows", base + 0xCD5470,
                            kVisualsBuild, sizeof(kVisualsBuild), reinterpret_cast<void*>(BuildVisuals), visualsBuilder);
     }
@@ -230,6 +322,13 @@ void Install(FILE* log, const std::string& ini, const std::string& randomizerIni
                               kControlsReserve, sizeof(kControlsReserve), ReserveRows<kControlsRows, std::size(kControlsOptions)>, controlsAllocation)) {
         hook_site::Install(log, "native settings Controls rows", base + 0xCD6BC0,
                            kControlsBuild, sizeof(kControlsBuild), reinterpret_cast<void*>(BuildControls), controlsBuilder);
+    }
+    static const unsigned char kAudioReserve[] = {0x51, 0xE8, 0xA0, 0x83, 0xFE, 0xFF, 0x83, 0xC4, 0x14};
+    static const unsigned char kAudioBuild[] = {0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8, 0x83, 0xEC, 0x50};
+    if (hook_site::InstallMid(log, "native settings Audio capacity", base + 0xCF004A,
+                              kAudioReserve, sizeof(kAudioReserve), ReserveRows<kAudioRows, std::size(kAudioOptions)>, audioAllocation)) {
+        hook_site::Install(log, "native settings Audio rows", base + 0xCD4E30,
+                           kAudioBuild, sizeof(kAudioBuild), reinterpret_cast<void*>(BuildAudio), audioBuilder);
     }
 }
 }  // namespace native_settings

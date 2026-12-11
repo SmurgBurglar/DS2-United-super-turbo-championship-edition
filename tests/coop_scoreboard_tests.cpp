@@ -1,3 +1,4 @@
+// Dead Space 2 United by Richard Hafer.
 // Tests for coop_scoreboard.h (the RIG mission page's scoreboard).
 #include "coop_scoreboard.h"
 #include <cstdio>

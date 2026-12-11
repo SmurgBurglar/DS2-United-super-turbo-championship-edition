@@ -28,6 +28,8 @@
 #include <iphlpapi.h>   // 0.1.3.263: the home-network card (upnp::LanCardIp)
 #pragma comment(lib, "iphlpapi.lib")
 #include <tlhelp32.h>
+#include <mmdeviceapi.h>   // 0.1.3.374: Master Volume (settings/master_volume.inc)
+#include <audiopolicy.h>
 #include "ds2coop_config.h"
 #include "survival_rewards.h"
 #include "survival_capsules.h"
@@ -456,7 +458,7 @@ DWORD WINAPI Start(LPVOID) {
     // The frontend stream is opened about 3 s from now, so the native mode
     // row's file redirect cannot wait for InstallDelayMs.
     coop::gamemode::native::EarlyInstall(logFile, ini);
-    coop::native_settings::Install(logFile, ini, ds2coop::ConfigFile(directory + "\\", "DS2Randomizer.ini"));
+    coop::native_settings::Install(logFile, ini);
     // global_assets uploads the visor flares before InstallDelayMs as well
     coop::rigcolor::EarlyInstall(logFile, ini);
     coop::fxcolor::EarlyInstall(logFile, ini);
