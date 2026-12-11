@@ -345,7 +345,9 @@ bool PullDue(uint32_t e, DWORD now) {
     return false;
 }
 
+namespace aimfsm { void Install(); }
 void Install(const std::string& ini) {
+    aimfsm::Install();   // 0.1.3.373
     enabled = GetPrivateProfileIntA("Loadout", "LineGunMineLasers", 1, ini.c_str()) != 0;
     const size_t slash = ini.find_last_of("\\/");
     kindFile = (slash == std::string::npos ? std::string() : ini.substr(0, slash + 1)) + "DS2LineGunMine.txt";
@@ -889,6 +891,73 @@ void Tick(DWORD now) {
          aim ? "" : " (aim released)", unsigned(tk::LocalHeldBody()), diff);
 }
 }  // namespace jam
+
+// --- the aim state machine (0.1.3.373; the user's 0.1.3.372 log: Isaac was thrown out of aim 50 times in one
+// session, often 50-150 ms after aiming, 39 of them after the debug jump to CH05; each time through the
+// entry action 0x18 of the player's state machine (vtable 0x01B26740: 0x0087FC40, whose 0x18 path clears the
+// aim flag at 0x0087FCAE). The machine's update (0x013E2CF0, shared by every state machine; the watchdog
+// already hooks it, so it is left alone) tests the current state's transitions: a condition id through
+// vtable +0xC (0x0087FD60, hooked here) or an event mask, then sets the new state (+0xC) and runs its entry
+// actions (vtable +8, hooked here). The conditions that came back true in the same update are kept; when
+// action 0x18 runs, "linegun: aim machine: thrown out of aim" names the state before and after and those
+// conditions ("none": an event-mask transition), so the rule doing it is known.)
+namespace aimfsm {
+constexpr uint32_t kVtableRva = 0x1726740, kCondRva = 0x47FD60, kActionRva = 0x47FC40;
+safetyhook::InlineHook condHook, actionHook;
+uint32_t condMachine = 0, condState = 0, trueIds[12], trueParams[12];
+DWORD condAt = 0;
+int trueCount = 0;
+volatile LONG drops = 0;
+unsigned lines = 0;
+bool __fastcall OnCond(uint32_t m, void*, uint32_t a0, float a1, uint32_t id, uint32_t param) {
+    const bool r = condHook.thiscall<bool>(reinterpret_cast<void*>(m), a0, a1, id, param);
+    uint32_t state = 0;
+    Read(m + 0xC, &state, 4);
+    const DWORD now = GetTickCount();
+    if (m != condMachine || state != condState || now != condAt) { condMachine = m; condState = state; condAt = now; trueCount = 0; }
+    if (r && trueCount < 12) { trueIds[trueCount] = id; trueParams[trueCount] = param; ++trueCount; }
+    return r;
+}
+bool __fastcall OnAction(uint32_t m, void*, uint32_t a0, float a1, uint32_t a2, uint32_t action, uint32_t param) {
+    if (action == 0x18) {
+        InterlockedIncrement(&drops);
+        if (lines < 80) {
+            ++lines;
+            uint32_t to = 0, owner = 0;
+            Read(m + 0xC, &to, 4);
+            Read(m + 0x50, &owner, 4);
+            const bool same = m == condMachine && GetTickCount() - condAt <= 1;
+            char ids[200];
+            size_t used = 0;
+            ids[0] = 0;
+            for (int i = 0; same && i < trueCount && used + 24 < sizeof(ids); ++i)
+                used += std::snprintf(ids + used, sizeof(ids) - used, " %u(%08X)", trueIds[i], trueParams[i]);
+            const uint32_t me = LocalCampaignPlayer();
+            int clip = -1;
+            uint32_t ref = 0, flags = 0;
+            if (me && Read(me + bot::kActiveItem, &ref, 4) && ref > 0x10010) { Read(ref - 0x10 + 0x39C, &clip, 4); Read(ref - 0x10 + 0x390, &flags, 4); }
+            Line("aim machine: thrown out of aim (#%ld): machine %08X state %ld -> %u, true conditions:%s; owner %08X (local Isaac %08X), Line Gun %s, clip %d, gun flags %08X, last Shoot %ld ms ago",
+                 static_cast<long>(drops), m, same ? static_cast<long>(condState) : -1L, to, (same && trueCount) ? ids : " none (an event-mask transition)", owner, me,
+                 HoldingLineGun(me) ? "held" : "not held", clip, flags, jam::lastShootAt ? static_cast<long>(GetTickCount() - jam::lastShootAt) : -1L);
+        }
+    }
+    return actionHook.thiscall<bool>(reinterpret_cast<void*>(m), a0, a1, a2, action, param);
+}
+void Install() {
+    static const unsigned char cond[] = {0x8B, 0x54, 0x24, 0x0C, 0x8B, 0xC2, 0x83, 0xE8, 0x0B};
+    static const unsigned char act[] = {0x53, 0x56, 0x8B, 0xF1, 0x8B, 0x4C, 0x24, 0x18};
+    unsigned char b[16]{};
+    uint32_t vt2 = 0, vt3 = 0;
+    const bool ok = Read(base + kCondRva, b, sizeof(cond)) && !std::memcmp(b, cond, sizeof(cond)) &&
+                    Read(base + kActionRva, b, sizeof(act)) && !std::memcmp(b, act, sizeof(act)) &&
+                    Read(base + kVtableRva + 8, &vt2, 4) && vt2 == base + kActionRva && Read(base + kVtableRva + 0xC, &vt3, 4) && vt3 == base + kCondRva;
+    if (!ok) { gate::Event("linegun: aim machine: not hooked (the bytes or the vtable differ from the retail exe)"); return; }
+    condHook = safetyhook::create_inline(reinterpret_cast<void*>(base + kCondRva), reinterpret_cast<void*>(OnCond));
+    actionHook = safetyhook::create_inline(reinterpret_cast<void*>(base + kActionRva), reinterpret_cast<void*>(OnAction));
+    gate::Event("linegun: aim machine: conditions %s, actions %s", condHook ? "hooked" : "FAILED", actionHook ? "hooked" : "FAILED");
+}
+}  // namespace aimfsm
+
 
 void Tick(DWORD now) {
     jam::Tick(now);   // 0.1.3.371
