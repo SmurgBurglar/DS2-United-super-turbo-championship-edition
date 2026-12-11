@@ -394,7 +394,9 @@ void __fastcall OnShoot(uint32_t gun, void*, int arg) {
     const bool mine = pendingGun && gun == pendingGun && static_cast<LONG>(GetTickCount() - pendingUntil) < 0;
     uint32_t ref = 0;
     const uint32_t before = mine && Read(gun + kGunProjectile, &ref, 4) ? Deref(ref) : 0;
+    coop::buffs::lineLasers::jam::ShootWatch(gun, false);   // 0.1.3.372: the Line Gun's shots without a blade
     shootHook.thiscall<void>(reinterpret_cast<void*>(gun), arg);
+    coop::buffs::lineLasers::jam::ShootWatch(gun, true);
     if (afterShoot) afterShoot(gun);
     if (!mine) return;
     pendingGun = 0;
