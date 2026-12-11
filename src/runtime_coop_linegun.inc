@@ -901,6 +901,178 @@ void Tick(DWORD now) {
 // actions (vtable +8, hooked here). The conditions that came back true in the same update are kept; when
 // action 0x18 runs, "linegun: aim machine: thrown out of aim" names the state before and after and those
 // conditions ("none": an event-mask transition), so the rule doing it is known.)
+// 0.1.3.376: what drops Isaac's aim. The 0.1.3.374 log (12.12.) named the rule
+// behind every forced drop: condition 11 of the aim machine, "bit 0 of the byte
+// at Isaac+0x4D0 is clear" (0x0087FDAD). No instruction in the player code
+// writes that byte directly, so a hardware write watch (debug register 0, on
+// the game thread) catches every write to it and records the code that did it.
+// Each time bit 0 drops the log names that code and its callers; the user's
+// hits (staggers) drop it too, so the line also says whether the aim button was
+// held. Separately, the aim entry action (0x17, 0x0087FCBF) sets aim and clears
+// it again on the spot when the input query 0x0086EE10 or the check 0x0085E630
+// says no (the 15 ms "aim then drop" of 12.12.): every entry that ends without
+// aim while the aim button is held gets a line with those inputs.
+namespace aimwatch {
+constexpr uint32_t kFlagOffset = 0x4D0;
+constexpr int kRing = 64;
+struct Hit { uint32_t after, value, ret[6]; DWORD tick; };
+Hit ring[kRing];
+LONG head = 0, tail = 0;               // both only touched on the game thread
+volatile uint32_t target = 0;          // the byte watched (Isaac+0x4D0), 0 while unarmed
+volatile DWORD gameThread = 0;
+uint8_t lastSeen = 0;
+volatile LONG traps = 0, armState = 0; // 0 idle, 1 arming, 2 armed, 3 refused/failed
+volatile uint32_t armedFor = 0;
+char armNote[96]{};
+PVOID veh = nullptr;
+int clearedLines = 0, setLines = 0, refusedLines = 0;
+
+// The trap fires after the writing instruction, on the thread that wrote.
+LONG CALLBACK OnTrap(EXCEPTION_POINTERS* e) {
+    if (e->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP) return EXCEPTION_CONTINUE_SEARCH;
+    CONTEXT* c = e->ContextRecord;
+    if (!(c->Dr6 & 1) || GetCurrentThreadId() != gameThread) return EXCEPTION_CONTINUE_SEARCH;
+    c->Dr6 &= ~0xFul;
+    InterlockedIncrement(&traps);
+    const uint32_t t = target;
+    if (!t) return EXCEPTION_CONTINUE_EXECUTION;
+    const uint8_t v = *reinterpret_cast<volatile uint8_t*>(t);   // just written, so readable
+    if (!((v ^ lastSeen) & 1)) { lastSeen = v; return EXCEPTION_CONTINUE_EXECUTION; }
+    lastSeen = v;
+    if (head - tail >= kRing) return EXCEPTION_CONTINUE_EXECUTION;   // the log is behind: drop
+    Hit& h = ring[head % kRing];
+    h.after = c->Eip;
+    h.value = v;
+    h.tick = GetTickCount();
+    int n = 0;
+    const uint32_t* sp = reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(c->Esp));
+    for (int i = 0; i < 96 && n < 6; ++i) {
+        uint32_t w = 0;
+        if (!Read(reinterpret_cast<uintptr_t>(sp + i), &w, 4)) break;
+        if (w >= base + 0x1000 && w < base + hits::kCodeEnd) h.ret[n++] = w;
+    }
+    while (n < 6) h.ret[n++] = 0;
+    ++head;
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+struct ArmJob { DWORD thread; uint32_t address; };
+// Debug registers of another thread: suspend it, set DR0/DR7, resume. Runs on
+// its own short thread because a thread cannot do this to itself.
+DWORD WINAPI ArmThread(void* p) {
+    const ArmJob job = *static_cast<ArmJob*>(p);
+    delete static_cast<ArmJob*>(p);
+    HANDLE th = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT, FALSE, job.thread);
+    if (!th) { std::snprintf(armNote, sizeof(armNote), "OpenThread error %lu", GetLastError()); InterlockedExchange(&armState, 3); return 0; }
+    LONG result = 3;
+    if (SuspendThread(th) != static_cast<DWORD>(-1)) {
+        CONTEXT c{};
+        c.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+        if (GetThreadContext(th, &c)) {
+            const bool ours = c.Dr0 == armedFor;
+            if ((c.Dr7 & 1) && !ours) {
+                std::snprintf(armNote, sizeof(armNote), "DR0 is in use by something else (DR7 %08lX)", static_cast<unsigned long>(c.Dr7));
+            } else {
+                c.Dr0 = job.address;
+                c.Dr7 = (c.Dr7 & ~0xF0003ul) | (job.address ? 1ul | (1ul << 16) : 0ul);   // L0, write, 1 byte
+                if (SetThreadContext(th, &c)) { result = job.address ? 2 : 0; armNote[0] = 0; }
+                else std::snprintf(armNote, sizeof(armNote), "SetThreadContext error %lu", GetLastError());
+            }
+        } else {
+            std::snprintf(armNote, sizeof(armNote), "GetThreadContext error %lu", GetLastError());
+        }
+        ResumeThread(th);
+    } else {
+        std::snprintf(armNote, sizeof(armNote), "SuspendThread error %lu", GetLastError());
+    }
+    CloseHandle(th);
+    if (result == 2 || result == 0) armedFor = job.address;
+    InterlockedExchange(&armState, result);
+    return 0;
+}
+
+// Only called while no arming job runs (armState != 1).
+void Arm(uint32_t address) {
+    InterlockedExchange(&armState, 1);
+    auto* job = new ArmJob{GetCurrentThreadId(), address};
+    if (HANDLE t = CreateThread(nullptr, 0, ArmThread, job, 0, nullptr)) CloseHandle(t);
+    else { delete job; InterlockedExchange(&armState, 3); }
+}
+
+bool Pad(uint32_t me, uint16_t& b) {
+    uint32_t controller = ~0u, dm = 0;
+    return Read(me + 0x41C, &controller, 4) && controller < 16 && Read(base + bot::kDeviceManagerRva, &dm, 4) && dm &&
+           Read(dm + bot::kPadBase + controller * bot::kPadSize + 0x10, &b, 2);
+}
+
+void Event(int& count, int cap, const char* format, ...) {
+    if (count >= cap) return;
+    ++count;
+    char buffer[400];
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(buffer, sizeof(buffer), format, args);
+    va_end(args);
+    gate::Event("linegun: %s", buffer);
+}
+
+void Tick(DWORD now) {
+    const uint32_t me = inLevel ? LocalCampaignPlayer() : 0;
+    if (!veh) {
+        veh = AddVectoredExceptionHandler(1, OnTrap);
+        gate::Event("linegun: aim flag watch: exception handler %s", veh ? "added" : "NOT added");
+        if (!veh) veh = reinterpret_cast<PVOID>(1);   // don't retry every frame
+    }
+    gameThread = GetCurrentThreadId();
+    const uint32_t want = me ? me + kFlagOffset : 0;
+    static LONG reported = -1;
+    const LONG state = armState;
+    if (state != 1 && want != armedFor) {
+        if (want) Read(want, &lastSeen, 1);
+        target = want;
+        Arm(want);
+    }
+    if (state != reported && state != 1) {
+        reported = state;
+        if (state == 2) gate::Event("linegun: aim flag watch: armed on Isaac %08X+0x4D0 (byte now %02X)", me, lastSeen);
+        else if (state == 3) gate::Event("linegun: aim flag watch: NOT armed: %s", armNote);
+    }
+    while (tail < head) {
+        const Hit& h = ring[tail % kRing];
+        ++tail;
+        uint16_t b = 0;
+        const bool pad = me && Pad(me, b);
+        const bool aimHeld = pad && (b & bot::kAim);
+        const bool cleared = !(h.value & 1);
+        const char* line = "aim flag watch: Isaac+0x4D0 %02X (bit 0 %s) by the code before %08X, callers %08X %08X %08X %08X %08X %08X; "
+                           "%u ms ago, Line Gun %s, pad %04X (%s), last Shoot %ld ms ago, watch traps %ld";
+        const long shotAgo = jam::lastShootAt ? static_cast<long>(now - jam::lastShootAt) : -1L;
+        if (cleared)
+            Event(clearedLines, 100, line, h.value, aimHeld ? "CLEARED while aim is held" : "cleared", h.after,
+                  h.ret[0], h.ret[1], h.ret[2], h.ret[3], h.ret[4], h.ret[5], static_cast<unsigned>(now - h.tick),
+                  HoldingLineGun(me) ? "held" : "not held", b, pad ? (aimHeld ? "aim held" : "aim not held") : "unread", shotAgo, static_cast<long>(traps));
+        else
+            Event(setLines, 30, line, h.value, "set", h.after, h.ret[0], h.ret[1], h.ret[2], h.ret[3], h.ret[4], h.ret[5],
+                  static_cast<unsigned>(now - h.tick), HoldingLineGun(me) ? "held" : "not held", b,
+                  pad ? (aimHeld ? "aim held" : "aim not held") : "unread", shotAgo, static_cast<long>(traps));
+    }
+}
+
+// Called by aimfsm around the aim entry action (0x17).
+void EntryLog(uint32_t owner, bool inputSaysAim, uint32_t flags29c, uint32_t gunBefore, uint32_t gunAfter, bool entered) {
+    const uint32_t me = LocalCampaignPlayer();
+    if (!me || owner != me) return;
+    uint16_t b = 0;
+    if (!Pad(me, b) || !(b & bot::kAim) || (gunAfter & 8)) return;   // only refusals while the aim button is held
+    uint8_t flag = 0;
+    Read(me + kFlagOffset, &flag, 1);
+    Event(refusedLines, 60, "aim machine: aim entry ended without aim while the aim button is held: input query (0x0086EE10) %s, "
+          "Isaac+0x29C bit 11 %s, Isaac+0x4D0 %02X, action result %d, gun flags %08X -> %08X, pad %04X, Line Gun %s, last Shoot %ld ms ago",
+          inputSaysAim ? "AIM" : "no aim", (flags29c >> 11) & 1 ? "set" : "clear", flag, entered ? 1 : 0, gunBefore, gunAfter, b,
+          HoldingLineGun(me) ? "held" : "not held", jam::lastShootAt ? static_cast<long>(GetTickCount() - jam::lastShootAt) : -1L);
+}
+}  // namespace aimwatch
+
 namespace aimfsm {
 constexpr uint32_t kVtableRva = 0x1726740, kCondRva = 0x47FD60, kActionRva = 0x47FC40;
 safetyhook::InlineHook condHook, actionHook;
@@ -918,7 +1090,27 @@ bool __fastcall OnCond(uint32_t m, void*, uint32_t a0, float a1, uint32_t id, ui
     if (r && trueCount < 12) { trueIds[trueCount] = id; trueParams[trueCount] = param; ++trueCount; }
     return r;
 }
+// The gun in the local Isaac's hands: its flags (+0x390, bit 3 = aiming), 0 when none.
+uint32_t GunFlags(uint32_t me) {
+    uint32_t ref = 0, flags = 0;
+    if (me && Read(me + bot::kActiveItem, &ref, 4) && ref > 0x10010) Read(ref - 0x10 + 0x390, &flags, 4);
+    return flags;
+}
+bool inputQueryOk = false;
 bool __fastcall OnAction(uint32_t m, void*, uint32_t a0, float a1, uint32_t a2, uint32_t action, uint32_t param) {
+    if (action == 0x17) {   // 0.1.3.376: aim entry; see aimwatch
+        uint32_t owner = 0, f29c = 0;
+        const uint32_t me = LocalCampaignPlayer();
+        if (inputQueryOk && Read(m + 0x50, &owner, 4) && owner && owner == me) {
+            Read(owner + 0x29C, &f29c, 4);
+            using Query = bool (__cdecl*)(uint32_t);
+            const bool input = reinterpret_cast<Query>(base + 0x46EE10)(owner);   // the same query the action makes next
+            const uint32_t before = GunFlags(me);
+            const bool r = actionHook.thiscall<bool>(reinterpret_cast<void*>(m), a0, a1, a2, action, param);
+            aimwatch::EntryLog(owner, input, f29c, before, GunFlags(me), r);
+            return r;
+        }
+    }
     if (action == 0x18) {
         InterlockedIncrement(&drops);
         if (lines < 80) {
@@ -952,6 +1144,10 @@ void Install() {
                     Read(base + kActionRva, b, sizeof(act)) && !std::memcmp(b, act, sizeof(act)) &&
                     Read(base + kVtableRva + 8, &vt2, 4) && vt2 == base + kActionRva && Read(base + kVtableRva + 0xC, &vt3, 4) && vt3 == base + kCondRva;
     if (!ok) { gate::Event("linegun: aim machine: not hooked (the bytes or the vtable differ from the retail exe)"); return; }
+    // 0.1.3.376: the aim input query (0x0086EE10) is called from the entry hook: mov ecx,[esp+4] / mov eax,[ecx+0x3C0]
+    static const unsigned char query[] = {0x8B, 0x4C, 0x24, 0x04, 0x8B, 0x81, 0xC0, 0x03, 0x00, 0x00};
+    inputQueryOk = Read(base + 0x46EE10, b, sizeof(query)) && !std::memcmp(b, query, sizeof(query));
+    gate::Event("linegun: aim machine: aim entry watch %s", inputQueryOk ? "on" : "OFF (the input query's bytes differ)");
     condHook = safetyhook::create_inline(reinterpret_cast<void*>(base + kCondRva), reinterpret_cast<void*>(OnCond));
     actionHook = safetyhook::create_inline(reinterpret_cast<void*>(base + kActionRva), reinterpret_cast<void*>(OnAction));
     gate::Event("linegun: aim machine: conditions %s, actions %s", condHook ? "hooked" : "FAILED", actionHook ? "hooked" : "FAILED");
@@ -961,6 +1157,7 @@ void Install() {
 
 void Tick(DWORD now) {
     jam::Tick(now);   // 0.1.3.371
+    aimwatch::Tick(now);   // 0.1.3.376
     DiscoveryTick(now);
     RenderTick(now);
     DamageTick(now);   // 0.1.3.342: the segments planned by RenderTick cut whatever crosses them
