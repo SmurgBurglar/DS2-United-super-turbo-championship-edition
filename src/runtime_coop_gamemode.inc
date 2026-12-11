@@ -172,6 +172,7 @@ constexpr SettingsArchive kSettingsArchives[] = {
 };
 bool settingsArchivesReady = false;
 bool SettingsMenuExpanded() { return settingsArchivesReady && static_cast<bool>(openHook); }
+bool SettingsArchivesReady() { return settingsArchivesReady; }   // 0.1.3.375: the Extra tab (settings/extra_tab.inc)
 const char* SettingsArchivePath(const char* source) {
     if (settingsArchivesReady) {
         for (const auto& archive : kSettingsArchives)

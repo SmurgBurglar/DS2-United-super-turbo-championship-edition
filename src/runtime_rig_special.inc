@@ -286,7 +286,7 @@ void Install(FILE* log) {
 struct ScanState { uint32_t shown = 0; };
 ScanState rigState, rivetState, lineState;
 void Scan(volatile LONG* keyPtr, volatile LONG* ownedPtr, ScanState& st,
-          const char* title, const char* activeText, const char* hint, uint32_t color) {
+          const char* title, const char* activeText, const char* hint, uint32_t color, bool notice = true) {
     const LONG key = *keyPtr;
     if (!key) return;
     uint32_t count = 0, ptr[32];
@@ -305,7 +305,7 @@ void Scan(volatile LONG* keyPtr, volatile LONG* ownedPtr, ScanState& st,
     const bool changed = InterlockedExchange(ownedPtr, int(bought)) != int(bought);
     if (valid && (changed || st.shown != tree)) {
         gate::Event("bench special: %s %s", title, bought ? "active" : "unfilled");
-        overlay::ShowCornerNotice(title, bought ? activeText : hint, color, 5500);
+        if (notice) overlay::ShowCornerNotice(title, bought ? activeText : hint, color, 5500);
     }
     st.shown = valid ? tree : 0;
 }
@@ -329,7 +329,8 @@ void Tick(DWORD now) {
     if (now - checked < 200) return;
     checked = now;
     Scan(&lineKey, &lineOwned, lineState, "LINE LASERS", "Mine lasers active",
-         "Line Lasers: fill SP at the final line gun upgrade", survival_buffs::Color(survival_buffs::kSuperKinesis));
+         "Line Lasers: fill SP at the final line gun upgrade", survival_buffs::Color(survival_buffs::kSuperKinesis),
+         false);   // 0.1.3.375 (the user): no top-right notice for the Line Gun or Rivet Gun Specials
     if (survival) {
         static bool said = false;
         if (!said) { said = true; gate::Event("bench special: Survival: the Line Gun's Special read from tree %08X (RIG and Rivet Specials: story only)", unsigned(lineKey)); }
@@ -340,6 +341,7 @@ void Tick(DWORD now) {
     Scan(&rigKey, &owned, rigState, "RIG SPECIAL", "Super Kinesis active",
          "Super Kinesis: fill SP after lower-right Damage", survival_buffs::Color(survival_buffs::kSuperKinesis));
     Scan(&rivetKey, &rivetOwned, rivetState, "RIVET SPECIAL", "Rivet Gun full auto active",
-         "Rivet full auto: fill SP at the final rivet upgrade", survival_buffs::Color(survival_buffs::kSuperKinesis));
+         "Rivet full auto: fill SP at the final rivet upgrade", survival_buffs::Color(survival_buffs::kSuperKinesis),
+         false);
 }
 }

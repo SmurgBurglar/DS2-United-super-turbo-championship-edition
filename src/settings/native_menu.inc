@@ -1,16 +1,16 @@
 // Dead Space 2 United by Richard Hafer.
 #include "viewport.h"
 
-namespace gamemode::native { bool SettingsMenuExpanded(); }
+namespace gamemode::native { bool SettingsMenuExpanded(); bool SettingsArchivesReady(); }
 
 namespace native_settings {
 #include "options.inc"
 
 constexpr int kVisualsRows = 7, kControlsRows = 8, kAudioRows = 5;
-constexpr int kVisualsAdded = 1;   // Refresh Rate (display_mode.inc)
-constexpr int kControlsRebindRow = 7;   // "$UIMenu_Control_Rebind_lc" (Change Controls), built at 0x010D7227
-constexpr uintptr_t kRebindLabel = 0x1779600;
-constexpr int kVisualsMovieExtra = 2, kControlsMovieExtra = 3;   // tools/build_settings_menus.py
+constexpr int kVisualsAdded = 2;   // Refresh Rate, Aspect Ratio (display_mode.inc), shown under Resolution
+// tools/build_settings_menus.py. 0.1.3.375: the Controls movie is stock again (its
+// United rows moved to the Extra page, extra_tab.inc).
+constexpr int kVisualsMovieExtra = 2, kControlsMovieExtra = 0;
 constexpr uintptr_t kIteratorOffset = 0x5C;
 constexpr uintptr_t kScreenNameOffset = 0x1A2;
 constexpr uintptr_t kRowListOffset = 0x220;
@@ -183,17 +183,47 @@ Row* ExtensionRows(void* screen, int vanilla, int extra) {
     return list.rows + vanilla;
 }
 
+// Rotate rows[first..last] right by k: the last k rows move to the front of the
+// block, the rest move down. Whole 0x60-byte rows move, so each row keeps its
+// own descriptors; the game's handlers for these rows take the row index from
+// the caller (checked for each row that moves).
+void RotateRows(Row* rows, int first, int last, int k) {
+    const int n = last - first + 1;
+    k %= n;
+    if (k <= 0) return;
+    alignas(Row) unsigned char held[sizeof(Row) * 12];
+    if (k > 12) return;
+    std::memcpy(held, rows + last - k + 1, sizeof(Row) * k);
+    std::memmove(rows + first + k, rows + first, sizeof(Row) * (n - k));
+    std::memcpy(rows + first, held, sizeof(Row) * k);
+}
+
+RowList& ListOf(void* screen) { return *reinterpret_cast<RowList*>(static_cast<uint8_t*>(screen) + kRowListOffset); }
+
+// 0.1.3.375: Refresh Rate and Aspect Ratio sit right under Resolution. Added as
+// rows 8 and 9, then moved to 2 and 3; the game's rows after Resolution move
+// down two. A rebuild first puts them back where the game builds its rows.
 void __fastcall BuildVisuals(void* screen, void*) {
+    constexpr int expanded = kVisualsRows + kVisualsAdded;
+    {
+        auto& list = ListOf(screen);
+        if (VisibleSlots(reinterpret_cast<uintptr_t>(screen)) == kVisualsRows && list.rows && list.count == expanded &&
+            IsModeRow(list.rows[1]))
+            RotateRows(list.rows, 1, expanded - 1, expanded - 1 - kVisualsAdded);   // left by two
+    }
     visualsBuilder.thiscall<void>(screen);
     if (auto* rows = ExtensionRows(screen, kVisualsRows, kVisualsAdded)) {
         SetRefreshRow(rows[0]);
-        const bool split = SplitResolutionRow(screen, kVisualsRows);
+        SetAspectRow(rows[1]);
+        const bool split = SplitResolutionRow(screen);
+        Row* all = ListOf(screen).rows;
+        RotateRows(all, 1, expanded - 1, kVisualsAdded);
         static bool logged = false;
         if (!logged) {
             gate::Event("native settings: Visuals rows added");
             if (settingsLog) {
-                std::fprintf(settingsLog, "native settings: Visuals: Refresh Rate row added, Resolution row %s\n",
-                             split ? "split from it" : "left as the game's own (combined)");
+                std::fprintf(settingsLog, "native settings: Visuals: Refresh Rate and Aspect Ratio rows added under Resolution, Resolution row %s\n",
+                             split ? "split from them" : "left as the game's own (combined)");
                 std::fflush(settingsLog);
             }
             logged = true;
@@ -201,49 +231,50 @@ void __fastcall BuildVisuals(void* screen, void*) {
     }
 }
 
-// 0.1.3.374: the rows United adds to Controls sit above Change Controls. The
-// game builds Change Controls last (row 8); its handler (0x0109BA00) takes no
-// row index, so the whole 0x60-byte row moves to the end, the added rows one up.
-Row* RowsOf(void* screen) { return reinterpret_cast<RowList*>(static_cast<uint8_t*>(screen) + kRowListOffset)->rows; }
-bool IsRebind(const Row& row) { return reinterpret_cast<uintptr_t>(row.label) == base + kRebindLabel; }
-void RotateRows(Row* rows, int first, int last, bool rebindToEnd) {
-    alignas(Row) unsigned char held[sizeof(Row)];
-    if (rebindToEnd) {
-        std::memcpy(held, rows + first, sizeof(Row));
-        std::memmove(rows + first, rows + first + 1, sizeof(Row) * (last - first));
-        std::memcpy(rows + last, held, sizeof(Row));
-    } else {
-        std::memcpy(held, rows + last, sizeof(Row));
-        std::memmove(rows + first + 1, rows + first, sizeof(Row) * (last - first));
-        std::memcpy(rows + first, held, sizeof(Row));
-    }
+#include "extra_tab.inc"
+
+bool IsUnitedRow(const Row& row) {
+    for (const auto& option : kOptions)
+        if (row.label == option.label) return true;
+    return false;
 }
 
+// 0.1.3.375: the Controls page is the game's own 8 rows again. Opened as the
+// Extra page (extra_tab.inc) it shows only United's three rows: they are added
+// as rows 9-11, moved to the front, and the list is cut to three. A rebuild
+// first puts everything back where the game builds it.
 void __fastcall BuildControls(void* screen, void*) {
     constexpr int expanded = kControlsRows + static_cast<int>(std::size(kControlsOptions));
-    const int last = expanded - 1;
-    // A rebuild of a screen moved before: put Change Controls back where the game builds it.
-    {
-        auto& list = *reinterpret_cast<RowList*>(static_cast<uint8_t*>(screen) + kRowListOffset);
-        if (VisibleSlots(reinterpret_cast<uintptr_t>(screen)) == kControlsRows && list.rows &&
-            list.count == expanded && IsRebind(list.rows[last]) && !IsRebind(list.rows[kControlsRebindRow]))
-            RotateRows(list.rows, kControlsRebindRow, last, false);
+    constexpr int added = static_cast<int>(std::size(kControlsOptions));
+    const bool isControls = VisibleSlots(reinterpret_cast<uintptr_t>(screen)) == kControlsRows;
+    if (isControls) {
+        auto& list = ListOf(screen);
+        if (list.rows && list.capacity >= expanded && IsUnitedRow(list.rows[0])) {
+            RotateRows(list.rows, 0, expanded - 1, expanded - added);   // left by three
+            list.count = list.navigationCount = expanded;
+        }
+        if (list.rows && list.count == expanded && !IsUnitedRow(list.rows[0]))
+            list.count = list.navigationCount = kControlsRows;   // drop the rows an Extra opening added
     }
     controlsBuilder.thiscall<void>(screen);
-    if (auto* rows = ExtensionRows(screen, kControlsRows, std::size(kControlsOptions))) {
-        for (size_t i = 0; i < std::size(kControlsOptions); ++i) kControlsOptions[i](rows[i]);
-        Row* all = RowsOf(screen);
-        const bool moved = IsRebind(all[kControlsRebindRow]);
-        if (moved) RotateRows(all, kControlsRebindRow, last, true);
+    const bool extra = extraWanted.load();
+    if (!isControls || !extra) {
         static bool logged = false;
-        if (!logged) {
-            gate::Event("native settings: Controls rows added");
-            if (settingsLog) {
-                std::fprintf(settingsLog, "native settings: Controls: rows added%s\n",
-                             moved ? ", above Change Controls" : " after the game's rows (Change Controls not where expected)");
-                std::fflush(settingsLog);
-            }
+        if (isControls && !logged && settingsLog) {
             logged = true;
+            std::fprintf(settingsLog, "native settings: Controls: the game's own rows (United's are on the Extra page)\n");
+            std::fflush(settingsLog);
+        }
+        return;
+    }
+    if (auto* rows = ExtensionRows(screen, kControlsRows, added)) {
+        for (int i = 0; i < added; ++i) kControlsOptions[i](rows[i]);
+        auto& list = ListOf(screen);
+        RotateRows(list.rows, 0, expanded - 1, added);
+        list.count = list.navigationCount = added;
+        if (settingsLog) {
+            std::fprintf(settingsLog, "native settings: Extra: Controls screen showing United's %d rows\n", added);
+            std::fflush(settingsLog);
         }
     }
 }
@@ -303,6 +334,7 @@ void Install(FILE* log, const std::string& ini) {
     settingsLog = log;
     LoadOptions(ini);
     PatchAimingDefault(log);
+    InstallExtraTab(log);
 
     static const unsigned char kVisualsReserve[] = {0x51, 0xE8, 0x88, 0x82, 0xFE, 0xFF, 0x83, 0xC4, 0x14};
     static const unsigned char kControlsReserve[] = {0x51, 0xE8, 0x7B, 0x7A, 0xFE, 0xFF, 0x83, 0xC4, 0x14};

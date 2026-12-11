@@ -11,11 +11,20 @@ import apx_edit as ax
 import frontend_str as fs
 import mp20_third_row as apt_ops
 
+# (stock rows, template row, added rows, list): settings pages need a native
+# value field in the template; the Options lists (0.1.3.375: the Extra entry)
+# are plain button rows with a tighter pitch. The Controls page is stock again
+# in 0.1.3.375: its United rows moved to the Extra page.
 MOVIES = {
-    "pc06videohuman.apx": (7, "m3", 2),
-    "pc07controlshuman.apx": (8, "m6", 3),
+    "pc06videohuman.apx": (7, "m3", 2, False),
 }
-MARKER = "DS2United:settings-rows-v2"
+# Each Options list lives in one stream only: fe04 in frontend, sp19 in global_assets.
+OPTION_LISTS = {
+    "fe04options.apx": (3, "m2", 1, True),
+    "sp19options.apx": (4, "m3", 1, True),
+}
+MARKER = "DS2United:settings-rows-v3"
+OK_FILE = "ds2settings2_extra.ok"   # the plugin adds the Extra entry only when this exists
 GLOBAL = r"global_assets\global_assets.str"
 
 
@@ -70,7 +79,7 @@ def extend_init(apt, cons, stock_rows, extra_rows):
     return apt.u32(item + 4)
 
 
-def extend_movie(data, stock_rows, template, extra_rows):
+def extend_movie(data, stock_rows, template, extra_rows, option_list=False):
     chunks = ax.parse_apx(data)
     ia, ic = ax.chunk(chunks, b"apti"), ax.chunk(chunks, b"cons")
     apt = ax.Apt(chunks[ia][1], chunks[ic][1])
@@ -96,13 +105,13 @@ def extend_movie(data, stock_rows, template, extra_rows):
     source = named[template]
     right_field = any(apt.u32(item + 52) and apt.s(apt.u32(item + 52)) == "DisplayValue"
                       for _, item in apt_ops.placements(apt, apt.sprite(apt.i32(source + 12))))
-    if not right_field:
+    if not right_field and not option_list:
         raise ValueError("row template has no native value field")
     last = named[f"m{stock_rows - 1}"]
     previous = named[f"m{stock_rows - 2}"]
     bottom = apt.f32(last + 36)
     pitch = bottom - apt.f32(previous + 36)
-    if not 50 <= pitch <= 65:
+    if not (35 <= pitch <= 50 if option_list else 50 <= pitch <= 65):
         raise ValueError(f"unexpected row pitch {pitch}")
 
     # Move the footer and its native button animations, then make room above
@@ -170,21 +179,24 @@ def extend_movie(data, stock_rows, template, extra_rows):
     return ax.build_apx(chunks)
 
 
-def patch_stream(data):
+def patch_stream(data, lists_wanted):
     assets = fs.group(fs.records(data))
     patched = set()
+    every = {**MOVIES, **OPTION_LISTS}
     for i, (header, pieces) in enumerate(assets):
         name, kind = fs.names(header)
-        if kind != "APX" or name not in MOVIES:
+        if kind != "APX" or name not in every:
             continue
-        movie = extend_movie(fs.payload(pieces, fs.declared(header)), *MOVIES[name])
+        movie = extend_movie(fs.payload(pieces, fs.declared(header)), *every[name])
         assets[i] = fs.with_declared(header, len(movie)), fs.rpak(movie)
         patched.add(name)
-    if patched != MOVIES.keys():
+    if not MOVIES.keys() <= patched:
         raise ValueError(f"settings movies missing: {MOVIES.keys() - patched}")
+    if not lists_wanted <= patched:
+        raise ValueError(f"options lists missing: {lists_wanted - patched}")
     out = fs.frame(assets)
     fs.validate(out)
-    for movie in fs.find_assets(out, {(name, "APX") for name in MOVIES}).values():
+    for movie in fs.find_assets(out, {(name, "APX") for name in patched}).values():
         if MARKER.encode("ascii") not in movie:
             raise ValueError("settings marker lost during stream build")
     return out
@@ -206,16 +218,20 @@ def main():
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     folder = args.game / "randomizer"
-    variants = [("frontend", fs.FRONTEND, None), ("global", GLOBAL, None),
-                ("frontend_red", None, "ds2coop_frontend.str"),
-                ("frontend_stock", None, "ds2coop_frontend_stock.str"),
-                ("global_red", None, "ds2coop_global_assets.str")]
+    frontend_list, global_list = {"fe04options.apx"}, {"sp19options.apx"}
+    variants = [("frontend", fs.FRONTEND, None, frontend_list), ("global", GLOBAL, None, global_list),
+                ("frontend_red", None, "ds2coop_frontend.str", frontend_list),
+                ("frontend_stock", None, "ds2coop_frontend_stock.str", frontend_list),
+                ("global_red", None, "ds2coop_global_assets.str", global_list)]
+    ok_path = folder / OK_FILE
+    if not args.check and ok_path.exists():
+        ok_path.unlink()   # written again only when every stream below was built
     outputs = {}
-    for name, archive_name, source_name in variants:
+    for name, archive_name, source_name, lists_wanted in variants:
         if source_name and not (folder / source_name).is_file():
             continue
         original = (folder / source_name).read_bytes() if source_name else archived(args.game, archive_name)
-        out = patch_stream(original)
+        out = patch_stream(original, lists_wanted)
         print(f"settings menus {name}: {len(original)} -> {len(out)} bytes")
         outputs[name] = out
     if not args.check:
@@ -225,6 +241,7 @@ def main():
             temp = path.with_suffix(".tmp")
             temp.write_bytes(out)
             temp.replace(path)
+        ok_path.write_text(MARKER + "\n", encoding="ascii")
 
 
 if __name__ == "__main__":
