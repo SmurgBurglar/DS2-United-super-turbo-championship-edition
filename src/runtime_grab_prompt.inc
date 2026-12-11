@@ -22,6 +22,16 @@
 // Only the machine that owns the grab acts (bot::PacAuthoritative). The bots keep their own
 // escape (NecroGrabEscape). Greppable: "grab prompt:".
 // [Gameplay] GrabPrompt (1; 0 = the game's mashing) / GrabPromptMs (1500) / GrabFailDamage (60).
+//
+// 0.1.3.380 (the user: "the new qte needs to use the games native ui disable the overlay qte"): no
+// banner. The game already shows its own button icon on Isaac during a grab (an effect, the
+// struggle data's m_buttonMashVFXGUID at m_buttonMashVFXBone), and that icon is the game's
+// shakeoff button (A on a controller). Until that icon can show another button, the button to
+// press is that one: the game's own shakeoff input (bot::ShakeoffPressed), pressed once - not
+// mashed. Any other face button (A/B/X/Y) or W/A/S/D pressed instead is a miss, unless the shakeoff
+// input comes within 100 ms (the game may read the press a frame after XInput). For the first
+// three struggles the effect probe runs for 3 s, so the log names the icon's effect
+// ("fx probe ... world"): the next step is showing B/X/Y and the keys through it.
 namespace grab_prompt {
 
 bool enabled = true;
@@ -73,9 +83,17 @@ struct Struggle {
     uint32_t pac = 0, defender = 0;
     int slot = 0;
     unsigned held = 0;          // inputs already down when the prompt appeared: they need a fresh press
-    DWORD start = 0;
-    bool resolved = false, freed = false, pad = false;
+    DWORD start = 0, wrongAt = 0;
+    bool resolved = false, freed = false, pad = false, shakeWas = false;
 };
+LONG probes = 0;
+DWORD probeUntil = 0;
+// The game's own shakeoff button for this coordinator's pad: 1 down, 0 up, -1 unread.
+int Shakeoff(uint32_t pac) {
+    uint32_t input = 0, pad = 0;
+    if (!Read(base + bot::kInputManagerRva, &input, 4) || !input || !Read(pac + bot::kPacPad, &pad, 4)) return -1;
+    return bot::ShakeoffPressed(input, pad);
+}
 Struggle st;
 
 void Fail(const char* why, DWORD now) {
@@ -85,9 +103,6 @@ void Fail(const char* why, DWORD now) {
         hits::ApplyDamage(st.defender, max * failShare);
         Read(component + hits::kHealthCurrent, &after, 4);
     } else InterlockedIncrement(&damageFaults);
-    char line[96];
-    std::snprintf(line, sizeof(line), "The grab cost %.0f%% of your health", failShare * 100.0f);
-    overlay::ShowBanner(why[0] == 'w' ? "WRONG BUTTON" : "TOO SLOW", line, 1500);
     gate::Event("grab prompt: FAILED (%s) after %.2f s: health %.0f -> %.0f of %.0f (%.0f%% of max)%s", why, (now - st.start) / 1000.0f, before, after, max,
                 failShare * 100.0f, component ? "" : " - no health component found, no damage");
 }
@@ -105,7 +120,6 @@ bool Handle(void* self, void (*original)(void*)) {
         if (st.pac == pac) {
             if (!st.resolved) {
                 InterlockedIncrement(&endedEarly);
-                overlay::HideBanner();
                 gate::Event("grab prompt: the struggle ended (stage %d) after %.2f s before the prompt was answered", stage, (now - st.start) / 1000.0f);
             }
             st = Struggle{};
@@ -126,25 +140,30 @@ bool Handle(void* self, void (*original)(void*)) {
         const int device = native_settings::promptDevice.load(std::memory_order_relaxed);
         st.pad = device == 2 || (device == 0 && padConnected);
         Read(pac + bot::kPacThreshold, &threshold, 4);
-        char line[64];
-        std::snprintf(line, sizeof(line), "Press  %s", st.pad ? kPadNames[st.slot] : kKeyNames[st.slot]);
-        overlay::ShowBanner("GRABBED", line, windowMs);
+        st.shakeWas = Shakeoff(pac) == 1;
         InterlockedIncrement(&prompts);
-        gate::Event("grab prompt: grabbed (coordinator %08X, Isaac %08X, game break at %.1f): press %s (controller %s / key %s) within %u ms, shown as %s",
-                    pac, st.defender, threshold, kPadNames[st.slot], kPadNames[st.slot], kKeyNames[st.slot], windowMs, st.pad ? "controller" : "keyboard");
+        if (probes < 3 && buffs::fxprobe::worldHook) {
+            ++probes;
+            buffs::fxprobe::on = true;
+            probeUntil = now + 3000;
+        }
+        gate::Event("grab prompt: grabbed (coordinator %08X, Isaac %08X, game break at %.1f): press the game's shown (shakeoff) button once within %u ms; %s%s",
+                    pac, st.defender, threshold, windowMs, st.pad ? "controller" : "keyboard", probeUntil > now ? "; effect probe on for 3 s" : "");
     }
     if (!st.resolved) {
         bool padConnected = false;
         const unsigned down = Inputs(padConnected);
         const unsigned fresh = down & ~st.held;
         st.held &= down;   // a button let go counts again on its next press
-        const unsigned right = (1u << st.slot) | (0x10u << st.slot);
-        if (fresh & right) {
+        const int shake = Shakeoff(pac);
+        const bool shakeFresh = shake == 1 && !st.shakeWas;
+        st.shakeWas = shake == 1;
+        if (fresh && !st.wrongAt) st.wrongAt = now;
+        if (shakeFresh) {
             st.resolved = st.freed = true;
             InterlockedIncrement(&passes);
-            overlay::ShowBanner("BROKE FREE", "", 700);
             gate::Event("grab prompt: passed in %.2f s", (now - st.start) / 1000.0f);
-        } else if (fresh) {
+        } else if (st.wrongAt && now - st.wrongAt >= 100) {
             st.resolved = st.freed = true;
             InterlockedIncrement(&wrongs);
             Fail("wrong button", now);
@@ -179,6 +198,13 @@ bool Handle(void* self, void (*original)(void*)) {
 }
 
 bool Wanted() { return enabled; }
+void Tick(DWORD now) {
+    if (probeUntil && static_cast<LONG>(now - probeUntil) >= 0) {
+        probeUntil = 0;
+        buffs::fxprobe::on = false;
+        gate::Event("grab prompt: effect probe off again (%ld of 3 struggles probed)", probes);
+    }
+}
 
 void Load(const std::string& ini, FILE* log) {
     enabled = GetPrivateProfileIntA("Gameplay", "GrabPrompt", 1, ini.c_str()) != 0;
@@ -186,7 +212,8 @@ void Load(const std::string& ini, FILE* log) {
     windowMs = static_cast<DWORD>(ms < 300 ? 300 : (ms > 10000 ? 10000 : ms));
     const int pct = GetPrivateProfileIntA("Gameplay", "GrabFailDamage", 60, ini.c_str());
     failShare = (pct < 0 ? 0 : (pct > 100 ? 100 : pct)) / 100.0f;
-    std::fprintf(log, "grab prompt: %s (a button within %u ms, a miss costs %.0f%% of max health)\n", enabled ? "on" : "off (the game's mashing)", windowMs,
+    if (enabled && !buffs::fxprobe::Arm(log)) std::fprintf(log, "grab prompt: the effect probe could not be hooked (the icon's effect will not be logged)\n");
+    std::fprintf(log, "grab prompt: %s (the game's shown button once within %u ms, a miss costs %.0f%% of max health)\n", enabled ? "on" : "off (the game's mashing)", windowMs,
                  failShare * 100.0f);
 }
 

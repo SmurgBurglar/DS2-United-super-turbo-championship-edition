@@ -5857,6 +5857,14 @@ void Install(FILE* log, const std::string& ini) {
     const bool ok = hook_site::InstallMid(log, "fx probe: world effect spawns (at their end)", base + limbglow::kSpawnFxRva + 0x5B, kHead, sizeof(kHead), OnWorldSpawnEnd, worldHook);
     std::fprintf(log, "fx probe on ([Debug] FxProbe=1): world spawns %s, UI spawns through the store's hook\n", ok ? "hooked" : "NOT hooked");
 }
+// 0.1.3.380: the grab prompt turns the probe on for the first seconds of a struggle, to find the
+// effect the game shows its button icon with (m_buttonMashVFXGUID). The hook goes in here, off.
+bool Arm(FILE* log) {
+    if (worldHook) return true;
+    static const unsigned char kHead[] = {0x5E, 0x83, 0xC4, 0x10, 0xC3};
+    const bool ok = hook_site::InstallMid(log, "fx probe: world effect spawns (for the grab prompt)", base + limbglow::kSpawnFxRva + 0x5B, kHead, sizeof(kHead), OnWorldSpawnEnd, worldHook);
+    return ok;
+}
 }  // namespace fxprobe
 // 0.1.3.355 (the user: Repellant's push and the Line Gun mines' pull should look and sound like Isaac's
 // kinesis holding something). The look is learned from the game rather than guessed: the effect kinesis
@@ -8566,6 +8574,7 @@ void Tick(DWORD now) {
     CannonTick(now);
     superk::Tick();
     repel::Tick(GetTickCount());   // 0.222: Repellant
+    grab_prompt::Tick(GetTickCount());   // 0.1.3.380: before the probe, which then still prints what it caught
     fxprobe::Tick(GetTickCount());   // 0.1.3.234: the effect probe
     VignetteTick(now);
     TimerTick(now);

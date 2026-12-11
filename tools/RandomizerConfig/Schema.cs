@@ -582,7 +582,7 @@ namespace DS2CoopConfig
             list.Add(B(Curated.Speed, "Gameplay", "InfectorIgnoresPlayer", 0, "Infectors ignore player",
                 "Infectors go for corpses instead of you: they keep infecting human bodies lying within 40 m and making Necromorphs, and only attack you once no corpse is left. The bodies of dead Necromorphs do not count. Off: Infectors behave normally."));
             list.Add(B(Curated.Speed, "Gameplay", "GrabPrompt", 1, "Grabs: press the shown button",
-                "When an enemy grabs you, one button is shown (A/B/X/Y on a controller, W/A/S/D on the keyboard): press it in time to break free. A wrong button or no press costs a share of your maximum health. Off: mash use as in the game."));
+                "When an enemy grabs you, press the button the game's own grab icon shows, once, in time to break free. Any other face button (or W/A/S/D) or no press costs a share of your maximum health. Off: mash use as in the game."));
             list.Add(I(Curated.Speed, "Gameplay", "GrabPromptMs", 1500, 300, 10000, "Grabs: time to press (ms)",
                 "How long you have to press the shown button."));
             list.Add(I(Curated.Speed, "Gameplay", "GrabFailDamage", 60, 0, 100, "Grabs: damage for a miss (% of max health)",

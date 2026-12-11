@@ -3933,6 +3933,7 @@ namespace phasing { extern bool cheat; }   // runtime_coop_phasing.inc: the debu
 #include "runtime_coop_phasing.inc"     // phasing enemies: the curse PHANTOM, the debug toggle
 #include "runtime_coop_poison.inc"      // poison enemies: a cloud that hurts Isaac within 3 m ([Poison])
 #include "runtime_coop_regrow.inc"      // the curse REGENERATION: chosen enemies regrow their limbs
+namespace grab_prompt { void Tick(DWORD now); }   // runtime_grab_prompt.inc: its effect probe window (0.1.3.380)
 #include "runtime_coop_buffs.inc"
 namespace shop { void buffs_fxprobe_Note(uint32_t out, const uint32_t* guid, uint32_t parent, uint32_t caller) { buffs::fxprobe::Note(out, guid, parent, caller, true); } }   // 0.1.3.234: UI spawns to the effect probe
 #include "runtime_coop_statsync.inc"
