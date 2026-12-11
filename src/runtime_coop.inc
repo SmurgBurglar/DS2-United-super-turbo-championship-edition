@@ -3941,6 +3941,7 @@ namespace shop { void buffs_fxprobe_Note(uint32_t out, const uint32_t* guid, uin
 #include "runtime_coop_scenedamage.inc"
 #include "runtime_coop_menu.inc"
 #include "settings/native_menu.inc"
+#include "runtime_grab_prompt.inc"   // 0.1.3.377: a button prompt instead of mashing use when grabbed
 #include "runtime_coop_gamemode.inc"
 #include "runtime_coop_mpnative.inc"
 #include "runtime_coop_nativelobby.inc"

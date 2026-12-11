@@ -44,6 +44,7 @@ namespace survmusic { extern volatile LONG state, wave; }               // runti
 namespace turret { uint32_t SimMs(); }                                  // runtime_coop_turret.inc: game time, stands still in the pause
 namespace shop { extern uint32_t priceGun[coop_shop::kGunCount]; }      // runtime_coop_shop.inc: the supply terminal's gun prices
 namespace overlay { bool CameraNow(coop_marks::Camera& c, int W, int H); }   // runtime_coop_overlay.inc
+namespace grab_prompt { bool Handle(void* pac, void (*original)(void*)); bool Wanted(); void Load(const std::string& ini, FILE* log); void WriteDiagnostics(FILE* log); }   // runtime_grab_prompt.inc (0.1.3.377)
 namespace bot {
 using coop_bot::Vec3;
 bool enabled = false;
@@ -2373,7 +2374,12 @@ void ReadGuns(coop_bot::Perception& p) {
         }
         if (slot.kind == coop_bot::Gun::LineGun) {
             float fuse = 0.0f;
-            if (Read(gun + kMineDuration, &fuse, 4) && std::isfinite(fuse) && fuse >= 0.5f && fuse <= 10.0f)
+            // 0.1.3.377: once the fuse copy at 0x00DC99F6 loads the 5 s constant (fld [abs], D9 05),
+            // every mine's fuse is 5 s whatever the gun's Duration says.
+            unsigned char load[2]{};
+            if (Read(base + 0x9C99F6, load, 2) && load[0] == 0xD9 && load[1] == 0x05) fuse = 5.0f;
+            else if (!Read(gun + kMineDuration, &fuse, 4)) fuse = 0.0f;
+            if (std::isfinite(fuse) && fuse >= 0.5f && fuse <= 10.0f)
                 p.mineFuseMs = static_cast<uint32_t>(fuse * 1000.0f);
         }
     }
@@ -8210,7 +8216,9 @@ void CountDefenderPress(uint32_t pac, PacTrack& t, uint32_t pad) {
         WriteBytes(pac + kPacFlags, &flags, 1);
     }
 }
+void CallPacOriginal(void* self) { pacUpdateHook.thiscall<void>(self); }
 void __fastcall OnPacUpdate(void* self, void*) {
+    if (grab_prompt::Handle(self, &CallPacOriginal)) return;   // 0.1.3.377: this machine's Isaac is the one held
     const uint32_t pac = reinterpret_cast<uint32_t>(self);
     const int bot = grabEscape ? PacBotDefender(pac) : -1;
     if (bot < 0) { pacUpdateHook.thiscall<void>(self); return; }
@@ -9502,6 +9510,13 @@ void Install(FILE* log, const std::string& ini) {
         }
         (void)nav;   // without NavPower the bot walks the leader's trail
     }
+    grab_prompt::Load(ini, log);   // 0.1.3.377: the grab prompt needs the coordinator hook with or without the bot
+    if (!pacHooked && grab_prompt::Wanted()) {
+        static const unsigned char kPacUpdate[] = {0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0, 0x83, 0xEC, 0x54, 0x53, 0x56, 0x8B, 0xF1, 0x83, 0x7E, 0x74, 0x00, 0x57};
+        pacHooked = hook_site::Install(log, "grab prompt PairedAttackCoordinator::Update", base + kPacUpdateRva, kPacUpdate, sizeof(kPacUpdate),
+                                       reinterpret_cast<void*>(OnPacUpdate), pacUpdateHook);
+    }
+    std::fprintf(log, "grab prompt: coordinator hook %s\n", pacHooked ? "on" : "OFF (the game's mashing stays)");
     for (unsigned i = 0; i < kMaxBots; ++i) units[i].state = enabled && i < wantedBots ? State::Waiting : State::Off;
     std::fprintf(log, "bot combat_follow=%.1f m rejoin=%.1f m (in a fight a bot walks back toward the leader only beyond this)\n", units[0].brain.tune.combatFollow,
                  units[0].brain.tune.combatRejoin);
@@ -9513,6 +9528,7 @@ void Install(FILE* log, const std::string& ini) {
 }
 
 void WriteDiagnostics(FILE* log) {
+    grab_prompt::WriteDiagnostics(log);   // 0.1.3.377
     std::fprintf(log, "bot necro_grabs hooked=%d struggles=%ld updates=%ld own_counts=%ld presses=%ld breaks=%ld ghost_skips=%ld faults=%ld\n", pacHooked ? 1 : 0,
                  InterlockedCompareExchange(&pacStruggles, 0, 0), InterlockedCompareExchange(&pacUpdates, 0, 0), InterlockedCompareExchange(&pacOwnCounts, 0, 0),
                  InterlockedCompareExchange(&pacPresses, 0, 0), InterlockedCompareExchange(&pacBreaks, 0, 0), InterlockedCompareExchange(&pacGhostSkips, 0, 0),

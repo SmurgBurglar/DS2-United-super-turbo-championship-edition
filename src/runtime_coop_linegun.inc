@@ -210,15 +210,72 @@ void PlanBeams() {
 // 0.1.3.354 build fix: 'pull' is defined ~308 but used here; declare it up front so the pull's own
 // globals stay visible (they were moved down with the kinesis machinery in 0.1.3.347).
 extern bool pull;
+// --- 0.1.3.377 (the user: "change the line guns duration upgrade to mine radius") ---
+// The gun keeps its bench Duration at +0x448 (the attribute 10 read at 0x00DBBFB8, 5.0 s from the
+// constant 0x01AF2030 before any node) and copied it to every new mine's fuse (+0x248) at 0x00DC99F6
+// and 0x00DC9A09. Both copies now load the constant instead (PatchFuse), so every mine keeps the
+// 5 s fuse, and the Duration the nodes give sets the mines' reach: 5 s / the upgraded fuse (2.5 s
+// fully upgraded = twice the reach), capped at three times. [Loadout] LineGunDurationRadius (1).
+constexpr uint32_t kGunDuration = 0x448, kFuseConstRva = 0x16F2030;
+constexpr uint32_t kFuseCopyRvas[2] = {0x9C99F6, 0x9C9A09};
+bool durationRadius = true, fusePatched = false;
+float radiusScale = 1.0f;
+float Reach();
+void UpdateRadiusScale(uint32_t me) {
+    if (!durationRadius || !HoldingLineGun(me)) return;
+    uint32_t ref = 0;
+    float duration = 0.0f;
+    if (!Read(me + bot::kActiveItem, &ref, 4) || ref <= 0x10010 || !Read(ref - 0x10 + kGunDuration, &duration, 4) ||
+        !std::isfinite(duration) || duration < 0.5f || duration > 20.0f)
+        return;
+    float scale = duration < 5.0f ? 5.0f / duration : duration / 5.0f;
+    if (scale > 3.0f) scale = 3.0f;
+    if (std::fabs(scale - radiusScale) > 0.01f) {
+        radiusScale = scale;
+        Line("mine radius: the gun's Duration is %.2f s -> the mines reach x%.2f (%.1f m)", duration, scale, Reach());
+    }
+}
+// Once, in the first level (the image is unpacked by then, as the vacuum check found).
+bool fuseTried = false;
+void PatchFuse() {
+    float five = 0.0f;
+    if (!durationRadius) { Line("mine fuse left to the Duration upgrade (LineGunDurationRadius=0)"); return; }
+    if (!Read(base + kFuseConstRva, &five, 4) || five != 5.0f) {
+        Line("mine fuse NOT patched (constant 01AF2030 reads %.2f, expected 5)", five);
+        durationRadius = false;
+        return;
+    }
+    static const unsigned char kLoad[] = {0xD9, 0x86, 0x48, 0x04, 0x00, 0x00};   // fld dword [esi+448h]
+    unsigned patched = 0;
+    for (uint32_t rva : kFuseCopyRvas) {
+        unsigned char now[6]{};
+        const uintptr_t site = base + rva;
+        if (!Read(site, now, 6) || std::memcmp(now, kLoad, 6)) { Line("mine fuse copy at %08X differs: not patched", static_cast<unsigned>(0x400000 + rva)); continue; }
+        DWORD old = 0;
+        if (!VirtualProtect(reinterpret_cast<void*>(site), 6, PAGE_EXECUTE_READWRITE, &old)) continue;
+        const uint32_t constant = static_cast<uint32_t>(base + kFuseConstRva);
+        unsigned char load[6] = {0xD9, 0x05};   // fld dword [constant]
+        std::memcpy(load + 2, &constant, 4);
+        std::memcpy(reinterpret_cast<void*>(site), load, 6);
+        VirtualProtect(reinterpret_cast<void*>(site), 6, old, &old);
+        FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(site), 6);
+        ++patched;
+    }
+    fusePatched = patched == 2;
+    if (!patched) durationRadius = false;
+    Line("mine fuse fixed at 5 s, the Duration upgrade sets the mines' reach instead (%u of 2 copies patched)", patched);
+}
 bool RefreshMines(uint32_t me, DWORD now) {
     if (!(enabled || pull) || !(rigSpecial::lineOwned || force) || !inLevel) return false;
     if (static_cast<LONG>(now - refreshAt) < 500) return mineCount > 0;
     refreshAt = now;
+    UpdateRadiusScale(me);
     CollectMines(me);
     return mineCount > 0;
 }
 void RenderTick(DWORD now) {
     const uint32_t me = LocalCampaignPlayer();
+    if (!fuseTried && inLevel) { fuseTried = true; PatchFuse(); }   // 0.1.3.377
     if (!RefreshMines(me, now)) { if (enabled) ReleaseAll("off"); return; }
     if (!enabled) return;   // lasers off: mines are collected for the pull, no beams are built
     if (mineCount < 2) { ReleaseAll(mineVtableRva ? "fewer than two mines" : "the mine class is not known yet"); return; }
@@ -309,6 +366,7 @@ void DamageTick(DWORD now) {
 // always was: the game's reaction when its gate takes it, and LineGunPullDamage's cut.
 float pullRadius = 6.0f, pullForce = 12.0f, pullDamage = 0.0f;
 bool pull = true;
+float Reach() { return pullRadius * (durationRadius ? radiusScale : 1.0f); }   // 0.1.3.377
 bool vacuumProbe = true;   // 0.1.3.357: [Debug] DecompressionProbe, the vacuum probe below
 bool vacuum = true;        // 0.1.3.359: [Loadout] LineGunVacuum, the vacuum pull below
 DWORD vacuumMs = 4000;     // 0.1.3.359: [Loadout] LineGunVacuumMs
@@ -373,6 +431,7 @@ void Install(const std::string& ini) {
     }
     // 0.1.3.347: the pull settings, read whether or not the lasers are on
     pull = GetPrivateProfileIntA("Loadout", "LineGunPull", 1, ini.c_str()) != 0;
+    durationRadius = GetPrivateProfileIntA("Loadout", "LineGunDurationRadius", 1, ini.c_str()) != 0;   // 0.1.3.377
     vacuumProbe = GetPrivateProfileIntA("Debug", "DecompressionProbe", 1, ini.c_str()) != 0;   // 0.1.3.357
     vacuum = GetPrivateProfileIntA("Loadout", "LineGunVacuum", 1, ini.c_str()) != 0;   // 0.1.3.359
     pullItems = GetPrivateProfileIntA("Loadout", "LineGunPullItems", 1, ini.c_str()) != 0;   // 0.1.3.363
@@ -547,7 +606,7 @@ void Fill(Stand& s, const Mine& m, const float* at) {
     std::memset(s.attrs, 0, sizeof(s.attrs));
     const uint32_t attrs = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(s.attrs));
     std::memcpy(s.obj + 0x0C, &attrs, 4);
-    const float reach = pullRadius, weakest = pullForce * 0.25f, strongest = pullForce * 0.5f;
+    const float reach = Reach(), weakest = pullForce * 0.25f, strongest = pullForce * 0.5f;
     std::memcpy(s.attrs + 0x4C, &reach, 4);
     std::memcpy(s.attrs + 0x50, &weakest, 4);
     std::memcpy(s.attrs + 0x54, &strongest, 4);
@@ -666,7 +725,8 @@ void PullItem(uint32_t o, uint32_t vt) {
     float p[3]{};
     if (!ObjectPos(o, p)) return;
     int best = -1;
-    float bestD2 = pullRadius * pullRadius;
+    const float reachNow = Reach();
+    float bestD2 = reachNow * reachNow;
     for (unsigned i = 0; i < mineCount; ++i) {
         const float dx = mines[i].x - p[0], dy = mines[i].y - p[1], dz = mines[i].z - p[2];
         const float d2 = dx * dx + dy * dy + dz * dz;
@@ -716,7 +776,7 @@ void PullTick(DWORD now) {
     if (!me) return;
     if (!RefreshMines(me, now)) { VacuumDropAll(now, "no mine left"); return; }   // 0.1.3.352: collect the mines for the drag (works with the lasers off)
     if (dragNow) VacuumForget(now);   // 0.1.3.359
-    const float r2 = pullRadius * pullRadius;
+    const float r2 = Reach() * Reach();
     const float dragSpeed = pullForce * 0.25f;   // m/s: the default 12 drags at 3
     EachObject([&](uint32_t o, uint32_t vt) {
         if (bot_sense::KindOf(vt) == coop_bot::EnemyKind::Unknown) { if (dragNow && pullItems) PullItem(o, vt); return; }   // 0.1.3.363

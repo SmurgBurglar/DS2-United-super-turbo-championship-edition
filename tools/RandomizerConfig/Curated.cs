@@ -1018,6 +1018,8 @@ namespace DS2CoopConfig
                 "Enemies a Line Gun mine catches play the game's own decompression pull (the blown-out-into-vacuum struggle) toward the mine, as if it were a broken window. Off = the plain drag and stagger."));
             add(C(Multiplayer, "Loadout", "LineGunVacuumMs", 4000, 500, 30000, "Line Gun mine: vacuum pull time (ms)",
                 "How long one vacuum pull lasts before the enemy is let go (then a 3 s rest)."));
+            add(B(Multiplayer, "Loadout", "LineGunDurationRadius", 1, "Line Gun mine: Duration upgrade widens the reach",
+                "The Line Gun bench's Duration nodes widen the mines' pull reach instead of shortening their fuse (fully upgraded: twice the reach); every mine keeps the 5 s fuse. Off = the game's own Duration upgrade."));
             add(B(Multiplayer, "Loadout", "LineGunPullItems", 1, "Line Gun mine: draws in items", "Loose pickups and kinesis props within a mine's pull radius are drawn to the mine."));
             add(B(Multiplayer, "Loadout", "DetonatorKinesisBeam", 1, "Detonator mines: kinesis beam to Isaac", "Each Detonator mine shows the kinesis beam pointing at Isaac's left hand."));
             add(B(Multiplayer, "Loadout", "MineEffects", 1, "Mine effects", "A Line Gun mine shows an effect while it holds an enemy."));
