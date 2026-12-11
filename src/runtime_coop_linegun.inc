@@ -898,6 +898,7 @@ void ShootWatch(uint32_t g, bool after) {
     Read(g + 0x390, &flags, 4);
     InterlockedIncrement(&shoots);
     ++pressShoots;
+    laserdiag::firewin::MarkShot();   // 0.1.3.382
     lastShootAt = GetTickCount();
     const bool blade = fired && fired != firedBefore, spent = clip < clipBefore;
     if (blade) InterlockedIncrement(&blades); else InterlockedIncrement(&noBlade);
@@ -929,6 +930,7 @@ void Tick(DWORD now) {
         !Read(dm + bot::kPadBase + controller * bot::kPadSize + 0x10, &b, 2)) return;
     const bool fire = (b & bot::kFire) != 0, aim = (b & bot::kAim) != 0;
     if (fire && !wasFire && aim && !pressAt) { pressAt = now; pressShoots = 0; }
+    if (fire && !wasFire && aim) laserdiag::firewin::Open(now);   // 0.1.3.382
     wasFire = fire;
     if (!pressAt) return;
     if (pressShoots) { pressAt = 0; return; }   // Gun::Shoot ran for this press (its own line says what it made)
@@ -950,6 +952,7 @@ void Tick(DWORD now) {
          lastShootAt ? (now - lastShootAt) / 1000.0f : -1.0f, clip, cap, flags, (flags & 8) ? "set" : "CLEAR", unsigned(b),
          aim ? "" : " (aim released)", unsigned(tk::LocalHeldBody()), diff);
     cutscene::padtrace::Dump("Line Gun jam", 3500);   // 0.1.3.381
+    laserdiag::firewin::Dump("jam");   // 0.1.3.382
 }
 }  // namespace jam
 
@@ -1197,7 +1200,18 @@ bool __fastcall OnAction(uint32_t m, void*, uint32_t a0, float a1, uint32_t a2, 
             Read(owner + 0x298, &aimBefore, 4);
             const bool r = actionHook.thiscall<bool>(reinterpret_cast<void*>(m), a0, a1, a2, action, param);
             Read(owner + 0x298, &aimAfter, 4);
+            laserdiag::firewin::Note('a', action, aimBefore & 0x80, aimAfter & 0x80, r ? 1 : 0);   // 0.1.3.382 (aim flag, not state)
             aimwatch::EntryLog(owner, input, f29c, i310, itemOk, aimBefore, aimAfter);
+            return r;
+        }
+    }
+    if (laserdiag::firewin::Recording()) {   // 0.1.3.382: every aim machine action after a press of fire
+        uint32_t owner = 0, st0 = 0, st1 = 0;
+        if (action != 0x18 && Read(m + 0x50, &owner, 4) && owner && owner == LocalCampaignPlayer()) {
+            Read(m + 0xC, &st0, 4);
+            const bool r = actionHook.thiscall<bool>(reinterpret_cast<void*>(m), a0, a1, a2, action, param);
+            Read(m + 0xC, &st1, 4);
+            laserdiag::firewin::Note('a', action, st0, st1, r ? 1 : 0);
             return r;
         }
     }

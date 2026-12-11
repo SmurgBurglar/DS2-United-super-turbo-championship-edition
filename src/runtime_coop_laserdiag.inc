@@ -100,13 +100,62 @@ uint32_t BeamOf(uint32_t ref) {
     uint32_t beam = 0;
     return ref > 0x10 && Read(ref - 0x10 + kBeam, &beam, 4) ? beam : 0;
 }
+// 0.1.3.382: the trigger window. The Line Gun jam (12.12., pad trace in 0.1.3.381):
+// aim held, the clip just reloaded from 0 while aiming, fire pressed and arriving at
+// the game unchanged, yet no Gun::Shoot. From each press of fire while aiming
+// (lineLasers::jam opens it) every message the local item machine gets and every
+// aim machine action is kept for 1.5 s; a jam dumps the window, and the first few
+// windows that did shoot are logged too, to compare.
+namespace firewin {
+struct Ev { DWORD at; char kind; uint32_t id, before, after, result; };
+Ev evs[48];
+int count = 0, shotDumps = 0, jamDumps = 0;
+DWORD openedAt = 0;
+bool open = false, shot = false;
+void Dump(const char* why);
+void Open(DWORD now) {
+    if (open && shot && shotDumps < 4) { ++shotDumps; Dump("a press that shot"); }
+    open = true; shot = false; count = 0; openedAt = now;
+}
+bool Recording() { return open && GetTickCount() - openedAt < 1500; }
+void Note(char kind, uint32_t id, uint32_t before, uint32_t after, uint32_t result) {
+    if (!Recording() || count >= 48) return;
+    evs[count++] = Ev{GetTickCount(), kind, id, before, after, result};
+}
+void MarkShot() { if (open) shot = true; }
+void Dump(const char* why) {
+    if (why[0] == 'j' && ++jamDumps > 20) return;
+    char line[360];
+    int n = std::snprintf(line, sizeof(line), "linegun: trigger window (%s), +ms kind id state(+0xC) before->after result:", why);
+    for (int i = 0; i < count; ++i) {
+        if (n > 290) { gate::Event("%s", line); n = std::snprintf(line, sizeof(line), "linegun: trigger window (%s) cont.:", why); }
+        const Ev& e = evs[i];
+        n += std::snprintf(line + n, sizeof(line) - n, " +%lu %s %02X %X->%X r%X;", static_cast<unsigned long>(e.at - openedAt),
+                           e.kind == 'i' ? "item" : "aim", e.id, e.before, e.after, e.result);
+    }
+    if (!count) n += std::snprintf(line + n, sizeof(line) - n, " nothing (no item message, no aim action)");
+    gate::Event("%s", line);
+}
+}  // namespace firewin
 // PlayerEquippedItemSM::HandleStateMessage, thiscall(sm, a1, a2, a3, msg, a5), ret 0x14
 uint32_t __fastcall OnItemSmMessage(void* sm, void*, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t msg, uint32_t a5) {
     const uint32_t s = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(sm));
     uint32_t owner = 0, active = 0, other = 0;
     const uint32_t player = enabled && msg >= 0x1F && msg <= 0x23 ? LocalCampaignPlayer() : 0;
     const bool ours = player && Read(s + kItemSmOwner, &owner, 4) && owner == player;
-    if (!ours) return itemMsgHook.thiscall<uint32_t>(sm, a1, a2, a3, msg, a5);
+    if (!ours) {
+        if (firewin::Recording() && (owner || Read(s + kItemSmOwner, &owner, 4)) && owner && owner == LocalCampaignPlayer()) {   // 0.1.3.382
+            uint32_t st0 = 0, st1 = 0;
+            Read(s + 0xC, &st0, 4);
+            const uint32_t r = itemMsgHook.thiscall<uint32_t>(sm, a1, a2, a3, msg, a5);
+            Read(s + 0xC, &st1, 4);
+            firewin::Note('i', msg, st0, st1, r);
+            return r;
+        }
+        return itemMsgHook.thiscall<uint32_t>(sm, a1, a2, a3, msg, a5);
+    }
+    uint32_t st0 = 0;
+    Read(s + 0xC, &st0, 4);
     Read(player + kActiveItem, &active, 4);
     Read(s + kItemSmOther, &other, 4);
     const bool flagBefore = AimFlag(player);
@@ -114,6 +163,9 @@ uint32_t __fastcall OnItemSmMessage(void* sm, void*, uint32_t a1, uint32_t a2, u
     char stack[200];
     StackCallers(_AddressOfReturnAddress(), stack, sizeof(stack));
     const uint32_t result = itemMsgHook.thiscall<uint32_t>(sm, a1, a2, a3, msg, a5);
+    uint32_t st1 = 0;
+    Read(s + 0xC, &st1, 4);
+    firewin::Note('i', msg, st0, st1, result);   // 0.1.3.382
     InterlockedIncrement(&msgCounts[msg - 0x1F]);
     if (InterlockedIncrement(&msgLines) <= 600)
         gate::Event("laser msg t=%lu frame=%lu msg %02X aim_flag=%d->%d gun %08X beam %08X->%08X other %08X beam %08X->%08X args %08X %08X %08X %08X | stack %s",
