@@ -1087,6 +1087,13 @@ void OnDbEmptyRow(safetyhook::Context& ctx) {
     }
 }
 bool DbStoreOn() { return dbHooked; }
+// 0.1.3.383: the grab prompt wants the UI element spawns too (the game's grab button icon is
+// most likely one: the struggle data's m_buttonMashVFXGUID at m_buttonMashVFXBone on Isaac, and
+// 0.1.3.381's world-effect probe did not see it). Installed once, by whichever asks first.
+bool ArmUiSpawns(FILE* log) {
+    if (dbSpawnHook) return true;
+    return hook_site::InstallMid(log, "menu element spawns (UI elements: the grab icon probe)", base + kSpawnRva, kSpawnHead, sizeof(kSpawnHead), OnDbSpawn, dbSpawnHook);
+}
 void InstallDb(FILE* log, const std::string& ini) {
     dbWanted = GetPrivateProfileIntA("Shop", "RigDatabase", 1, ini.c_str()) != 0;
     const int iconMode = static_cast<int>(GetPrivateProfileIntA("Shop", "RigDatabaseIcons", 1, ini.c_str()));
@@ -1129,7 +1136,7 @@ void InstallDb(FILE* log, const std::string& ini) {
             const unsigned a = static_cast<unsigned>(std::strtoul(text, &end, 16)), b = end && *end ? static_cast<unsigned>(std::strtoul(end + 1, nullptr, 16)) : 0u;
             if (a && b) { dbMenuIcon[0] = a; dbMenuIcon[1] = b; }
             dbTitleScan = GetPrivateProfileIntA("Shop", "RigTitleScan", 1, ini.c_str()) != 0;
-            if (dbMenuIcon[0] || probe || uiTextProbe || GetPrivateProfileIntA("Debug", "FxProbe", 0, ini.c_str()) != 0)   // 0.1.3.234: the effect probe sees UI spawns here
+            if (!dbSpawnHook && (dbMenuIcon[0] || probe || uiTextProbe || GetPrivateProfileIntA("Debug", "FxProbe", 0, ini.c_str()) != 0))   // 0.1.3.234: the effect probe sees UI spawns here
                 hook_site::InstallMid(log, "menu element spawns (the Database icon)", base + kSpawnRva, kSpawnHead, sizeof(kSpawnHead), OnDbSpawn, dbSpawnHook);
             std::fprintf(log, "shop: the RIG menu's DATABASE title %s, its icon %s\n", dbTitleWanted ? "becomes STORE" : "stays",
                          dbMenuIcon[0] ? "becomes the store's ([Shop] RigDatabaseMenuIcon)" : "stays (no [Shop] RigDatabaseMenuIcon yet)");

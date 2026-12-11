@@ -32,6 +32,8 @@
 // input comes within 100 ms (the game may read the press a frame after XInput). For the first
 // three struggles the effect probe runs for 3 s, so the log names the icon's effect
 // ("fx probe ... world"): the next step is showing B/X/Y and the keys through it.
+// 0.1.3.383: 0.1.3.381's log showed only world effects (paired_pulse from 0x010C37CA, a footstep),
+// no icon: the UI element spawns (0x00B94010) are now watched in the same window.
 namespace grab_prompt {
 
 bool enabled = true;
@@ -213,6 +215,9 @@ void Load(const std::string& ini, FILE* log) {
     const int pct = GetPrivateProfileIntA("Gameplay", "GrabFailDamage", 60, ini.c_str());
     failShare = (pct < 0 ? 0 : (pct > 100 ? 100 : pct)) / 100.0f;
     if (enabled && !buffs::fxprobe::Arm(log)) std::fprintf(log, "grab prompt: the effect probe could not be hooked (the icon's effect will not be logged)\n");
+    // 0.1.3.383: and the UI element spawns, where the icon most likely is ("fx probe ... UI ..."
+    // lines in the probe window; "ui probe isaac element" for the first 150 on Isaac, with position)
+    if (enabled) std::fprintf(log, "grab prompt: UI element spawns %s\n", shop::ArmUiSpawns(log) ? "watched" : "NOT hooked (the icon will not be logged)");
     std::fprintf(log, "grab prompt: %s (the game's shown button once within %u ms, a miss costs %.0f%% of max health)\n", enabled ? "on" : "off (the game's mashing)", windowMs,
                  failShare * 100.0f);
 }

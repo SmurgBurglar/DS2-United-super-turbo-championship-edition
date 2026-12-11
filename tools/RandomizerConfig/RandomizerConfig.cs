@@ -21,7 +21,7 @@ namespace DS2CoopConfig
         public const string IniName = Merger.FileName;
         public const string Caption = "Dead Space 2 United";
         // the release the zip carries; shown on every start of this window
-        public const string ReleaseVersion = "0.1.3.382";
+        public const string ReleaseVersion = "0.1.3.383";
         public const string ExperimentalWarning =
             "Dead Space 2 United " + ReleaseVersion + " is a highly experimental release.\n\n" +
             "Expect crashes and bugs. Back up your save games before you play, and keep a copy of plugins\\DS2United.ini " +
