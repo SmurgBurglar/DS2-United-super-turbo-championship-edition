@@ -89,6 +89,8 @@ struct Struggle {
     bool resolved = false, freed = false, pad = false, shakeWas = false;
 };
 LONG probes = 0;
+uint32_t probedPac = 0;
+int32_t probedStage = -1;
 DWORD probeUntil = 0;
 // The game's own shakeoff button for this coordinator's pad: 1 down, 0 up, -1 unread.
 int Shakeoff(uint32_t pac) {
@@ -99,6 +101,12 @@ int Shakeoff(uint32_t pac) {
 Struggle st;
 
 void Fail(const char* why, DWORD now) {
+    // 0.1.3.384 (the user: "the qte shouldnt deal damage in god mode"): the debug menu's god mode
+    // (own or the host's) skips the damage; the miss still lets him go.
+    if (debugmenu::god) {
+        gate::Event("grab prompt: FAILED (%s) after %.2f s: god mode on, no damage", why, (now - st.start) / 1000.0f);
+        return;
+    }
     float max = 0.0f, before = 0.0f, after = 0.0f;
     const uint32_t component = st.defender ? hits::FindHealthComponent(st.defender) : 0;
     if (component && Read(component + hits::kHealthMax, &max, 4) && max > 0.0f && Read(component + hits::kHealthCurrent, &before, 4)) {
@@ -118,6 +126,23 @@ bool Handle(void* self, void (*original)(void*)) {
     int32_t stage = 0;
     if (!Read(pac + bot::kPacFlags, &flags, 1) || !(flags & bot::kPacLocalDefender) || !Read(pac + bot::kPacStage, &stage, 4)) return false;
     const DWORD now = GetTickCount();
+    // 0.1.3.384: the probe opens at the grab's first update, whatever its stage: the icon may
+    // come up as the grab starts, before the struggle stage (0.1.3.381/383 opened it only at
+    // stage 3 and caught no icon). Each stage change of the grab is logged while it is open.
+    if (pac != probedPac) {
+        probedPac = pac;
+        probedStage = -1;
+        if (probes < 3 && buffs::fxprobe::worldHook) {
+            ++probes;
+            buffs::fxprobe::on = true;
+            probeUntil = now + 4000;
+            gate::Event("grab prompt: a grab starts (coordinator %08X, stage %d): effect probe on for 4 s", pac, stage);
+        }
+    }
+    if (stage != probedStage) {
+        if (probeUntil) gate::Event("grab prompt: grab stage %d -> %d", probedStage, stage);
+        probedStage = stage;
+    }
     if (stage != bot::kPacStruggle) {
         if (st.pac == pac) {
             if (!st.resolved) {
@@ -144,13 +169,8 @@ bool Handle(void* self, void (*original)(void*)) {
         Read(pac + bot::kPacThreshold, &threshold, 4);
         st.shakeWas = Shakeoff(pac) == 1;
         InterlockedIncrement(&prompts);
-        if (probes < 3 && buffs::fxprobe::worldHook) {
-            ++probes;
-            buffs::fxprobe::on = true;
-            probeUntil = now + 3000;
-        }
         gate::Event("grab prompt: grabbed (coordinator %08X, Isaac %08X, game break at %.1f): press the game's shown (shakeoff) button once within %u ms; %s%s",
-                    pac, st.defender, threshold, windowMs, st.pad ? "controller" : "keyboard", probeUntil > now ? "; effect probe on for 3 s" : "");
+                    pac, st.defender, threshold, windowMs, st.pad ? "controller" : "keyboard", probeUntil ? "; effect probe on" : "");
     }
     if (!st.resolved) {
         bool padConnected = false;
