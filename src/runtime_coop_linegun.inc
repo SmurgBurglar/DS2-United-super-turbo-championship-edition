@@ -949,6 +949,7 @@ void Tick(DWORD now) {
     Line("jam? a press while aiming ran no Gun::Shoot in 2.5 s (last Shoot %.1f s ago): clip %d/%d flags %08X (aim flag %s) pad now %04X%s, held body %08X; differs from the last shot with a blade:%s",
          lastShootAt ? (now - lastShootAt) / 1000.0f : -1.0f, clip, cap, flags, (flags & 8) ? "set" : "CLEAR", unsigned(b),
          aim ? "" : " (aim released)", unsigned(tk::LocalHeldBody()), diff);
+    cutscene::padtrace::Dump("Line Gun jam", 3500);   // 0.1.3.381
 }
 }  // namespace jam
 
@@ -1133,6 +1134,9 @@ void EntryLog(uint32_t owner, bool inputSaysAim, uint32_t flags29c, uint32_t ite
     const bool held = pad && (b & bot::kAim);
     const char* why = !itemOk ? "the held item is not ready (+0x310 bit 0 clear)"
                     : !inputSaysAim ? "the aim input query says the button is up" : "unknown (both checks passed)";
+    static int released = 0;   // 0.1.3.381: ordinary releases filled the 80 lines before the jam (12.12.)
+    if (!held && ++released > 10) return;
+    if (held) cutscene::padtrace::Dump("aim let go while held", 2000);
     Event(refusedLines, 80, "aim machine: aim let go by the aim action%s: %s; input query (0x0086EE10) %s, Isaac+0x29C bit 11 %s, "
           "item+0x310 %08X, pad %04X (%s), Line Gun %s, last Shoot %ld ms ago",
           held ? " WHILE THE AIM BUTTON IS HELD" : "", why, inputSaysAim ? "AIM" : "no aim", (flags29c >> 11) & 1 ? "set" : "clear",

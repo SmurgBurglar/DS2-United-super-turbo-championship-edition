@@ -966,17 +966,87 @@ void OnWorldReset() {
     sceneaim::sampleAt = 0;
 }
 
+// Pad trace (the user, 12.12.: "i was always aiming in all of them"): the Line Gun
+// jams came with the game's own aim query saying the aim button was up and our
+// read of the pad showing it up too. This records the local Isaac's pad around
+// every input filter step: what the controller gave (before the mod's filters)
+// and what each of the mod's filters left. A step that takes the aim (0x0100)
+// or fire (0x0400) bit away is logged at once; the last ~3 s of changes are
+// dumped by the Line Gun jam lines (padtrace::Dump).
+namespace padtrace {
+// the pad layout of runtime_coop_bot.inc (included later): device manager, pad records, buttons
+constexpr uint32_t kDeviceManagerRva = 0x1C1C0A8, kPadBase = 0x2C, kPadSize = 0x44;
+constexpr uint16_t kAim = 0x0100, kFire = 0x0400;
+struct Entry { DWORD tick; uint16_t raw, final; };
+Entry ring[256]{};
+unsigned at = 0;
+uint16_t lastRaw = 0xFFFF, lastFinal = 0xFFFF;
+uint32_t ownSlot = 0;
+int removedLines = 0;
+uint32_t Slot() {
+    const uint32_t me = LocalCampaignPlayer();
+    uint32_t dm = 0, controller = ~0u;
+    if (!me || !Read(me + 0x41C, &controller, 4) || controller >= 16 || !Read(base + kDeviceManagerRva, &dm, 4) || !dm) return 0;
+    return dm + kPadBase + controller * kPadSize;
+}
+uint16_t Now() { uint16_t b = 0; if (ownSlot) Read(ownSlot + 0x10, &b, 2); return b; }
+void Step(const char* stage, uint16_t& before) {
+    if (!ownSlot) return;
+    const uint16_t after = Now();
+    const uint16_t gone = static_cast<uint16_t>(before & ~after & (kAim | kFire));
+    if (gone && removedLines < 100) {
+        ++removedLines;
+        gate::Event("pad trace: %s took away %s%s (pad %04X -> %04X)", stage, (gone & kAim) ? "AIM " : "", (gone & kFire) ? "FIRE" : "", before, after);
+    }
+    before = after;
+}
+void Record(uint16_t raw, uint16_t final) {
+    if (raw == lastRaw && final == lastFinal) return;
+    lastRaw = raw; lastFinal = final;
+    ring[at++ % 256] = Entry{GetTickCount(), raw, final};
+}
+// The pad changes of the last `ms`, oldest first, in as many lines as it needs.
+void Dump(const char* why, DWORD ms) {
+    const DWORD now = GetTickCount();
+    char line[360];
+    int n = std::snprintf(line, sizeof(line), "pad trace (%s), controller -> after the mod's filters, last %lu ms:", why, static_cast<unsigned long>(ms));
+    int parts = 0;
+    for (unsigned i = at > 256 ? at - 256 : 0; i < at; ++i) {
+        const Entry& e = ring[i % 256];
+        if (now - e.tick > ms) continue;
+        if (n > 300) { gate::Event("%s", line); n = std::snprintf(line, sizeof(line), "pad trace (%s) cont.:", why); }
+        n += std::snprintf(line + n, sizeof(line) - n, " -%lums %04X%s", static_cast<unsigned long>(now - e.tick), e.raw,
+                           e.raw == e.final ? "" : "->");
+        if (e.raw != e.final) n += std::snprintf(line + n, sizeof(line) - n, "%04X", e.final);
+        ++parts;
+    }
+    if (!parts) n += std::snprintf(line + n, sizeof(line) - n, " no change (pad %04X)", lastRaw);
+    gate::Event("%s", line);
+}
+}  // namespace padtrace
+
 bool __cdecl OnInputFilter() {
+    padtrace::ownSlot = padtrace::Slot();
+    uint16_t pt = padtrace::Now();
+    const uint16_t ptRaw = pt;
     bot::WritePad();   // the bot's controller, pad 14, before the ControllerManager reads it
+    padtrace::Step("the bot pad", pt);
     buffs::superk::InputFilter();   // Super Kinesis: carry input and regrabs use the player's own pad
+    padtrace::Step("Super Kinesis", pt);
     leadinput::Tick();
+    padtrace::Step("the leader input", pt);
     if (blockInput && (Following() || necro::WatchBlocks()) && !leadinput::injecting) { InterlockedIncrement(&inputBlockedFrames); return true; }
     // the curtain after a level start or restart holds the pad too (runtime_coop_streams.inc)
     if (streams::curtain::HoldsInput()) { InterlockedIncrement(&inputBlockedFrames); return true; }
     rivet::PadTick();   // Rivet Gun full-auto: blank the fire bit for a frame while held (runtime_coop_rivet.inc)
+    padtrace::Step("Rivet full auto", pt);
     if (detonatorPad) detonatorPad();   // Detonator: aimed alt fire becomes a primary press (runtime_detonator_mines.inc)
+    padtrace::Step("the Detonator", pt);
     if (rivetShotgunPad) rivetShotgunPad();   // Rivet Gun: aimed alt fire charges a shotgun blast (runtime_rivet_shotgun.inc)
+    padtrace::Step("the Rivet shotgun", pt);
     player_controls::QuickTurnInput();
+    padtrace::Step("Quick Turn", pt);
+    padtrace::Record(ptRaw, pt);
     return filterHook.ccall<bool>();
 }
 
