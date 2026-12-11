@@ -1119,17 +1119,46 @@ void Tick(DWORD now) {
 }
 
 // Called by aimfsm around the aim entry action (0x17).
-void EntryLog(uint32_t owner, bool inputSaysAim, uint32_t flags29c, uint32_t gunBefore, uint32_t gunAfter, bool entered) {
+// 0.1.3.378: the aim action (0x17, 0x0087FCBF) runs again while aiming and lets
+// go of aim (Isaac+0x298 bit 7, cleared at 0x0087FD53) when either
+//   the aim input query 0x0086EE10 says no and Isaac+0x29C bit 11 is clear, or
+//   0x0086BEE0 finds no ready item: the held item's +0x310 bit 0 is clear.
+// The 12.12. jam (0.1.3.376) went this way with no hit. Every drop by this action
+// is logged with both answers and the raw pad, so the next jam shows which one.
+void EntryLog(uint32_t owner, bool inputSaysAim, uint32_t flags29c, uint32_t item310, bool itemOk, uint32_t aimBefore, uint32_t aimAfter) {
     const uint32_t me = LocalCampaignPlayer();
-    if (!me || owner != me) return;
+    if (!me || owner != me || !(aimBefore & 0x80) || (aimAfter & 0x80)) return;   // only when this action dropped aim
     uint16_t b = 0;
-    if (!Pad(me, b) || !(b & bot::kAim) || (gunAfter & 8)) return;   // only refusals while the aim button is held
-    uint8_t flag = 0;
-    Read(me + kFlagOffset, &flag, 1);
-    Event(refusedLines, 60, "aim machine: aim entry ended without aim while the aim button is held: input query (0x0086EE10) %s, "
-          "Isaac+0x29C bit 11 %s, Isaac+0x4D0 %02X, action result %d, gun flags %08X -> %08X, pad %04X, Line Gun %s, last Shoot %ld ms ago",
-          inputSaysAim ? "AIM" : "no aim", (flags29c >> 11) & 1 ? "set" : "clear", flag, entered ? 1 : 0, gunBefore, gunAfter, b,
-          HoldingLineGun(me) ? "held" : "not held", jam::lastShootAt ? static_cast<long>(GetTickCount() - jam::lastShootAt) : -1L);
+    const bool pad = Pad(me, b);
+    const bool held = pad && (b & bot::kAim);
+    const char* why = !itemOk ? "the held item is not ready (+0x310 bit 0 clear)"
+                    : !inputSaysAim ? "the aim input query says the button is up" : "unknown (both checks passed)";
+    Event(refusedLines, 80, "aim machine: aim let go by the aim action%s: %s; input query (0x0086EE10) %s, Isaac+0x29C bit 11 %s, "
+          "item+0x310 %08X, pad %04X (%s), Line Gun %s, last Shoot %ld ms ago",
+          held ? " WHILE THE AIM BUTTON IS HELD" : "", why, inputSaysAim ? "AIM" : "no aim", (flags29c >> 11) & 1 ? "set" : "clear",
+          item310, b, pad ? (held ? "aim held" : "aim not held") : "unread", HoldingLineGun(me) ? "held" : "not held",
+          jam::lastShootAt ? static_cast<long>(GetTickCount() - jam::lastShootAt) : -1L);
+}
+
+// 0.1.3.378: the held Line Gun's "ready" bit (+0x310 bit 0) over time.
+int readyLines = 0;
+void ReadyTick(DWORD now) {
+    static uint32_t lastItem = 0, lastBit = 2;
+    static DWORD since = 0;
+    const uint32_t me = inLevel ? LocalCampaignPlayer() : 0;
+    uint32_t ref = 0, v = 0;
+    if (!me || !HoldingLineGun(me) || !Read(me + bot::kActiveItem, &ref, 4) || ref < 0x10010 || !Read(ref - 0x10 + 0x310, &v, 4)) { lastItem = 0; return; }
+    const uint32_t bit = v & 1;
+    if (ref == lastItem && bit != lastBit) {
+        uint16_t b = 0;
+        const bool pad = Pad(me, b);
+        Event(readyLines, 120, "Line Gun ready bit (+0x310 bit 0) %u -> %u after %lu ms (+0x310 %08X), pad %04X (%s), last Shoot %ld ms ago",
+              lastBit, bit, static_cast<unsigned long>(now - since), v, b, pad ? ((b & bot::kAim) ? "aim held" : "aim not held") : "unread",
+              jam::lastShootAt ? static_cast<long>(now - jam::lastShootAt) : -1L);
+    }
+    if (ref != lastItem || bit != lastBit) since = now;
+    lastItem = ref;
+    lastBit = bit;
 }
 }  // namespace aimwatch
 
@@ -1150,12 +1179,6 @@ bool __fastcall OnCond(uint32_t m, void*, uint32_t a0, float a1, uint32_t id, ui
     if (r && trueCount < 12) { trueIds[trueCount] = id; trueParams[trueCount] = param; ++trueCount; }
     return r;
 }
-// The gun in the local Isaac's hands: its flags (+0x390, bit 3 = aiming), 0 when none.
-uint32_t GunFlags(uint32_t me) {
-    uint32_t ref = 0, flags = 0;
-    if (me && Read(me + bot::kActiveItem, &ref, 4) && ref > 0x10010) Read(ref - 0x10 + 0x390, &flags, 4);
-    return flags;
-}
 bool inputQueryOk = false;
 bool __fastcall OnAction(uint32_t m, void*, uint32_t a0, float a1, uint32_t a2, uint32_t action, uint32_t param) {
     if (action == 0x17) {   // 0.1.3.376: aim entry; see aimwatch
@@ -1165,9 +1188,12 @@ bool __fastcall OnAction(uint32_t m, void*, uint32_t a0, float a1, uint32_t a2, 
             Read(owner + 0x29C, &f29c, 4);
             using Query = bool (__cdecl*)(uint32_t);
             const bool input = reinterpret_cast<Query>(base + 0x46EE10)(owner);   // the same query the action makes next
-            const uint32_t before = GunFlags(me);
+            uint32_t ref = 0, i310 = 0, aimBefore = 0, aimAfter = 0;
+            const bool itemOk = Read(owner + bot::kActiveItem, &ref, 4) && ref > 0x10010 && Read(ref - 0x10 + 0x310, &i310, 4) && (i310 & 1);
+            Read(owner + 0x298, &aimBefore, 4);
             const bool r = actionHook.thiscall<bool>(reinterpret_cast<void*>(m), a0, a1, a2, action, param);
-            aimwatch::EntryLog(owner, input, f29c, before, GunFlags(me), r);
+            Read(owner + 0x298, &aimAfter, 4);
+            aimwatch::EntryLog(owner, input, f29c, i310, itemOk, aimBefore, aimAfter);
             return r;
         }
     }
@@ -1218,6 +1244,7 @@ void Install() {
 void Tick(DWORD now) {
     jam::Tick(now);   // 0.1.3.371
     aimwatch::Tick(now);   // 0.1.3.376
+    aimwatch::ReadyTick(now);   // 0.1.3.378
     DiscoveryTick(now);
     RenderTick(now);
     DamageTick(now);   // 0.1.3.342: the segments planned by RenderTick cut whatever crosses them
