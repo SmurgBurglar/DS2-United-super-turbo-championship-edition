@@ -979,12 +979,12 @@ void Tick(DWORD now) {
 namespace aimwatch {
 constexpr uint32_t kFlagOffset = 0x4D0;
 constexpr int kRing = 64;
-struct Hit { uint32_t after, value, ret[6]; DWORD tick; };
+struct Hit { uint32_t after, value, ret[6]; DWORD tick; uint32_t old; };
 Hit ring[kRing];
 LONG head = 0, tail = 0;               // both only touched on the game thread
 volatile uint32_t target = 0;          // the byte watched (Isaac+0x4D0), 0 while unarmed
 volatile DWORD gameThread = 0;
-uint8_t lastSeen = 0;
+uint32_t lastSeen = 0, h0 = 0;   // 0.1.3.385: the clip, 4 bytes
 volatile LONG traps = 0, armState = 0; // 0 idle, 1 arming, 2 armed, 3 refused/failed
 volatile uint32_t armedFor = 0;
 char armNote[96]{};
@@ -1000,13 +1000,15 @@ LONG CALLBACK OnTrap(EXCEPTION_POINTERS* e) {
     InterlockedIncrement(&traps);
     const uint32_t t = target;
     if (!t) return EXCEPTION_CONTINUE_EXECUTION;
-    const uint8_t v = *reinterpret_cast<volatile uint8_t*>(t);   // just written, so readable
-    if (!((v ^ lastSeen) & 1)) { lastSeen = v; return EXCEPTION_CONTINUE_EXECUTION; }
+    const uint32_t v = *reinterpret_cast<volatile uint32_t*>(t);   // just written, so readable
+    if (v == lastSeen) return EXCEPTION_CONTINUE_EXECUTION;
+    h0 = lastSeen;
     lastSeen = v;
     if (head - tail >= kRing) return EXCEPTION_CONTINUE_EXECUTION;   // the log is behind: drop
     Hit& h = ring[head % kRing];
     h.after = c->Eip;
     h.value = v;
+    h.old = h0;
     h.tick = GetTickCount();
     int n = 0;
     const uint32_t* sp = reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(c->Esp));
@@ -1038,7 +1040,7 @@ DWORD WINAPI ArmThread(void* p) {
                 std::snprintf(armNote, sizeof(armNote), "DR0 is in use by something else (DR7 %08lX)", static_cast<unsigned long>(c.Dr7));
             } else {
                 c.Dr0 = job.address;
-                c.Dr7 = (c.Dr7 & ~0xF0003ul) | (job.address ? 1ul | (1ul << 16) : 0ul);   // L0, write, 1 byte
+                c.Dr7 = (c.Dr7 & ~0xF0003ul) | (job.address ? 1ul | (1ul << 16) | (3ul << 18) : 0ul);   // L0, write, 4 bytes (0.1.3.385)
                 if (SetThreadContext(th, &c)) { result = job.address ? 2 : 0; armNote[0] = 0; }
                 else std::snprintf(armNote, sizeof(armNote), "SetThreadContext error %lu", GetLastError());
             }
@@ -1088,37 +1090,35 @@ void Tick(DWORD now) {
         if (!veh) veh = reinterpret_cast<PVOID>(1);   // don't retry every frame
     }
     gameThread = GetCurrentThreadId();
-    const uint32_t want = me ? me + kFlagOffset : 0;
+    // 0.1.3.385: the clip of the Line Gun in his hands (the jam: an automatic reload while aiming
+    // refills it, the item machine stays in its empty state 6). Was Isaac+0x4D0 until then.
+    uint32_t gunRef = 0;
+    const uint32_t want = me && HoldingLineGun(me) && Read(me + bot::kActiveItem, &gunRef, 4) && gunRef > 0x10010 ? gunRef - 0x10 + 0x39C : 0;
     static LONG reported = -1;
     const LONG state = armState;
     if (state != 1 && want != armedFor) {
-        if (want) Read(want, &lastSeen, 1);
+        if (want) Read(want, &lastSeen, 4);
         target = want;
         Arm(want);
     }
     if (state != reported && state != 1) {
         reported = state;
-        if (state == 2) gate::Event("linegun: aim flag watch: armed on Isaac %08X+0x4D0 (byte now %02X)", me, lastSeen);
-        else if (state == 3) gate::Event("linegun: aim flag watch: NOT armed: %s", armNote);
+        if (state == 2) { static int armLines = 0; if (++armLines <= 5) gate::Event("linegun: clip watch: armed on the Line Gun clip %08X (now %u)", armedFor, lastSeen); }
+        else if (state == 3) gate::Event("linegun: clip watch: NOT armed: %s", armNote);
     }
     while (tail < head) {
         const Hit& h = ring[tail % kRing];
         ++tail;
         uint16_t b = 0;
         const bool pad = me && Pad(me, b);
-        const bool aimHeld = pad && (b & bot::kAim);
-        const bool cleared = !(h.value & 1);
-        const char* line = "aim flag watch: Isaac+0x4D0 %02X (bit 0 %s) by the code before %08X, callers %08X %08X %08X %08X %08X %08X; "
-                           "%u ms ago, Line Gun %s, pad %04X (%s), last Shoot %ld ms ago, watch traps %ld";
-        const long shotAgo = jam::lastShootAt ? static_cast<long>(now - jam::lastShootAt) : -1L;
-        if (cleared)
-            Event(clearedLines, 100, line, h.value, aimHeld ? "CLEARED while aim is held" : "cleared", h.after,
-                  h.ret[0], h.ret[1], h.ret[2], h.ret[3], h.ret[4], h.ret[5], static_cast<unsigned>(now - h.tick),
-                  HoldingLineGun(me) ? "held" : "not held", b, pad ? (aimHeld ? "aim held" : "aim not held") : "unread", shotAgo, static_cast<long>(traps));
-        else
-            Event(setLines, 30, line, h.value, "set", h.after, h.ret[0], h.ret[1], h.ret[2], h.ret[3], h.ret[4], h.ret[5],
-                  static_cast<unsigned>(now - h.tick), HoldingLineGun(me) ? "held" : "not held", b,
-                  pad ? (aimHeld ? "aim held" : "aim not held") : "unread", shotAgo, static_cast<long>(traps));
+        uint32_t st = 0;
+        if (laserdiag::firewin::lastSm) Read(laserdiag::firewin::lastSm + 0xC, &st, 4);
+        const bool refill = h.old == 0 && h.value > 0;
+        Event(refill ? clearedLines : setLines, refill ? 60 : 40,
+              "clip watch: Line Gun clip %u -> %u%s by the code before %08X, callers %08X %08X %08X %08X %08X %08X; %u ms ago, item state now %u, pad %04X, last Shoot %ld ms ago",
+              h.old, h.value, refill ? " (REFILL)" : "", h.after, h.ret[0], h.ret[1], h.ret[2], h.ret[3], h.ret[4], h.ret[5],
+              static_cast<unsigned>(now - h.tick), st, b, jam::lastShootAt ? static_cast<long>(now - jam::lastShootAt) : -1L);
+        (void)pad;
     }
 }
 
@@ -1150,6 +1150,31 @@ void EntryLog(uint32_t owner, bool inputSaysAim, uint32_t flags29c, uint32_t ite
 // 0.1.3.378: the held Line Gun's "ready" bit (+0x310 bit 0) over time.
 int readyLines = 0;
 void ReadyTick(DWORD now) {
+    {   // 0.1.3.385: the item machine's state (+0xC) over time while the Line Gun is held
+        static uint32_t lastState = ~0u;
+        static DWORD stateSince = 0;
+        static int stateLines = 0;
+        const uint32_t me0 = inLevel ? LocalCampaignPlayer() : 0;
+        uint32_t st = 0, ref0 = 0;
+        int32_t clip0 = -1;
+        const uint32_t sm = laserdiag::firewin::lastSm;
+        if (me0 && sm && HoldingLineGun(me0) && Read(sm + 0xC, &st, 4)) {
+            if (st != lastState) {
+                if (lastState != ~0u && stateLines < 200) {
+                    ++stateLines;
+                    uint16_t b0 = 0;
+                    Pad(me0, b0);
+                    if (Read(me0 + bot::kActiveItem, &ref0, 4) && ref0 > 0x10010) Read(ref0 - 0x10 + 0x39C, &clip0, 4);
+                    gate::Event("linegun: item state %u -> %u after %lu ms, clip %d, pad %04X, last Shoot %ld ms ago", lastState, st,
+                                static_cast<unsigned long>(now - stateSince), clip0, b0, jam::lastShootAt ? static_cast<long>(now - jam::lastShootAt) : -1L);
+                }
+                lastState = st;
+                stateSince = now;
+            }
+        } else {
+            lastState = ~0u;
+        }
+    }
     static uint32_t lastItem = 0, lastBit = 2;
     static DWORD since = 0;
     const uint32_t me = inLevel ? LocalCampaignPlayer() : 0;
@@ -1187,6 +1212,27 @@ bool __fastcall OnCond(uint32_t m, void*, uint32_t a0, float a1, uint32_t id, ui
     return r;
 }
 bool inputQueryOk = false;
+// 0.1.3.385: the item machine's condition evaluator (vtable 0x01B272F8 slot +0xC, 0x00888BE0,
+// thiscall, id = 3rd argument, ids 0x0B..0x1C): each id's answer is noted in the trigger
+// window when it differs from the last one noted for that id in the window.
+safetyhook::InlineHook itemCondHook;
+uint32_t condSeen = 0, condVal = 0;
+DWORD condWindow = 0;
+bool __fastcall OnItemCond(uint32_t sm, void*, uint32_t a0, uint32_t a1, uint32_t id, uint32_t a3) {
+    const bool r = itemCondHook.thiscall<bool>(reinterpret_cast<void*>(sm), a0, a1, id, a3);
+    if (laserdiag::firewin::Recording() && sm == laserdiag::firewin::lastSm && id >= 0xB && id < 0xB + 32) {
+        if (condWindow != laserdiag::firewin::openedAt) { condWindow = laserdiag::firewin::openedAt; condSeen = condVal = 0; }
+        const uint32_t bit = 1u << (id - 0xB);
+        if (!(condSeen & bit) || ((condVal & bit) != 0) != r) {
+            condSeen |= bit;
+            condVal = r ? (condVal | bit) : (condVal & ~bit);
+            uint32_t st = 0;
+            Read(sm + 0xC, &st, 4);
+            laserdiag::firewin::Note('c', id, st, st, r ? 1 : 0);
+        }
+    }
+    return r;
+}
 bool __fastcall OnAction(uint32_t m, void*, uint32_t a0, float a1, uint32_t a2, uint32_t action, uint32_t param) {
     if (action == 0x17) {   // 0.1.3.376: aim entry; see aimwatch
         uint32_t owner = 0, f29c = 0;
@@ -1252,6 +1298,13 @@ void Install() {
     static const unsigned char query[] = {0x8B, 0x4C, 0x24, 0x04, 0x8B, 0x81, 0xC0, 0x03, 0x00, 0x00};
     inputQueryOk = Read(base + 0x46EE10, b, sizeof(query)) && !std::memcmp(b, query, sizeof(query));
     gate::Event("linegun: aim machine: aim entry watch %s", inputQueryOk ? "on" : "OFF (the input query's bytes differ)");
+    {   // 0.1.3.385: push esi / mov esi,ecx / mov ecx,[esp+10h] / lea eax,[ecx-0Bh]
+        static const unsigned char kItemCond[] = {0x56, 0x8B, 0xF1, 0x8B, 0x4C, 0x24, 0x10, 0x8D, 0x41, 0xF5};
+        unsigned char now[sizeof(kItemCond)]{};
+        if (Read(base + 0x488BE0, now, sizeof(now)) && !std::memcmp(now, kItemCond, sizeof(now)))
+            itemCondHook = safetyhook::create_inline(reinterpret_cast<void*>(base + 0x488BE0), reinterpret_cast<void*>(OnItemCond));
+        gate::Event("linegun: item machine conditions %s", itemCondHook ? "hooked" : "NOT hooked (bytes differ)");
+    }
     condHook = safetyhook::create_inline(reinterpret_cast<void*>(base + kCondRva), reinterpret_cast<void*>(OnCond));
     actionHook = safetyhook::create_inline(reinterpret_cast<void*>(base + kActionRva), reinterpret_cast<void*>(OnAction));
     gate::Event("linegun: aim machine: conditions %s, actions %s", condHook ? "hooked" : "FAILED", actionHook ? "hooked" : "FAILED");

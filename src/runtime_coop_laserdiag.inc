@@ -108,10 +108,11 @@ uint32_t BeamOf(uint32_t ref) {
 // windows that did shoot are logged too, to compare.
 namespace firewin {
 struct Ev { DWORD at; char kind; uint32_t id, before, after, result; };
-Ev evs[48];
+Ev evs[96];
 int count = 0, shotDumps = 0, jamDumps = 0;
 DWORD openedAt = 0;
 bool open = false, shot = false;
+uint32_t lastSm = 0;   // 0.1.3.385: the local Isaac's item machine, polled for its state
 void Dump(const char* why);
 void Open(DWORD now) {
     if (open && shot && shotDumps < 4) { ++shotDumps; Dump("a press that shot"); }
@@ -119,7 +120,7 @@ void Open(DWORD now) {
 }
 bool Recording() { return open && GetTickCount() - openedAt < 1500; }
 void Note(char kind, uint32_t id, uint32_t before, uint32_t after, uint32_t result) {
-    if (!Recording() || count >= 48) return;
+    if (!Recording() || count >= 96) return;
     evs[count++] = Ev{GetTickCount(), kind, id, before, after, result};
 }
 void MarkShot() { if (open) shot = true; }
@@ -131,7 +132,7 @@ void Dump(const char* why) {
         if (n > 290) { gate::Event("%s", line); n = std::snprintf(line, sizeof(line), "linegun: trigger window (%s) cont.:", why); }
         const Ev& e = evs[i];
         n += std::snprintf(line + n, sizeof(line) - n, " +%lu %s %02X %X->%X r%X;", static_cast<unsigned long>(e.at - openedAt),
-                           e.kind == 'i' ? "item" : "aim", e.id, e.before, e.after, e.result);
+                           e.kind == 'i' ? "item" : e.kind == 'c' ? "cond" : "aim", e.id, e.before, e.after, e.result);
     }
     if (!count) n += std::snprintf(line + n, sizeof(line) - n, " nothing (no item message, no aim action)");
     gate::Event("%s", line);
@@ -144,6 +145,7 @@ uint32_t __fastcall OnItemSmMessage(void* sm, void*, uint32_t a1, uint32_t a2, u
     const uint32_t player = enabled && msg >= 0x1F && msg <= 0x23 ? LocalCampaignPlayer() : 0;
     const bool ours = player && Read(s + kItemSmOwner, &owner, 4) && owner == player;
     if (!ours) {
+        if (!player && (owner || Read(s + kItemSmOwner, &owner, 4)) && owner && owner == LocalCampaignPlayer()) firewin::lastSm = s;   // 0.1.3.385
         if (firewin::Recording() && (owner || Read(s + kItemSmOwner, &owner, 4)) && owner && owner == LocalCampaignPlayer()) {   // 0.1.3.382
             uint32_t st0 = 0, st1 = 0;
             Read(s + 0xC, &st0, 4);
@@ -154,6 +156,7 @@ uint32_t __fastcall OnItemSmMessage(void* sm, void*, uint32_t a1, uint32_t a2, u
         }
         return itemMsgHook.thiscall<uint32_t>(sm, a1, a2, a3, msg, a5);
     }
+    firewin::lastSm = s;   // 0.1.3.385
     uint32_t st0 = 0;
     Read(s + 0xC, &st0, 4);
     Read(player + kActiveItem, &active, 4);
