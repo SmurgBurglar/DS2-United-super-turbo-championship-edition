@@ -422,6 +422,8 @@ void PadTick() {
     static bool prevAlt = false, prevFire = false, remapNow = false;
     static LONG lastFrame = -1;
     static DWORD lastAt = 0;
+    // 0.1.3.387: [Loadout] DetonatorProximityMines=0 (the Extra page): alt fire stays the game's own
+    if (!coop::native_settings::detonatorMinesOn.load(std::memory_order_relaxed)) { prevAlt = prevFire = remapNow = false; pendingGun = 0; return; }
     const uint32_t me = coop::LocalCampaignPlayer();
     uint32_t ref = 0, gun = 0, vtable = 0, controller = ~0u, dm = 0, proxy = 0, flags = 0;
     uint16_t b = 0;
@@ -452,7 +454,8 @@ void __fastcall OnAltEvent(uint32_t state, void*) {
     bool ghost = false;
     const uint32_t gun = OwnDetonator(state, ghost);
     if (ghost) { InterlockedIncrement(&altGhost); return; }   // its owner lays the mine; no mine is retired here either
-    if (!gun) { altHook.thiscall<void>(reinterpret_cast<void*>(state)); return; }
+    // 0.1.3.387: switched off on the Extra page: the game's own alt fire
+    if (!gun || !coop::native_settings::detonatorMinesOn.load(std::memory_order_relaxed)) { altHook.thiscall<void>(reinterpret_cast<void*>(state)); return; }
     uint32_t spec = 0, cost = 1, clip = 0;
     if (Read(gun + kGunSpec, &spec, 4) && spec) Read(spec + kSpecShotCost, &cost, 4);
     if (!Read(gun + kGunClip, &clip, 4) || clip < (cost ? cost : 1)) { InterlockedIncrement(&altEmpty); return; }

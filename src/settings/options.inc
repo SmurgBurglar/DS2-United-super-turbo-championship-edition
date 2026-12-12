@@ -4,7 +4,9 @@
 // longer caps or re-paces frames); Visuals gets a Refresh Rate row instead
 // (display_mode.inc) and Audio a Master Volume row.
 
-enum Setting { QuickTurn, QuickTurnButton, PromptDevice, MasterVolume, SettingCount };
+// 0.1.3.387: the Extra page's switches: Random QTEs (the grab prompt), the Rivet Gun's shotgun
+// alt fire and the Detonator's proximity-mine alt fire (extra_pages.inc).
+enum Setting { QuickTurn, QuickTurnButton, PromptDevice, MasterVolume, RandomQte, RivetShotgun, DetonatorMines, SettingCount };
 
 const char* const kDevices[] = {"Automatic", "Keyboard / Mouse", "Controller"};
 constexpr int kVolumeStep = 5;
@@ -20,8 +22,17 @@ constexpr Option kOptions[] = {
     {"Aimed Quick Turn", "Controls", "QuickTurn", 0, 4},
     {"Quick Turn Button", "Controls", "QuickTurnButton", 0, 3},
     {"UI Button Prompts", "Controls", "UIInputDevice", 0, 2},
-    {"Master Volume", "Audio", "MasterVolume", 100, 100}
+    {"Master Volume", "Audio", "MasterVolume", 100, 100},
+    {"Random QTEs", "Gameplay", "GrabPrompt", 1, 1},
+    {"Rivet Gun Shotgun", "Loadout", "RivetShotgun", 1, 1},
+    {"Detonator Proximity Mines", "Loadout", "DetonatorProximityMines", 1, 1}
 };
+static_assert(std::size(kOptions) == SettingCount);
+const char* const kOnOff[] = {"Off", "On"};
+
+// Read by the alt-fire modules (runtime_rivet_shotgun.inc, runtime_detonator_mines.inc), which
+// coop_plugin.cpp includes after this file: off leaves that alt fire as the game has it.
+std::atomic<bool> rivetShotgunOn{true}, detonatorMinesOn{true};
 
 // The game creates and owns these rows. The native formatter reads the value
 // descriptor, and the left/right handler calls the action descriptor.
@@ -53,30 +64,34 @@ void ApplyQuickTurn() {
 
 void ApplyMasterVolume(int percent, const char* why);   // master_volume.inc
 
-template<Setting setting>
-const char* __cdecl DisplayValue(void*, int, int) {
-    if constexpr (setting == QuickTurn) {
-        return settings_quick_turn::kModeLabels[values[setting]];
-    } else if constexpr (setting == QuickTurnButton) {
-        return settings_quick_turn::kTriggerLabels[values[setting]];
-    } else if constexpr (setting == MasterVolume) {
+void ApplySetting(int setting) {
+    if (setting == QuickTurn || setting == QuickTurnButton) ApplyQuickTurn();
+    else if (setting == PromptDevice) promptDevice.store(values[setting], std::memory_order_relaxed);
+    else if (setting == RandomQte) grab_prompt::enabled = values[setting] != 0;
+    else if (setting == RivetShotgun) rivetShotgunOn.store(values[setting] != 0, std::memory_order_relaxed);
+    else if (setting == DetonatorMines) detonatorMinesOn.store(values[setting] != 0, std::memory_order_relaxed);
+}
+
+const char* SettingText(int setting) {
+    switch (setting) {
+    case QuickTurn: return settings_quick_turn::kModeLabels[values[setting]];
+    case QuickTurnButton: return settings_quick_turn::kTriggerLabels[values[setting]];
+    case MasterVolume:
         std::snprintf(volumeText, sizeof(volumeText), "%02d", values[setting]);
         return volumeText;
-    } else {
-        return promptHookReady ? kDevices[values[setting]] : "Unavailable";
+    case PromptDevice: return promptHookReady ? kDevices[values[setting]] : "Unavailable";
+    default: return kOnOff[values[setting] ? 1 : 0];
     }
 }
 
-template<Setting setting>
-void __cdecl ChangeValue(void* descriptor, int, int direction) {
-    if constexpr (setting == PromptDevice) {
-        if (!promptHookReady) return;
-    }
+// Left (direction 2) or right on a setting's row; the row's value follows.
+void ChangeSetting(int setting, void* descriptor, int direction) {
+    if (setting == PromptDevice && !promptHookReady) return;
     const auto& option = kOptions[setting];
     const bool left = direction == 2;
     const int old = values[setting];
     int next;
-    if constexpr (setting == MasterVolume)
+    if (setting == MasterVolume)
         next = std::clamp(old + (left ? -kVolumeStep : kVolumeStep), 0, option.maximum);   // a slider: stops at the ends
     else
         next = (old + (left ? option.maximum : 1)) % (option.maximum + 1);
@@ -89,13 +104,18 @@ void __cdecl ChangeValue(void* descriptor, int, int direction) {
         return;
     }
     values[setting] = next;
-    if constexpr (setting == QuickTurn || setting == QuickTurnButton) ApplyQuickTurn();
-    if constexpr (setting == PromptDevice) promptDevice.store(next, std::memory_order_relaxed);
-    if constexpr (setting == MasterVolume) ApplyMasterVolume(next, "menu");
+    ApplySetting(setting);
+    if (setting == MasterVolume) ApplyMasterVolume(next, "menu");
     auto* row = reinterpret_cast<Row*>(static_cast<uint8_t*>(descriptor) - 0x28);
     row->value = next;
     gate::Event("native settings: %s=%d", option.key, saved);
 }
+
+template<Setting setting>
+const char* __cdecl DisplayValue(void*, int, int) { return SettingText(setting); }
+
+template<Setting setting>
+void __cdecl ChangeValue(void* descriptor, int, int direction) { ChangeSetting(setting, descriptor, direction); }
 
 template<Setting setting>
 void SetRow(Row& row) {
@@ -107,8 +127,9 @@ void SetRow(Row& row) {
 }
 
 using RowSetup = void (*)(Row&);
-constexpr RowSetup kControlsOptions[] = {SetRow<QuickTurn>, SetRow<QuickTurnButton>, SetRow<PromptDevice>};
 constexpr RowSetup kAudioOptions[] = {SetRow<MasterVolume>};
+
+void ReadDlc();   // extra_pages.inc
 
 void ReadOptions() {
     const int oldVolume = values[MasterVolume];
@@ -119,8 +140,9 @@ void ReadOptions() {
         else if (i == QuickTurnButton) values[i] = static_cast<int>(settings_quick_turn::ReadTrigger(value));
         else values[i] = std::clamp(value, 0, option.maximum);
     }
-    ApplyQuickTurn();
-    promptDevice.store(values[PromptDevice], std::memory_order_relaxed);
+    for (int i = 0; i < SettingCount; ++i)
+        if (i != MasterVolume && i != QuickTurnButton) ApplySetting(i);   // QuickTurn applies both
+    ReadDlc();   // extra_pages.inc: [DLC]
     if (values[MasterVolume] != oldVolume) ApplyMasterVolume(values[MasterVolume], "INI");
 }
 

@@ -2563,6 +2563,7 @@ unsigned OwnedSuits(uint32_t leader, int* out, unsigned cap) {
     auto add = [&](const uint32_t* guid) {
         const int idx = SuitOfGuid(guid);
         if (idx < 0 || coop_uniform::SuitIndex(guid) < 0 || n >= cap) return;
+        if (!native_settings::DlcSuitAllowed(guid)) return;   // 0.1.3.387: [DLC] switched off on the Extra page
         for (unsigned k = 0; k < n; ++k) if (out[k] == idx) return;
         out[n++] = idx;
     };
@@ -9511,7 +9512,9 @@ void Install(FILE* log, const std::string& ini) {
         (void)nav;   // without NavPower the bot walks the leader's trail
     }
     grab_prompt::Load(ini, log);   // 0.1.3.377: the grab prompt needs the coordinator hook with or without the bot
-    if (!pacHooked && grab_prompt::Wanted()) {
+    // 0.1.3.387: hooked whether or not GrabPrompt is on, so the Extra page's Random QTEs switch works
+    // without a restart; switched off, Handle leaves every update to the game (or the bots' escape).
+    if (!pacHooked) {
         static const unsigned char kPacUpdate[] = {0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0, 0x83, 0xEC, 0x54, 0x53, 0x56, 0x8B, 0xF1, 0x83, 0x7E, 0x74, 0x00, 0x57};
         pacHooked = hook_site::Install(log, "grab prompt PairedAttackCoordinator::Update", base + kPacUpdateRva, kPacUpdate, sizeof(kPacUpdate),
                                        reinterpret_cast<void*>(OnPacUpdate), pacUpdateHook);

@@ -486,6 +486,7 @@ void BuildSuits(uint32_t player) {
         bool registered = false;
         const bool loaded = SuitHere(bot::kSuits[i].guid, registered);
         if (!registered) continue;   // every suit the UniformManager knows; ChangeToUniform streams one in
+        if (!native_settings::DlcSuitAllowed(bot::kSuits[i].guid)) continue;   // 0.1.3.387: [DLC] (the Extra page's Weapon / Suit DLC)
         // [Shop] PatientSuit: the hospital gown (no armour, no air) only when asked for
         if (!patientSuit && bot::kSuits[i].guid[0] == 0x30C9FF4E && bot::kSuits[i].guid[1] == 0x44D00498) continue;
         Item* it = Add(Kind::Suit, i, bot::kSuits[i].name, priceSuitOf[i] ? priceSuitOf[i] : priceSuit);

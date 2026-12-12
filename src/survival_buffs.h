@@ -114,6 +114,9 @@ struct Config {
     bool versus = false;           // drops in Versus too
     bool campaign = true;          // 0.1.3.271: drops in the campaign too ([Buffs] Campaign, on by default)
     bool meleeOnly = false;        // only melee kills (a punch, a stomp, the gun's swing) drop
+    // 0.1.3.387: [Buffs] CampaignChance<weight key>, 0 to 100 in steps of 5 (the Extra page's Campaign
+    // Buffs rows): in the campaign a buff at 0 is never picked, and a picked one drops with this chance.
+    unsigned campaignChance[kBuffCount] = {100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100};
 };
 
 // A melee kill: the killing hit's attacker is a human player's own body (a punch, a stomp, a
@@ -174,6 +177,17 @@ inline Buff Pick(const Config& c, unsigned roll, unsigned allowed = (1u << kBuff
         r -= c.weights[i];
     }
     return kNone;
+}
+
+// 0.1.3.387: the campaign's per-buff chances. The buffs at 0 leave `allowed`; Lands says whether the
+// buff Pick chose drops after all (roll in [0, 100)).
+inline unsigned CampaignAllowed(const Config& c, unsigned allowed) {
+    for (unsigned i = 0; i < kBuffCount; ++i)
+        if (!c.campaignChance[i]) allowed &= ~(1u << i);
+    return allowed;
+}
+inline bool CampaignLands(const Config& c, Buff b, unsigned roll) {
+    return b != kNone && static_cast<unsigned>(b) <= kBuffCount && roll % 100u < c.campaignChance[static_cast<unsigned>(b) - 1u];
 }
 
 struct Drop {

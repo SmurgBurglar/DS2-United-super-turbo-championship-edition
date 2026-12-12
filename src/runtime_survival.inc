@@ -4263,6 +4263,7 @@ void OnKill(const Tracked& t, uint32_t now) {
     float roll = rng.Unit() * 100.0f;
     if (melee == 1 && cfg.buffs.meleeDropBoost > 1.0f) { roll /= cfg.buffs.meleeDropBoost; InterlockedIncrement(&meleeBoosted); }
     if (!survival_buffs::DropDue(cfg.buffs, roll, now, lastDropAt, static_cast<unsigned>(drops.size()))) return;
+    // 0.1.3.387: a survival wave's kill: the campaign's CampaignChance<key> does not count here
     const survival_buffs::Buff b = survival_buffs::Pick(cfg.buffs, static_cast<unsigned>(rng.Unit() * 1000000.0f), Allowed());
     if (b == survival_buffs::kNone) return;
     survival_buffs::Drop d;
@@ -4290,8 +4291,13 @@ void CampaignKill(const float* pos, uint32_t now) {
         return;
     }
     if (!survival_buffs::DropDue(cfg.buffs, rng.Unit() * 100.0f, now, lastDropAt, static_cast<unsigned>(drops.size()))) return;
-    const survival_buffs::Buff b = survival_buffs::Pick(cfg.buffs, static_cast<unsigned>(rng.Unit() * 1000000.0f), Allowed());
+    // 0.1.3.387: [Buffs] CampaignChance<key> (the Extra page): a buff at 0 is not picked, a picked one drops with its chance
+    const survival_buffs::Buff b = survival_buffs::Pick(cfg.buffs, static_cast<unsigned>(rng.Unit() * 1000000.0f), survival_buffs::CampaignAllowed(cfg.buffs, Allowed()));
     if (b == survival_buffs::kNone) return;
+    if (!survival_buffs::CampaignLands(cfg.buffs, b, static_cast<unsigned>(rng.Unit() * 100.0f))) {
+        Event("campaign: %s drawn, its CampaignChance %u%% said no: no drop", survival_buffs::Name(b), cfg.buffs.campaignChance[b - 1]);
+        return;
+    }
     survival_buffs::Drop d;
     d.id = nextId++;
     d.buff = b;

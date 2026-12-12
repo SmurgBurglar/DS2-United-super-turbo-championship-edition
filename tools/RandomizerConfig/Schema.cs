@@ -348,6 +348,10 @@ namespace DS2CoopConfig
             // 0.1.3.268 (the user: "move dlc like engineering to player stats"): [Suits] DlcLikeEngineering had no row
             add(B(Stats, "Suits", "DlcLikeEngineering", 1, "DLC suits like the Engineering Suit",
                 "The DLC and bonus suits (Arctic Security, Riot Security, Soldier, Patrol, Zealot, Shockpoint, Bloody Vintage, Forged Engineering, EarthGov Security, Heavy Duty Vintage, Hazard, Agility Advanced, Triage, Hacker) get the campaign Engineering Suit's armour and inventory size, in every mode. The campaign suits keep theirs. Works without \"Change weapon and suit stats\"."));
+            // 0.1.3.387: [DLC] <suit>, also on the game's Options > Extra > Weapon / Suit DLC page
+            foreach (var suit in new[] { "Arctic Security", "Riot Security", "Soldier", "Patrol", "Zealot", "Shockpoint", "Bloody Vintage", "Forged Engineering", "EarthGov Security", "Heavy Duty Vintage", "Hazard", "Agility Advanced", "Triage", "Hacker" })
+                add(B(Stats, "DLC", suit.Replace(" ", "") + "Suit", 1, "DLC suit available: " + suit + " Suit",
+                    "Off keeps this suit out of the survival RIG store and off the bots. The campaign's own store still sells it."));
             add(B(Stats, "PlayerStats", "Enabled", 1, "Change weapon and suit stats",
                 "Updates your guns and suit while playing. Saved changes apply live and the host's settings apply to partners in co-op.")
                 .Note("Back up your saves: if the game keeps a raised maximum in a save, a save made with a stat raised can start from the raised value. The log (plugins\\DS2Randomizer.log) shows what each gun held and every suit change.")

@@ -835,6 +835,11 @@ inline Config ParseConfig(const std::string& text) {
         static const char* const kWeightKeys[survival_buffs::kBuffCount] = {"EndlessMag", "SuperStasis", "DoublePoints", "Invulnerable", "Berserk", "HandCannon", "SuperKinesis", "PowerNodeWeight", "Chaos", "SeeNoEvil", "Repellant", "StasisCoat"};
         for (unsigned i = 0; i < survival_buffs::kBuffCount; ++i) bf.weights[i] = UnsignedOr(ini, b, kWeightKeys[i], bf.weights[i], 0, 100, c);
         bf.weights[survival_buffs::kPowerNode - 1] = 0;   // the Power Node has its own roll (PowerNodePercent)
+        for (unsigned i = 0; i < survival_buffs::kBuffCount; ++i) {   // 0.1.3.387: the campaign's chance per buff
+            if (i == survival_buffs::kPowerNode - 1) continue;
+            const std::string key = std::string("CampaignChance") + kWeightKeys[i];
+            bf.campaignChance[i] = UnsignedOr(ini, b, key.c_str(), 100, 0, 100, c) / 5u * 5u;
+        }
         bf.versus = UnsignedOr(ini, b, "Versus", 0, 0, 1, c) != 0;
         bf.campaign = UnsignedOr(ini, b, "Campaign", 1, 0, 1, c) != 0;   // 0.1.3.271
         bf.meleeOnly = UnsignedOr(ini, b, "MeleeOnly", 0, 0, 1, c) != 0;

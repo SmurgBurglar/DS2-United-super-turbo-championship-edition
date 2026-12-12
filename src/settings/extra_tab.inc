@@ -28,6 +28,7 @@ char extraTitle[16] = "EXTRA";
 
 safetyhook::InlineHook fe04LabelHook, sp19LabelHook, fe04SelectHook, sp19SelectHook;
 std::atomic<bool> extraWanted{false};
+std::atomic<bool> extraFresh{false};   // 0.1.3.387: Extra was just picked in Options: start on its main page
 bool extraInstalled = false;
 uint32_t controlsTitleOriginal = 0;
 volatile LONG extraOpens = 0, controlsOpens = 0;
@@ -78,6 +79,7 @@ bool __fastcall ExtraSelect(void* screen, void*, int row) {
     auto& hook = rows == kFe04Rows ? fe04SelectHook : sp19SelectHook;
     if (row == rows) {
         extraWanted.store(true);
+        extraFresh.store(true);
         SetExtraTitle(true);
         InterlockedIncrement(&extraOpens);
         if (settingsLog) { std::fprintf(settingsLog, "native settings: Extra opened from %s\n", rows == kFe04Rows ? "the main menu" : "the pause menu"); std::fflush(settingsLog); }

@@ -125,6 +125,7 @@ bool Unlocked(const char* key, int fallback = -1);
 unsigned SuitUnlockLevel(const uint32_t* uniform);
 bool GadgetAllowed(const char* key, const char* label);
 }
+namespace native_settings { bool DlcSuitAllowed(const uint32_t* uniform); }   // settings/extra_pages.inc: [DLC] (0.1.3.387)
 namespace mpsuit {   // runtime_coop_mpsuit.inc
 bool Wanted();
 bool KeepRecord(const uint32_t* guid);
@@ -4165,6 +4166,7 @@ volatile LONG connectNoticesSkipped = 0;
 
 void Poll() {
     const bool newSettings = native_settings::ReloadOptions(GetTickCount());
+    native_settings::ExtraTick(GetTickCount());   // 0.1.3.387: Enter / A, X and the seed's typing on the Extra page
     if (!installed || faulted) return;
     if (newSettings) {
         const auto& ini = native_settings::unitedPath;

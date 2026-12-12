@@ -884,6 +884,13 @@ namespace DS2CoopConfig
             add(C(Curses, "Curses", "CampaignPercent", 25, 1, 100, "Campaign: share of enemies (%)", "The share of the enemies the campaign curse acts on."));
             add(B(Curses, "Curses", "CampaignPermanent", 0, "Campaign: curses can become permanent", "On: a campaign curse that came often enough stays on, as in survival. Off: never permanent."));
             add(B(Curses, "Buffs", "Campaign", 1, "Power-ups drop in the campaign", "An enemy that dies in a story level may leave a power-up, by the same chances as in a survival wave."));
+            // 0.1.3.387: the campaign's chance per curse and per power-up (also on the game's Options > Extra page)
+            foreach (var curse in new[] { "Frail", "ThickSkin", "Drought", "Poverty", "StasisJam", "Phantom", "Miasma", "Regeneration" })
+                add(C(Curses, "Curses", "CampaignChance" + curse, 100, 0, 100, "Campaign chance: " + curse + " (%)",
+                    "In the campaign, when this curse is drawn it comes with this chance; otherwise that turn has no curse. 100 = always, 0 = never. Steps of 5."));
+            foreach (var buff in new[] { "EndlessMag", "SuperStasis", "DoublePoints", "Invulnerable", "Berserk", "HandCannon", "SuperKinesis", "Chaos", "SeeNoEvil", "Repellant", "StasisCoat" })
+                add(C(Curses, "Buffs", "CampaignChance" + buff, 100, 0, 100, "Campaign chance: " + buff + " (%)",
+                    "In the campaign, when this power-up is picked it drops with this chance; otherwise nothing drops. 100 = always, 0 = never. Steps of 5."));
             add(C(Curses, "Curses", "Frail", 1, 0, 100, "Frail (weight)", "How often this curse comes against the others. 0 = never. The players take more damage."));
             add(C(Curses, "Curses", "ThickSkin", 1, 0, 100, "Thick Skin (weight)", "How often this curse comes against the others. 0 = never. The enemies take less damage."));
             add(C(Curses, "Curses", "Drought", 1, 0, 100, "Drought (weight)", "How often this curse comes against the others. 0 = never. No power-ups drop."));
@@ -1015,6 +1022,10 @@ namespace DS2CoopConfig
                 "Hold the Rivet Gun's trigger and it keeps firing. Only while the gun is in hand; Super Kinesis' carry still wins. In single-player story it is the Rivet Gun bench's Special upgrade (fill that cell first); elsewhere this setting alone drives it."));
             add(C(Multiplayer, "Loadout", "RivetFullAutoMs", 120, 60, 400, "Rivet full-auto rate (ms)",
                 "How often a fresh press is made while the trigger is held. Lower fires faster."));
+            add(B(Multiplayer, "Loadout", "RivetShotgun", 1, "Rivet Gun shotgun alt fire",
+                "Hold alt fire while aiming the Rivet Gun to charge a shotgun burst. Off: alt fire sets off the stuck rivets as in the game. Also on the game's Options > Extra page."));
+            add(B(Multiplayer, "Loadout", "DetonatorProximityMines", 1, "Detonator proximity mines",
+                "Alt fire with the Detonator lays a proximity mine. Off: the game's own alt fire. Also on the game's Options > Extra page."));
             add(B(Multiplayer, "Loadout", "LineGunMineLasers", 1, "Line Gun mine lasers",
                 "With the Line Gun bench's new Special upgrade filled, glowing dots link each placed Line Gun mine to its nearest other mine. The first run learns which game object a placed mine is (plugins\\DS2LineGunMine.txt); watch the log for \"linegun:\"."));
             add(B(Multiplayer, "Loadout", "LineGunVacuum", 1, "Line Gun mine: vacuum pull animation",

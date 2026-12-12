@@ -100,6 +100,14 @@ void PadTick() {
     static bool blankAlt = false, pressFire = false, prevFire = false;
     static LONG lastFrame = -1;
     static DWORD lastAt = 0;
+    // 0.1.3.387: [Loadout] RivetShotgun=0 (the Extra page): alt fire stays the game's own (the rivets go off)
+    if (!coop::native_settings::rivetShotgunOn.load(std::memory_order_relaxed)) {
+        charging = cancelled = blankAlt = pressFire = prevFire = false;
+        injectFrames = 0;
+        pendingGun = 0;
+        DamageClose();
+        return;
+    }
     uint32_t slot = 0;
     const uint32_t gun = OwnRivetGun(slot);
     uint16_t b = 0;

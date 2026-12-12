@@ -2,6 +2,8 @@
 #include "viewport.h"
 
 namespace gamemode::native { bool SettingsMenuExpanded(); bool SettingsArchivesReady(); }
+namespace grab_prompt { extern bool enabled; }
+namespace suitstats { extern std::atomic<bool> enabled; }   // runtime_coop_suitstats.inc: [Suits] DlcLikeEngineering (the DLC page's top row)   // runtime_grab_prompt.inc: [Gameplay] GrabPrompt (the Extra page's Random QTEs)
 
 namespace native_settings {
 #include "options.inc"
@@ -114,12 +116,15 @@ void __fastcall UpdateRow(void* iterator, void*, int logical, int force) {
 #include "display_mode.inc"
 #include "master_volume.inc"
 
+int SkipLocked(uintptr_t iterator, int logical, int count);   // extra_pages.inc
+
 int __fastcall SelectRow(void* iterator, void*, int logical) {
     const uintptr_t address = reinterpret_cast<uintptr_t>(iterator);
     const auto before = WindowFor(address);
     if (!before.size) return selectRowHook.thiscall<int>(iterator, logical);
     const auto& rows = *reinterpret_cast<const RowList*>(address - kIteratorOffset + kRowListOffset);
     if (logical < 0 || logical >= rows.count) return 1;
+    logical = SkipLocked(address, logical, rows.count);   // 0.1.3.387: the Extra page's locked row is stepped over
     // Keep the engine's selection and handlers on logical row indices. The
     // fixed renderer maps the labels and highlight to physical movie clips.
     using FixedSelect = void (__thiscall*)(void*, int);
@@ -191,8 +196,8 @@ void RotateRows(Row* rows, int first, int last, int k) {
     const int n = last - first + 1;
     k %= n;
     if (k <= 0) return;
-    alignas(Row) unsigned char held[sizeof(Row) * 12];
-    if (k > 12) return;
+    alignas(Row) unsigned char held[sizeof(Row) * 32];   // 0.1.3.387: the Extra page moves 20 rows
+    if (k > 32) return;
     std::memcpy(held, rows + last - k + 1, sizeof(Row) * k);
     std::memmove(rows + first + k, rows + first, sizeof(Row) * (n - k));
     std::memcpy(rows + first, held, sizeof(Row) * k);
@@ -232,25 +237,21 @@ void __fastcall BuildVisuals(void* screen, void*) {
 }
 
 #include "extra_tab.inc"
-
-bool IsUnitedRow(const Row& row) {
-    for (const auto& option : kOptions)
-        if (row.label == option.label) return true;
-    return false;
-}
+#include "extra_pages.inc"   // 0.1.3.387: the Extra page's rows, its sub pages and IsUnitedRow
 
 // 0.1.3.375: the Controls page is the game's own 8 rows again. Opened as the
-// Extra page (extra_tab.inc) it shows only United's three rows: they are added
-// as rows 9-11, moved to the front, and the list is cut to three. A rebuild
-// first puts everything back where the game builds it.
+// Extra page (extra_tab.inc) it shows only United's rows: they are added after
+// the game's 8, moved to the front, and the list is cut to the page's own rows.
+// A rebuild first puts everything back where the game builds it.
+// 0.1.3.387: always kExtraSlots rows (extra_pages.inc); the page shown fills the first ones.
 void __fastcall BuildControls(void* screen, void*) {
-    constexpr int expanded = kControlsRows + static_cast<int>(std::size(kControlsOptions));
-    constexpr int added = static_cast<int>(std::size(kControlsOptions));
+    constexpr int added = kExtraSlots;
+    constexpr int expanded = kControlsRows + added;
     const bool isControls = VisibleSlots(reinterpret_cast<uintptr_t>(screen)) == kControlsRows;
     if (isControls) {
         auto& list = ListOf(screen);
         if (list.rows && list.capacity >= expanded && IsUnitedRow(list.rows[0])) {
-            RotateRows(list.rows, 0, expanded - 1, expanded - added);   // left by three
+            RotateRows(list.rows, 0, expanded - 1, expanded - added);   // the game's rows back to the front
             list.count = list.navigationCount = expanded;
         }
         if (list.rows && list.count == expanded && !IsUnitedRow(list.rows[0]))
@@ -258,6 +259,7 @@ void __fastcall BuildControls(void* screen, void*) {
     }
     controlsBuilder.thiscall<void>(screen);
     const bool extra = extraWanted.load();
+    if (isControls && (!extra || extraScreen == reinterpret_cast<uintptr_t>(screen))) extraScreen = 0;
     if (!isControls || !extra) {
         static bool logged = false;
         if (isControls && !logged && settingsLog) {
@@ -267,13 +269,16 @@ void __fastcall BuildControls(void* screen, void*) {
         }
         return;
     }
-    if (auto* rows = ExtensionRows(screen, kControlsRows, added)) {
-        for (int i = 0; i < added; ++i) kControlsOptions[i](rows[i]);
+    if (ExtensionRows(screen, kControlsRows, added)) {
         auto& list = ListOf(screen);
-        RotateRows(list.rows, 0, expanded - 1, added);
-        list.count = list.navigationCount = added;
+        RotateRows(list.rows, 0, expanded - 1, added);   // United's rows to the front
+        if (extraFresh.exchange(false)) extraPage = Page::Main;   // opened from Options: the main page
+        FillItems(extraPage);
+        for (int i = 0; i < added; ++i) SetSlotRow(list.rows[i], i);
+        list.count = list.navigationCount = itemCount;
+        extraScreen = reinterpret_cast<uintptr_t>(screen);
         if (settingsLog) {
-            std::fprintf(settingsLog, "native settings: Extra: Controls screen showing United's %d rows\n", added);
+            std::fprintf(settingsLog, "native settings: Extra: Controls screen showing United's page %d (%d rows)\n", static_cast<int>(extraPage), itemCount);
             std::fflush(settingsLog);
         }
     }
@@ -333,6 +338,7 @@ void PatchAimingDefault(FILE* log) {
 void Install(FILE* log, const std::string& ini) {
     settingsLog = log;
     LoadOptions(ini);
+    InitExtraPages();   // 0.1.3.387: the files the Extra page's sub pages write, [DLC]
     PatchAimingDefault(log);
     InstallExtraTab(log);
 
@@ -351,7 +357,7 @@ void Install(FILE* log, const std::string& ini) {
                            kVisualsBuild, sizeof(kVisualsBuild), reinterpret_cast<void*>(BuildVisuals), visualsBuilder);
     }
     if (hook_site::InstallMid(log, "native settings Controls capacity", base + 0xCF096F,
-                              kControlsReserve, sizeof(kControlsReserve), ReserveRows<kControlsRows, std::size(kControlsOptions)>, controlsAllocation)) {
+                              kControlsReserve, sizeof(kControlsReserve), ReserveRows<kControlsRows, kExtraSlots>, controlsAllocation)) {
         hook_site::Install(log, "native settings Controls rows", base + 0xCD6BC0,
                            kControlsBuild, sizeof(kControlsBuild), reinterpret_cast<void*>(BuildControls), controlsBuilder);
     }

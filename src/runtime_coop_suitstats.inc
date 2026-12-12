@@ -11,7 +11,8 @@
 // DS2Profile.ini [Suits] for the next game start. Unknown: nothing is changed, and the log says so.
 // The game never lowers the inventory: a save that wore a bigger suit keeps its slots.
 namespace suitstats {
-bool enabled = true, installed = false;
+std::atomic<bool> enabled{true};   // 0.1.3.387: also switched live from the Extra page's DLC list (settings/extra_pages.inc)
+bool installed = false;
 safetyhook::MidHook storeHook;
 constexpr uint32_t kStoreRva = 0xAB4F3B, kUniformData = 0xC, kUniformGuid = 0x24, kSlots = 0x2F0, kArmour = 0x2F4;
 // mov [esi+1688h],edi / mov eax,[edi+0Ch] / add eax,398h
@@ -128,10 +129,12 @@ void OnStore(safetyhook::Context& ctx) {
 }
 void Install(FILE* log, const std::string& ini) {
     enabled = GetPrivateProfileIntA("Suits", "DlcLikeEngineering", 1, ini.c_str()) != 0;
-    if (!enabled) { std::fprintf(log, "suits: DLC suits keep their own armour and inventory ([Suits] DlcLikeEngineering=0)\n"); return; }
+    // 0.1.3.387: the hook goes in whatever the setting says, so the Extra page can switch it on and off
+    // while the game runs (OnStore does nothing while it is off).
     installed = hook_site::InstallMid(log, "suits store of the worn suit", base + kStoreRva, kStore, sizeof(kStore), OnStore, storeHook);
-    std::fprintf(log, "suits: DLC suits get the Engineering Suit's armour and inventory: %s (%d suits)\n", installed ? "on" : "OFF (the suit change did not verify)",
-                 coop_suit_stats::kDlcCount);
+    if (!installed) std::fprintf(log, "suits: DLC suits keep their own armour and inventory: the suit change did not verify\n");
+    else if (!enabled) std::fprintf(log, "suits: DLC suits keep their own armour and inventory ([Suits] DlcLikeEngineering=0; the Extra page can switch it on)\n");
+    else std::fprintf(log, "suits: DLC suits get the Engineering Suit's armour and inventory: on (%d suits)\n", coop_suit_stats::kDlcCount);
 }
 void WriteDiagnostics(FILE* log) {
     if (!installed) return;

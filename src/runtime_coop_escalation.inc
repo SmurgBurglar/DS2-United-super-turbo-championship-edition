@@ -122,6 +122,15 @@ namespace campaigncurse {
 bool enabled = true, permanent = false;
 unsigned minutes = 5, percent = 25, permFrom = 5, permStart = 5, permStep = 5, permCap = 50;
 unsigned weights[14]{};
+// 0.1.3.387 (the user: "a submenu for each curses and buffs to individualy set the likelyhood in
+// campaign from 100% to 0% in incraments of 5"): [Curses] CampaignChance<Key>, 0 to 100 in steps of
+// 5, set on the Extra page's Campaign Curses rows (extra_pages.inc). A turn draws its curse by the
+// [Curses] weights as before (curses at 0 left out), then that curse comes with this chance; when
+// it does not, the turn has no curse (the permanent ones stay). 100 is the old behaviour.
+constexpr const char* kKeys[14] = {"", "Frail", "ThickSkin", "Drought", "Poverty", "StasisJam", "Horde", "Phantom", "Twitchy", "PlayTime", "Pop", "Hunted", "Miasma", "Regeneration"};
+volatile LONG chance[14] = {100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100};
+unsigned ChanceOf(int c) { return c > 0 && c < 14 ? static_cast<unsigned>(InterlockedCompareExchange(&chance[c], 0, 0)) : 0u; }
+void SetChance(int c, unsigned pct) { if (c > 0 && c < 14) InterlockedExchange(&chance[c], static_cast<LONG>(pct > 100 ? 100 : pct / 5 * 5)); }
 LONG frail = 200, thick = 50, jam = 25;
 volatile LONG storyNow = 0;   // buffs::campaigndeaths::Tick: a story level runs (not the main menu)
 // the state: [c] curse c's share now, [14] the curse of this turn, [15] the turn's number (the picks' seed)
@@ -154,8 +163,12 @@ void ReadSettings(const std::string& file) {
     permStart = num("PermanentStartPercent", 5, 1, 100);
     permStep = num("PermanentStepPercent", 5, 0, 100);
     permCap = num("PermanentCapPercent", 50, 1, 100);
-    static const char* const kKeys[14] = {"", "Frail", "ThickSkin", "Drought", "Poverty", "StasisJam", "Horde", "Phantom", "Twitchy", "PlayTime", "Pop", "Hunted", "Miasma", "Regeneration"};
     for (int c = 1; c < 14; ++c) weights[c] = Fits(c) ? num(kKeys[c], c == survival_curses::kMiasma ? 0 : 1, 0, 100) : 0;
+    for (int c = 1; c < 14; ++c) {
+        char key[40];
+        std::snprintf(key, sizeof(key), "CampaignChance%s", kKeys[c]);
+        SetChance(c, Fits(c) ? num(key, 100, 0, 100) : 100);
+    }
     frail = static_cast<LONG>(num("FrailDamage", 200, 100, 1000));
     thick = static_cast<LONG>(num("ThickSkinDamage", 50, 5, 100));
     jam = static_cast<LONG>(num("StasisJamPercent", 25, 0, 100));
@@ -221,9 +234,12 @@ void Tick(DWORD now) {
     if (!switchAt || now - switchAt >= minutes * 60000u) {
         switchAt = now | 1;
         if (!rng) rng = (GetTickCount() * 2654435761u) | 1;
-        // another curse than the last one, if another one has a weight
+        // another curse than the last one, if another one has a weight; 0.1.3.387: a curse whose
+        // campaign chance is 0 is left out
+        unsigned w[14]{};
+        for (int c = 1; c < 14; ++c) w[c] = ChanceOf(c) ? weights[c] : 0u;
         unsigned others = 0, all = 0;
-        for (int c = 1; c < 14; ++c) { all += weights[c]; if (c != chosen[14]) others += weights[c]; }
+        for (int c = 1; c < 14; ++c) { all += w[c]; if (c != chosen[14]) others += w[c]; }
         const bool skipLast = others > 0;
         const unsigned total = skipLast ? others : all;
         int pick = 0;
@@ -231,8 +247,23 @@ void Tick(DWORD now) {
             rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
             unsigned r = rng % total;
             for (int c = 1; c < 14 && !pick; ++c) {
-                if ((skipLast && c == chosen[14]) || !weights[c]) continue;
-                if (r < weights[c]) pick = c; else r -= weights[c];
+                if ((skipLast && c == chosen[14]) || !w[c]) continue;
+                if (r < w[c]) pick = c; else r -= w[c];
+            }
+        }
+        bool missed = false;
+        if (pick) {   // 0.1.3.387: then its campaign chance
+            rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+            if (rng % 100u >= ChanceOf(pick)) {
+                missed = true;
+                gate::Event("campaign curse: turn %ld: %s drawn, its CampaignChance %u%% said no: no curse this turn", chosen[15] + 1,
+                            survival_curses::Name(pick), ChanceOf(pick));
+                LONG s[16]{};
+                for (int c = 1; c < 14; ++c)
+                    if (permanent && times[c] >= permFrom) s[c] = static_cast<LONG>(std::min(permCap, permStart + permStep * (times[c] - permFrom)));
+                s[15] = chosen[15] + 1;
+                std::memcpy(chosen, s, sizeof(chosen));
+                pick = 0;
             }
         }
         if (pick) {
@@ -245,9 +276,9 @@ void Tick(DWORD now) {
             s[15] = chosen[15] + 1;
             std::memcpy(chosen, s, sizeof(chosen));
             InterlockedIncrement(&turns);
-        } else if (!total) {
+        } else if (!total && !missed) {
             static bool told = false;
-            if (!told) { told = true; gate::Event("campaign curse: no curse that fits the campaign has a weight in [Curses]: none"); }
+            if (!told) { told = true; gate::Event("campaign curse: no curse that fits the campaign has a weight in [Curses] (or every one's CampaignChance is 0): none"); }
         }
     }
     Publish(chosen);
