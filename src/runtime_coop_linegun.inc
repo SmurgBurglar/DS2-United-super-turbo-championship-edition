@@ -958,6 +958,7 @@ constexpr uint32_t kLo = 0x2F0, kHi = 0x460, kWords = (kHi - kLo) / 4;
 uint32_t good[kWords], gun = 0;
 bool haveGood = false, wasFire = false;
 DWORD pressAt = 0, lastShootAt = 0;
+int clipAtPress = -1; DWORD completedAt = 0;   // 0.1.3.397: the clip at the press; when the reload finished under a held press
 int clipBefore = 0;
 uint32_t firedBefore = 0;
 volatile LONG shoots = 0, blades = 0, noBlade = 0, noAmmo = 0, jams = 0, fixes = 0;
@@ -1027,11 +1028,35 @@ void Tick(DWORD now) {
     if (!Read(me + 0x41C, &controller, 4) || controller >= 16 || !Read(base + bot::kDeviceManagerRva, &dm, 4) || !dm ||
         !Read(dm + bot::kPadBase + controller * bot::kPadSize + 0x10, &b, 2)) return;
     const bool fire = (b & bot::kFire) != 0, aim = (b & bot::kAim) != 0;
-    if (fire && !wasFire && aim && !pressAt) { pressAt = now; pressShoots = 0; }
+    if (fire && !wasFire && aim) {   // 0.1.3.397: a new press takes over a pending one; the clip at the press splits the two stories below
+        pressAt = now; pressShoots = 0; completedAt = 0;
+        clipAtPress = -1;
+        Read(g + 0x39C, &clipAtPress, 4);
+    }
     if (fire && !wasFire && aim) laserdiag::firewin::Open(now);   // 0.1.3.382
     wasFire = fire;
     if (!pressAt) return;
     if (pressShoots) { pressAt = 0; return; }   // Gun::Shoot ran for this press (its own line says what it made)
+    // 0.1.3.397: a press that fell inside an automatic reload is its own story (the user: held fire
+    // during a reload fires when the reload finishes). The game owes nothing until the clip is back;
+    // a release before the refill is no press at all (the 21:47:06 verdict was one of those), and a
+    // completion shot the game swallows is fired by the mod 150 ms after the refill.
+    if (clipAtPress <= 0) {
+        int clip = 0;
+        if (!Read(g + 0x39C, &clip, 4)) return;
+        if (clip <= 0) {
+            if (!fire || now - pressAt > 10000) pressAt = 0;   // released mid-reload, or too old to be anybody's
+            return;
+        }
+        if (!fire) { pressAt = 0; return; }                    // let go after the refill: nothing was owed
+        if (!completedAt) completedAt = now;                   // the reload finished under a held press
+        if (now - completedAt < 150) return;                   // the game's own completion shot gets its moment
+        if (CallFixShoot(g)) {
+            pressAt = 0;
+            Line("jam fix: fire was held through the auto-reload and the game ran no Gun::Shoot when it finished - the mod called Gun::Shoot itself (fix #%u)", (unsigned)InterlockedIncrement(&fixes));
+        }
+        return;
+    }
     // 0.1.3.396: the jam fix. The game plays the firing animation and never calls Gun::Shoot (the
     // 12.12 logs: item state 7 runs 766-953 ms, no blade, clip untouched). At jamFixMs after the
     // press - default 2500, the same moment the verdict below would fire - the mod calls Gun::Shoot

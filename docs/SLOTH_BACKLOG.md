@@ -206,12 +206,15 @@ real definition stays at ~308. Line Gun mine pull and Repellant's repel behave e
 only makes 0.1.3.352's change compile again.
 
 ## 22. Line Gun: the firing animation plays but no projectile is fired (base-game bug; the user, 2026-12-12)
-STATUS: CURED mod-side in 0.1.3.396; the game's own bug stays. Confirmed from the 12.12 session logs
-(they rotate on every start; the line numbers below are as of 13.12): the session of 21:40-21:47
-(now prev3.log) lines 15233-15496 caught the 21:47:06 press with the clip at 5/5 right after an
-auto-reload, and the session of 21:53-22:56 (now prev2.log) lines 87029-87219 caught the 22:41:23
-press with the clip at 6/7 and NO reload near it - so a reload is not the trigger. In both, the
-item state machine enters the firing state (state 7, the animation runs 766-953 ms) but Gun::Shoot
+STATUS: CURED mod-side in 0.1.3.396, the held-fire-through-reload case in 0.1.3.397; the game's own
+bugs stay. Confirmed from the 12.12 session logs (they rotate on every start; the line numbers below
+are as of 13.12): the hard evidence is the session of 21:53-22:56 (now prev2.log) lines 87029-87219,
+the 22:41:23 press with the clip at 6/7, NO reload near it and a fresh tap while aiming. The 21:47:06
+"jam?" (session of 21:40-21:47, now prev3.log, lines 15233-15496) is NOT evidence: that press fell
+inside the automatic reload and the pad trace shows fire released before the clip refilled, and the
+user's mechanic - held fire during a reload fires when the reload finishes - means no shot was owed
+there; 0.1.3.397 stops counting such presses. In the 22:41 capture the
+item state machine enters the firing state (state 7, the animation runs 766 ms) but Gun::Shoot
 (0xDC7D30) is never called: no blade, clip untouched. The pad traces show the fire input reaching
 the game untouched (0500 = aim+fire) and the aim machine polled every frame, so it is not the
 input; every Gun::Shoot that ran in any session produced a blade and spent ammo (zero "shoot: no
@@ -222,7 +225,13 @@ LineGunJamFixMs ([Loadout], default 2500 = the old verdict moment, 0 = diagnosti
 press with clip > 0 and no Gun::Shoot, the mod calls Gun::Shoot itself. Every such call is logged
 ("jam fix: ... the mod called Gun::Shoot itself") and the shot then runs through the game's own
 hook, so it gets its usual "shoot:" line as well. A lower window risks double-firing: a legitimate
-slow refire once came 1.3-2 s after the press.
+slow refire once came 1.3-2 s after the press (most likely exactly this reload-completion shot).
+
+0.1.3.397 enforces the user's mechanic: a press that fell inside an automatic reload (clip 0 at the
+press) no longer counts toward the verdict or the 0.1.3.396 fix; when the clip is back with fire
+still held and no Gun::Shoot within 150 ms of the refill, the mod fires the shot itself ("jam fix:
+fire was held through the auto-reload..."); a release before the refill cancels the pending press,
+and a new press takes over any pending one and records the clip at the press.
 
 ---
 
