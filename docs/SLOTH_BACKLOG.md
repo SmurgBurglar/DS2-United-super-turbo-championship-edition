@@ -205,6 +205,25 @@ why the last install stayed on 0.1.3.351. Fix: an extern bool pull; forward decl
 real definition stays at ~308. Line Gun mine pull and Repellant's repel behave exactly as before - this
 only makes 0.1.3.352's change compile again.
 
+## 22. Line Gun: the firing animation plays but no projectile is fired (base-game bug; the user, 2026-12-12)
+STATUS: CURED mod-side in 0.1.3.396; the game's own bug stays. Confirmed from the 12.12 session logs
+(they rotate on every start; the line numbers below are as of 13.12): the session of 21:40-21:47
+(now prev3.log) lines 15233-15496 caught the 21:47:06 press with the clip at 5/5 right after an
+auto-reload, and the session of 21:53-22:56 (now prev2.log) lines 87029-87219 caught the 22:41:23
+press with the clip at 6/7 and NO reload near it - so a reload is not the trigger. In both, the
+item state machine enters the firing state (state 7, the animation runs 766-953 ms) but Gun::Shoot
+(0xDC7D30) is never called: no blade, clip untouched. The pad traces show the fire input reaching
+the game untouched (0500 = aim+fire) and the aim machine polled every frame, so it is not the
+input; every Gun::Shoot that ran in any session produced a blade and spent ammo (zero "shoot: no
+blade" lines), so it is not the projectile code either - the decision branch inside the Line Gun's
+item state machine skips the shot while still playing its animation. The user edited a Line Gun ini
+setting a minute before the 22:41 jam and confirmed it unrelated. Cure (0.1.3.396): at
+LineGunJamFixMs ([Loadout], default 2500 = the old verdict moment, 0 = diagnostics only) after a
+press with clip > 0 and no Gun::Shoot, the mod calls Gun::Shoot itself. Every such call is logged
+("jam fix: ... the mod called Gun::Shoot itself") and the shot then runs through the game's own
+hook, so it gets its usual "shoot:" line as well. A lower window risks double-firing: a legitimate
+slow refire once came 1.3-2 s after the press.
+
 ---
 
 ### Suggested order of implementation (each = one version bump + typecheck + test + push)

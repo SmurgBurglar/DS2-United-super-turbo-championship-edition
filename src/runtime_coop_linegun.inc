@@ -418,6 +418,7 @@ bool vacuum = true;        // 0.1.3.359: [Loadout] LineGunVacuum, the vacuum pul
 DWORD vacuumMs = 4000;     // 0.1.3.359: [Loadout] LineGunVacuumMs
 bool pullItems = true;     // 0.1.3.363: [Loadout] LineGunPullItems, PullItem below
 DWORD pullMs = 400, pullAt = 0;
+DWORD jamFixMs = 2500;    // 0.1.3.396: [Loadout] LineGunJamFixMs - fire the shot the game skips (0 = diagnostics only)
 volatile LONG pullLines = 0;
 DWORD dragAt = 0;                 // 0.1.3.349: the drag's own 20 Hz gate
 volatile LONG dragLines = 0;
@@ -538,6 +539,8 @@ void Install(const std::string& ini) {
         pullDamage = std::isfinite(pd) && pd >= 0.0f ? (pd > 500.0f ? 500.0f : pd) : 0.0f;
         const int pms = GetPrivateProfileIntA("Loadout", "LineGunPullMs", 400, ini.c_str());
         pullMs = static_cast<DWORD>(pms < 100 ? 100 : (pms > 5000 ? 5000 : pms));
+        const int jms = GetPrivateProfileIntA("Loadout", "LineGunJamFixMs", 2500, ini.c_str());
+        jamFixMs = static_cast<DWORD>(jms < 0 ? 0 : (jms > 10000 ? 10000 : jms));
         if (pull) Line("pull: the mines drag within %.1f m at %.1f m/s (force %.0f), the hit every %u ms (damage %.0f)", pullRadius, pullForce * 0.25f, pullForce, pullMs, pullDamage);
     }
     if (!enabled) return;
@@ -957,7 +960,7 @@ bool haveGood = false, wasFire = false;
 DWORD pressAt = 0, lastShootAt = 0;
 int clipBefore = 0;
 uint32_t firedBefore = 0;
-volatile LONG shoots = 0, blades = 0, noBlade = 0, noAmmo = 0, jams = 0;
+volatile LONG shoots = 0, blades = 0, noBlade = 0, noAmmo = 0, jams = 0, fixes = 0;
 LONG pressShoots = 0;
 unsigned lines = 0, shootLines = 0;
 void Diff(const uint32_t* now, char* out, size_t size) {
@@ -1004,6 +1007,15 @@ void ShootWatch(uint32_t g, bool after) {
     }
     if (blade && readWords) { std::memcpy(good, words, sizeof(good)); haveGood = true; }
 }
+// 0.1.3.396: Gun::Shoot (0x00DC7D30) on the Line Gun in his hands, game thread. The inline hook sits
+// at the entry, so the call runs OnShoot -> ShootWatch like any shot of the game's: the shot gets its
+// own "shoot:" line, and the jam fix's line says the mod asked for it.
+bool CallFixShoot(uint32_t g) {
+    __try {
+        reinterpret_cast<void(__thiscall*)(void*, int)>(base + 0x9C7D30)(reinterpret_cast<void*>(g), 0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
 void Tick(DWORD now) {
     const uint32_t me = inLevel ? LocalCampaignPlayer() : 0;
     uint32_t ref = 0;
@@ -1020,6 +1032,22 @@ void Tick(DWORD now) {
     wasFire = fire;
     if (!pressAt) return;
     if (pressShoots) { pressAt = 0; return; }   // Gun::Shoot ran for this press (its own line says what it made)
+    // 0.1.3.396: the jam fix. The game plays the firing animation and never calls Gun::Shoot (the
+    // 12.12 logs: item state 7 runs 766-953 ms, no blade, clip untouched). At jamFixMs after the
+    // press - default 2500, the same moment the verdict below would fire - the mod calls Gun::Shoot
+    // itself; the shot then runs through the game's own hook. Lower it with care: a legitimate slow
+    // refire once came 1.3-2 s after the press, and a fix that beats the game's own late shot
+    // would fire the gun twice.
+    if (jamFixMs && now - pressAt >= jamFixMs) {
+        int clip = 0;
+        if (Read(g + 0x39C, &clip, 4) && clip > 0 && CallFixShoot(g)) {
+            const DWORD pressed = pressAt;
+            pressAt = 0;
+            InterlockedIncrement(&fixes);
+            Line("jam fix: a press %u ms ago with clip %d ran no Gun::Shoot - the mod called Gun::Shoot itself (fix #%u)", (unsigned)(now - pressed), clip, (unsigned)fixes);
+            return;
+        }
+    }
     if (now - pressAt < 2500) return;
     pressAt = 0;
     int clip = 0, cap = 0;
