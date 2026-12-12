@@ -33,6 +33,9 @@ constexpr LONG kFrame = WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX
 bool ApplyBorderless(const char* why) {
     HWND hwnd = GameWindow();
     if (!hwnd) return false;
+    // 0.1.3.400: a minimized game, or one in the background, is left alone: the once-a-second
+    // keep would otherwise bring a minimized window back up and on top every second.
+    if (IsIconic(hwnd) || (std::strcmp(why, "kept") == 0 && GetForegroundWindow() != hwnd)) return false;
     const LONG style = GetWindowLongA(hwnd, GWL_STYLE);
     MONITORINFO monitor{sizeof(monitor)};
     if (!GetMonitorInfoA(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor)) return false;
