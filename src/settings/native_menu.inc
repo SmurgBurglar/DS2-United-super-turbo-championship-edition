@@ -13,6 +13,22 @@ constexpr int kVisualsAdded = 2;   // Refresh Rate, Aspect Ratio (display_mode.i
 // tools/build_settings_menus.py. 0.1.3.375: the Controls movie is stock again (its
 // United rows moved to the Extra page, extra_tab.inc).
 constexpr int kVisualsMovieExtra = 2, kControlsMovieExtra = 0;
+// 0.1.3.399 (the user, 12.12.: Fullscreen's and Graphic Quality's switches "broken and not
+// centered on the right", Quick Turn, Quick Turn Button and UI Button Prompts back on Controls):
+// the movies of layout v4 (tools/build_settings_menus.py, "settings-rows-v4" in
+// randomizer\ds2settings2_extra.ok) put Visuals' two added clips under Resolution and give
+// Controls three clips above Change Controls. Visuals' m4/m5 and Controls' m7 are the game's
+// button clips (no value field); in the v3 layout Fullscreen and Graphic Quality landed on m4/m5
+// and had their value folded into the label. With v4 each row on screen has its own clip:
+// kVisualsClips / kControlsClips give the clip of each row position.
+constexpr int kControlsAdded = 3;   // Aimed Quick Turn, Quick Turn Button, UI Button Prompts
+constexpr int kControlsRebindRow = 7;   // "$UIMenu_Control_Rebind_lc" (Change Controls), the game's last row
+constexpr uintptr_t kRebindLabel = 0x1779600;
+constexpr int kVisualsClips[kVisualsRows + kVisualsMovieExtra] = {0, 7, 8, 1, 2, 3, 4, 5, 6};
+constexpr int kControlsClips[kControlsRows + kControlsAdded] = {0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 7};
+bool movieV4 = false;            // the ok file names layout v4
+bool controlsRowsAdded = false;  // v4 and the expanded streams: the three rows are on Controls, not on Extra
+bool controlsRebindMoved = false;   // Change Controls was found and moved under the added rows
 constexpr uintptr_t kIteratorOffset = 0x5C;
 constexpr uintptr_t kScreenNameOffset = 0x1A2;
 constexpr uintptr_t kRowListOffset = 0x220;
@@ -49,14 +65,34 @@ int VisibleSlots(uintptr_t screen) {
     return 0;
 }
 
+bool ExtraScreenShown(uintptr_t screen);   // extra_pages.inc
+int ControlsMovieExtra() { return movieV4 ? kControlsAdded : kControlsMovieExtra; }
+// The movie clip that shows row position `slot` of the window, and back.
+bool ClipsMoved() { return movieV4 && gamemode::native::SettingsMenuExpanded(); }
+int ClipOf(int stock, int slot) {
+    if (slot < 0 || !ClipsMoved()) return slot;
+    if (stock == kVisualsRows && slot < static_cast<int>(std::size(kVisualsClips))) return kVisualsClips[slot];
+    if (stock == kControlsRows && slot < static_cast<int>(std::size(kControlsClips))) return kControlsClips[slot];
+    return slot;
+}
+int SlotOf(int stock, int clip) {
+    if (clip < 0 || !ClipsMoved()) return clip;
+    for (int slot = 0; slot < kControlsRows + kControlsAdded; ++slot)
+        if (ClipOf(stock, slot) == clip) return slot;
+    return clip;
+}
+
 settings_viewport::Window WindowFor(uintptr_t iterator) {
     const uintptr_t screen = iterator - kIteratorOffset;
     const int stock = viewportReady ? VisibleSlots(screen) : 0;
     if (!stock) return {};
     const auto& rows = *reinterpret_cast<const RowList*>(screen + kRowListOffset);
-    if (rows.count <= stock || rows.count > rows.capacity || rows.count != rows.navigationCount) return {};
+    // 0.1.3.399: the Extra page keeps the viewport with exactly one window of rows, so a short
+    // page draws every slot (its blank rows too) and shows nothing of the page before it.
+    if (rows.count < stock || (rows.count == stock && !ExtraScreenShown(screen)) || rows.count > rows.capacity ||
+        rows.count != rows.navigationCount) return {};
     // Audio has no expanded movie: its added row scrolls into the stock slots.
-    const int extra = stock == kVisualsRows ? kVisualsMovieExtra : stock == kControlsRows ? kControlsMovieExtra : 0;
+    const int extra = stock == kVisualsRows ? kVisualsMovieExtra : stock == kControlsRows ? ControlsMovieExtra() : 0;
     const int slots = stock + (gamemode::native::SettingsMenuExpanded() ? extra : 0);
     const int selected = *reinterpret_cast<const int*>(iterator + kIteratorSelection);
     return settings_viewport::AtSelection(rows.count, slots, selected);
@@ -73,13 +109,13 @@ void SetVisibleLayout(SafetyHookContext& ctx) {
 void SetClipIndex(SafetyHookContext& ctx) {
     const auto window = WindowFor(ctx.esi);
     if (!window.size) return;
-    const int slot = window.Slot(static_cast<int>(ctx.edi));
-    *reinterpret_cast<int*>(ctx.esi + kIteratorDrawSlot) = slot;
-    if (!inlineValue || inlineValue->iterator != ctx.esi) return;
     const uintptr_t screen = ctx.esi - kIteratorOffset;
-    // PC06's m4/m5 and PC07's m7 are button clips with no DisplayValue field.
     const int stock = VisibleSlots(screen);
-    const bool labelOnly = stock == kVisualsRows ? (slot == 4 || slot == 5) : stock == kControlsRows && slot == 7;
+    const int clip = ClipOf(stock, window.Slot(static_cast<int>(ctx.edi)));   // 0.1.3.399: v4 moves clips
+    *reinterpret_cast<int*>(ctx.esi + kIteratorDrawSlot) = clip;
+    if (!inlineValue || inlineValue->iterator != ctx.esi) return;
+    // PC06's m4/m5 and PC07's m7 are button clips with no DisplayValue field.
+    const bool labelOnly = stock == kVisualsRows ? (clip == 4 || clip == 5) : stock == kControlsRows && clip == 7;
     if (!labelOnly) return;
     auto& label = *reinterpret_cast<const char**>(screen + kLabelTextOffset);
     const auto value = *reinterpret_cast<const char* const*>(screen + kValueTextOffset);
@@ -115,8 +151,10 @@ void __fastcall UpdateRow(void* iterator, void*, int logical, int force) {
 
 #include "display_mode.inc"
 #include "master_volume.inc"
+#include "borderless.inc"   // 0.1.3.399: Fullscreen Off / On / Borderless
 
 int SkipLocked(uintptr_t iterator, int logical, int count);   // extra_pages.inc
+void ExtraWindowShown(uintptr_t iterator, int first);          // extra_pages.inc: the header's page number
 
 int __fastcall SelectRow(void* iterator, void*, int logical) {
     const uintptr_t address = reinterpret_cast<uintptr_t>(iterator);
@@ -133,6 +171,7 @@ int __fastcall SelectRow(void* iterator, void*, int logical) {
     if (after.first != before.first) {
         for (int slot = 0; slot < after.size; ++slot) DrawFixedRow(iterator, nullptr, after.Row(slot));
         gate::Event("native settings: showing rows %d-%d of %d", after.first + 1, after.first + after.size, rows.count);
+        ExtraWindowShown(address, after.first);
     }
     return 0;
 }
@@ -141,7 +180,7 @@ void __fastcall SelectClip(void* screen, void*, int slot) {
     const auto window = WindowFor(reinterpret_cast<uintptr_t>(screen) + kIteratorOffset);
     if (!window.size)
         selectClipHook.thiscall<void>(screen, slot);
-    else if (const int logical = window.Row(slot); logical >= 0)
+    else if (const int logical = window.Row(SlotOf(VisibleSlots(reinterpret_cast<uintptr_t>(screen)), slot)); logical >= 0)
         selectClipHook.thiscall<void>(screen, logical);
 }
 
@@ -196,7 +235,7 @@ void RotateRows(Row* rows, int first, int last, int k) {
     const int n = last - first + 1;
     k %= n;
     if (k <= 0) return;
-    alignas(Row) unsigned char held[sizeof(Row) * 32];   // 0.1.3.387: the Extra page moves 20 rows
+    alignas(Row) unsigned char held[sizeof(Row) * 32];
     if (k > 32) return;
     std::memcpy(held, rows + last - k + 1, sizeof(Row) * k);
     std::memmove(rows + first + k, rows + first, sizeof(Row) * (n - k));
@@ -217,6 +256,7 @@ void __fastcall BuildVisuals(void* screen, void*) {
             RotateRows(list.rows, 1, expanded - 1, expanded - 1 - kVisualsAdded);   // left by two
     }
     visualsBuilder.thiscall<void>(screen);
+    if (VisibleSlots(reinterpret_cast<uintptr_t>(screen)) == kVisualsRows) WrapFullscreenRow(screen, kVisualsRows);
     if (auto* rows = ExtensionRows(screen, kVisualsRows, kVisualsAdded)) {
         SetRefreshRow(rows[0]);
         SetAspectRow(rows[1]);
@@ -246,12 +286,21 @@ void __fastcall BuildVisuals(void* screen, void*) {
 // 0.1.3.387: always kExtraSlots rows (extra_pages.inc); the page shown fills the first ones.
 // PC07 is built ahead of selection and reused. Save its stock descriptors in
 // the reserved tail while Extra is active, and restore them for Controls.
+// 0.1.3.399: with the v4 movie the Controls page has 11 rows of its own again: the game's first
+// seven, Aimed Quick Turn, Quick Turn Button, UI Button Prompts, then Change Controls (as before
+// 0.1.3.375; its handler 0x0109BA00 takes no row index, so the whole row moves down).
+constexpr int kControlsCapacity = kControlsRows + kControlsAdded + kExtraSlots;
+constexpr RowSetup kControlsOptions[] = {SetRow<QuickTurn>, SetRow<QuickTurnButton>, SetRow<PromptDevice>};
+static_assert(std::size(kControlsOptions) == kControlsAdded);
+int controlsOwnRows = kControlsRows;   // the Controls page's own rows (8, or 11 with v4)
+bool IsRebind(const Row& row) { return reinterpret_cast<uintptr_t>(row.label) == base + kRebindLabel; }
+
 void RestoreControlsRows(void* screen) {
     if (VisibleSlots(reinterpret_cast<uintptr_t>(screen)) != kControlsRows) return;
     auto& list = ListOf(screen);
-    if (!list.rows || list.capacity < kControlsRows + kExtraSlots || !IsUnitedRow(list.rows[0])) return;
-    std::memmove(list.rows, list.rows + kExtraSlots, kControlsRows * sizeof(Row));
-    list.count = list.navigationCount = kControlsRows;
+    if (!list.rows || list.capacity < kControlsCapacity || !IsUnitedRow(list.rows[0])) return;
+    std::memmove(list.rows, list.rows + kExtraSlots, controlsOwnRows * sizeof(Row));
+    list.count = list.navigationCount = controlsOwnRows;
     if (extraScreen == reinterpret_cast<uintptr_t>(screen)) extraScreen = 0;
 }
 
@@ -262,7 +311,7 @@ void ShowControlsPageRows(void* screen) {
         return;
     }
     auto& list = ListOf(screen);
-    if (!list.rows || list.capacity < kControlsRows + kExtraSlots) {
+    if (!list.rows || list.capacity < kControlsCapacity) {
         if (settingsLog) {
             std::fprintf(settingsLog, "native settings: Extra rows unavailable (count %d, capacity %d)\n", list.count, list.capacity);
             std::fflush(settingsLog);
@@ -270,14 +319,15 @@ void ShowControlsPageRows(void* screen) {
         return;
     }
     if (!IsUnitedRow(list.rows[0])) {
-        if (list.count != kControlsRows || list.navigationCount != kControlsRows) return;
-        std::memmove(list.rows + kExtraSlots, list.rows, kControlsRows * sizeof(Row));
+        if (list.count != controlsOwnRows || list.navigationCount != controlsOwnRows) return;
+        std::memmove(list.rows + kExtraSlots, list.rows, controlsOwnRows * sizeof(Row));
     }
     if (extraFresh.exchange(false)) extraPage = Page::Main;
     FillItems(extraPage);
     for (int i = 0; i < kExtraSlots; ++i) SetSlotRow(list.rows[i], i);
     list.count = list.navigationCount = itemCount;
     extraScreen = reinterpret_cast<uintptr_t>(screen);
+    UpdateExtraTitle(0);
     if (settingsLog) {
         std::fprintf(settingsLog, "native settings: Extra: Controls screen showing United's page %d (%d rows)\n", static_cast<int>(extraPage), itemCount);
         std::fflush(settingsLog);
@@ -286,7 +336,34 @@ void ShowControlsPageRows(void* screen) {
 
 void __fastcall BuildControls(void* screen, void*) {
     RestoreControlsRows(screen);
+    const bool controls = VisibleSlots(reinterpret_cast<uintptr_t>(screen)) == kControlsRows;
+    constexpr int expanded = kControlsRows + kControlsAdded, last = expanded - 1;
+    if (controls) {   // a rebuild of a screen moved before: Change Controls back where the game builds it
+        auto& list = ListOf(screen);
+        if (list.rows && list.count == expanded && IsRebind(list.rows[last]) && !IsRebind(list.rows[kControlsRebindRow]))
+            RotateRows(list.rows, kControlsRebindRow, last, 1);
+    }
     controlsBuilder.thiscall<void>(screen);
+    if (controls && controlsRowsAdded) {
+        if (auto* rows = ExtensionRows(screen, kControlsRows, kControlsAdded)) {
+            for (int i = 0; i < kControlsAdded; ++i) kControlsOptions[i](rows[i]);
+            Row* all = ListOf(screen).rows;
+            const bool moved = IsRebind(all[kControlsRebindRow]);
+            if (moved) RotateRows(all, kControlsRebindRow, last, kControlsAdded);
+            controlsRebindMoved = moved;
+            static bool logged = false;
+            if (!logged && settingsLog) {
+                logged = true;
+                std::fprintf(settingsLog, "native settings: Controls: Aimed Quick Turn, Quick Turn Button and UI Button Prompts added%s\n",
+                             moved ? " above Change Controls" : " after the game's rows (Change Controls not where expected)");
+                std::fflush(settingsLog);
+            }
+        }
+    }
+    if (controls) {
+        const int count = ListOf(screen).count;
+        if (count == kControlsRows || count == expanded) controlsOwnRows = count;
+    }
     ShowControlsPageRows(screen);
 }
 
@@ -349,8 +426,10 @@ void PatchAimingDefault(FILE* log) {
 void Install(FILE* log, const std::string& ini) {
     settingsLog = log;
     LoadOptions(ini);
+    ReadBorderless();   // 0.1.3.399: [Visuals] Borderless
     InitExtraPages();   // 0.1.3.387: the files the Extra page's sub pages write, [DLC]
     PatchAimingDefault(log);
+    ReadMovieLayout(log);   // 0.1.3.399: v4 or v3 (extra_tab.inc)
     InstallExtraTab(log);
 
     static const unsigned char kVisualsReserve[] = {0x51, 0xE8, 0x88, 0x82, 0xFE, 0xFF, 0x83, 0xC4, 0x14};
@@ -368,7 +447,7 @@ void Install(FILE* log, const std::string& ini) {
                            kVisualsBuild, sizeof(kVisualsBuild), reinterpret_cast<void*>(BuildVisuals), visualsBuilder);
     }
     if (hook_site::InstallMid(log, "native settings Controls capacity", base + 0xCF096F,
-                              kControlsReserve, sizeof(kControlsReserve), ReserveRows<kControlsRows, kExtraSlots>, controlsAllocation)) {
+                              kControlsReserve, sizeof(kControlsReserve), ReserveRows<kControlsRows, kControlsAdded + kExtraSlots>, controlsAllocation)) {
         static const unsigned char kControlsOpen[] = {0x56, 0x6A, 0x01, 0x6A, 0x00, 0x8B, 0xF1};
         if (hook_site::Install(log, "native settings Controls rows", base + 0xCD6BC0,
                                kControlsBuild, sizeof(kControlsBuild), reinterpret_cast<void*>(BuildControls), controlsBuilder))

@@ -11,19 +11,34 @@ import apx_edit as ax
 import frontend_str as fs
 import mp20_third_row as apt_ops
 
-# (stock rows, template row, added rows, list): settings pages need a native
-# value field in the template; the Options lists (0.1.3.375: the Extra entry)
-# are plain button rows with a tighter pitch. The Controls page is stock again
-# in 0.1.3.375: its United rows moved to the Extra page.
-MOVIES = {
-    "pc06videohuman.apx": (7, "m3", 2, False),
-}
+# (stock rows, template row, added rows, list, insert at): settings pages need a
+# native value field in the template; the Options lists (0.1.3.375: the Extra
+# entry) are plain button rows with a tighter pitch. "insert at" is the row
+# position the added clips take on screen (None: after the last row); the clips
+# keep their names, m<stock>.., so the plugin maps row positions to clips
+# (settings/native_menu.inc, kVisualsClips, kControlsClips).
+# Layout v4 (0.1.3.399): Visuals' two clips sit under Resolution (row 1), so
+# the game's button clips m4/m5 hold Custom Render Settings and Brightness and
+# Fullscreen / Graphic Quality get value clips; Controls gets three clips above
+# Change Controls (row 7) for Aimed Quick Turn, Quick Turn Button and UI Button
+# Prompts. Layout v3 (0.1.3.375): Visuals' clips at the bottom, Controls stock;
+# built when v4 cannot be, so the Extra entry never goes missing.
+LAYOUTS = [
+    ("DS2United:settings-rows-v4", {
+        "pc06videohuman.apx": (7, "m3", 2, False, 1),
+        "pc07controlshuman.apx": (8, "m6", 3, False, 7),
+    }),
+    ("DS2United:settings-rows-v3", {
+        "pc06videohuman.apx": (7, "m3", 2, False, None),
+    }),
+]
+MOVIES = LAYOUTS[0][1]
 # Each Options list lives in one stream only: fe04 in frontend, sp19 in global_assets.
 OPTION_LISTS = {
-    "fe04options.apx": (3, "m2", 1, True),
-    "sp19options.apx": (4, "m3", 1, True),
+    "fe04options.apx": (3, "m2", 1, True, None),
+    "sp19options.apx": (4, "m3", 1, True, None),
 }
-MARKER = "DS2United:settings-rows-v3"
+MARKER = LAYOUTS[0][0]
 OK_FILE = "ds2settings2_extra.ok"   # the plugin adds the Extra entry only when this exists
 GLOBAL = r"global_assets\global_assets.str"
 
@@ -79,7 +94,8 @@ def extend_init(apt, cons, stock_rows, extra_rows):
     return apt.u32(item + 4)
 
 
-def extend_movie(data, stock_rows, template, extra_rows, option_list=False):
+def extend_movie(data, stock_rows, template, extra_rows, option_list=False, insert_at=None, marker=None):
+    marker = marker or MARKER
     chunks = ax.parse_apx(data)
     ia, ic = ax.chunk(chunks, b"apti"), ax.chunk(chunks, b"cons")
     apt = ax.Apt(chunks[ia][1], chunks[ic][1])
@@ -127,6 +143,14 @@ def extend_movie(data, stock_rows, template, extra_rows, option_list=False):
         if apt.i32(item + 8) == level_depth and apt.u32(item + 4) & 4:
             struct.pack_into("<f", apt.d, item + 36, apt.f32(item + 36) - extra_rows * pitch / 2)
 
+    if insert_at is not None and not 0 < insert_at < stock_rows:
+        raise ValueError(f"cannot insert rows at {insert_at}")
+    # v4: the added clips take the places of rows insert_at.., those rows and the
+    # ones below them move down by the added rows (placements with a position).
+    slot_y = (lambda i: bottom + pitch * (i + 1)) if insert_at is None else (
+        lambda i, top=apt.f32(named[f"m{insert_at}"] + 36): top + pitch * i)
+    moved_depths = set() if insert_at is None else {
+        apt.i32(named[f"m{row}"] + 8) for row in range(insert_at, stock_rows)}
     depths = [depth for depth in range(apt.i32(last + 8) + 1, apt.i32(previous + 8))
               if depth not in used_depths][:extra_rows]
     if len(depths) != extra_rows:
@@ -150,16 +174,25 @@ def extend_movie(data, stock_rows, template, extra_rows, option_list=False):
                 place = bytearray(apt.place_copy(item, name=name))
                 struct.pack_into("<i", place, 8, depth)
                 if flags & 4:
-                    shifted_y = apt.f32(item + 36) + bottom + pitch * (i + 1) - donor_y
+                    shifted_y = apt.f32(item + 36) + slot_y(i) - donor_y
                     struct.pack_into("<f", place, 36, shifted_y)
                 updated.append(apt.alloc(bytes(place)))
         if updated != original:
             frames[frame_number] = (len(updated), apt.alloc(struct.pack(f"<{len(updated)}I", *updated)))
     if not visible_animation:
         raise ValueError("the row template has no visibility animation")
+    if moved_depths:
+        # after the copies, which take the donor's own (unmoved) positions
+        moved = 0
+        for _, item in placements:
+            if apt.i32(item + 8) in moved_depths and apt.u32(item + 4) & 4:
+                struct.pack_into("<f", apt.d, item + 36, apt.f32(item + 36) + extra_rows * pitch)
+                moved += 1
+        if moved < len(moved_depths):
+            raise ValueError("the rows to move down have no positions")
     apt.set_frames(menu, frames)
     init = extend_init(apt, cons, stock_rows, extra_rows)
-    apt.string(MARKER)
+    apt.string(marker)
     problems = set(apt.check(geos)) - baseline
     if problems:
         raise ValueError(f"invalid settings movie: {sorted(problems)[:4]}")
@@ -179,25 +212,27 @@ def extend_movie(data, stock_rows, template, extra_rows, option_list=False):
     return ax.build_apx(chunks)
 
 
-def patch_stream(data, lists_wanted):
+def patch_stream(data, lists_wanted, movies=None, marker=None):
+    movies = MOVIES if movies is None else movies
+    marker = marker or MARKER
     assets = fs.group(fs.records(data))
     patched = set()
-    every = {**MOVIES, **OPTION_LISTS}
+    every = {**movies, **OPTION_LISTS}
     for i, (header, pieces) in enumerate(assets):
         name, kind = fs.names(header)
         if kind != "APX" or name not in every:
             continue
-        movie = extend_movie(fs.payload(pieces, fs.declared(header)), *every[name])
+        movie = extend_movie(fs.payload(pieces, fs.declared(header)), *every[name], marker=marker)
         assets[i] = fs.with_declared(header, len(movie)), fs.rpak(movie)
         patched.add(name)
-    if not MOVIES.keys() <= patched:
-        raise ValueError(f"settings movies missing: {MOVIES.keys() - patched}")
+    if not movies.keys() <= patched:
+        raise ValueError(f"settings movies missing: {movies.keys() - patched}")
     if not lists_wanted <= patched:
         raise ValueError(f"options lists missing: {lists_wanted - patched}")
     out = fs.frame(assets)
     fs.validate(out)
     for movie in fs.find_assets(out, {(name, "APX") for name in patched}).values():
-        if MARKER.encode("ascii") not in movie:
+        if marker.encode("ascii") not in movie:
             raise ValueError("settings marker lost during stream build")
     return out
 
@@ -226,14 +261,23 @@ def main():
     ok_path = folder / OK_FILE
     if not args.check and ok_path.exists():
         ok_path.unlink()   # written again only when every stream below was built
-    outputs = {}
-    for name, archive_name, source_name, lists_wanted in variants:
-        if source_name and not (folder / source_name).is_file():
-            continue
-        original = (folder / source_name).read_bytes() if source_name else archived(args.game, archive_name)
-        out = patch_stream(original, lists_wanted)
-        print(f"settings menus {name}: {len(original)} -> {len(out)} bytes")
-        outputs[name] = out
+    outputs, marker = {}, None
+    for index, (layout_marker, movies) in enumerate(LAYOUTS):
+        try:
+            outputs = {}
+            for name, archive_name, source_name, lists_wanted in variants:
+                if source_name and not (folder / source_name).is_file():
+                    continue
+                original = (folder / source_name).read_bytes() if source_name else archived(args.game, archive_name)
+                out = patch_stream(original, lists_wanted, movies, layout_marker)
+                print(f"settings menus {name} ({layout_marker[-2:]}): {len(original)} -> {len(out)} bytes")
+                outputs[name] = out
+            marker = layout_marker
+            break
+        except Exception as error:   # any failure of v4 leaves the v3 layout
+            if index == len(LAYOUTS) - 1:
+                raise
+            print(f"settings menus: layout {layout_marker[-2:]} not built ({error}); trying the next one")
     if not args.check:
         folder.mkdir(exist_ok=True)
         for name, out in outputs.items():
@@ -241,7 +285,7 @@ def main():
             temp = path.with_suffix(".tmp")
             temp.write_bytes(out)
             temp.replace(path)
-        ok_path.write_text(MARKER + "\n", encoding="ascii")
+        ok_path.write_text(marker + "\n", encoding="ascii")
 
 
 if __name__ == "__main__":

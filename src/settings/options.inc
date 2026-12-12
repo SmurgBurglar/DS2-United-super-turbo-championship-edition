@@ -56,6 +56,19 @@ bool promptHookReady = false;
 char volumeText[16]{};
 FILE* settingsLog = nullptr;
 
+// 0.1.3.399 (the user, 12.12.: the Rivet Gun and Detonator switches "work but causes a moment of
+// lag a second after toggling"): every write to DS2United.ini was seen a second later by the
+// file watch (ReloadOptions), which reads the HUD, markers, voices, regen, bot and Line Gun
+// settings again (coop::Poll). A row that applies its own change writes through this: when the
+// file was as last seen before the write, the watch takes the new file as seen. A change made
+// in the file by hand before it still counts.
+bool WriteUnited(const char* section, const char* key, const char* value) {
+    const bool asSeen = unitedWatch.Same(unitedPath.c_str());
+    if (!WritePrivateProfileStringA(section, key, value, unitedPath.c_str())) return false;
+    if (asSeen) unitedWatch.Start(unitedPath.c_str());
+    return true;
+}
+
 void ApplyQuickTurn() {
     using namespace settings_quick_turn;
     player_controls::SetQuickTurn(static_cast<Mode>(values[QuickTurn]),
@@ -99,7 +112,7 @@ void ChangeSetting(int setting, void* descriptor, int direction) {
     const int saved = setting == QuickTurn ? settings_quick_turn::kModes[next] : next;
     char value[12];
     std::snprintf(value, sizeof(value), "%d", saved);
-    if (!WritePrivateProfileStringA(option.section, option.key, value, unitedPath.c_str())) {
+    if (!WriteUnited(option.section, option.key, value)) {
         gate::Event("native settings: failed to save %s (Win32 error %lu)", option.key, GetLastError());
         return;
     }

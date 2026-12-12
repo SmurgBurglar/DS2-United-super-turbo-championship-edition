@@ -27,8 +27,21 @@ void CheckIniWatch() {
     assert(WriteFile(handle, "x", 1, &written, nullptr) && written == 1);
     assert(CloseHandle(handle));
     assert(watch.Changed(file, 4000));
+
+    // 0.1.3.399: a writer that applies its own change takes its write as seen.
+    assert(watch.Same(file));
+    handle = CreateFileA(file, GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    assert(handle != INVALID_HANDLE_VALUE);
+    SetFilePointer(handle, 0, nullptr, FILE_END);
+    assert(WriteFile(handle, "y", 1, &written, nullptr) && written == 1);
+    assert(CloseHandle(handle));
+    assert(!watch.Same(file));
+    watch.Start(file);
+    assert(watch.Same(file));
+    assert(!watch.Changed(file, 6000));
     assert(DeleteFileA(file));
-    assert(!watch.Changed(file, 5000));
+    assert(!watch.Same(file));
+    assert(!watch.Changed(file, 7000));
 }
 
 void CheckQuickTurn() {
@@ -91,6 +104,13 @@ int main() {
     assert(visuals.Slot(7) == 5 && visuals.Slot(8) == 6);
     assert(visuals.Row(6) == 8 && visuals.Row(7) == -1);
     assert(AtSelection(9, 7, 0).Row(0) == 0);
+
+    // 0.1.3.399: an Extra page filled with blank rows to whole windows starts each window
+    // with its own first row (14 rows showed rows 7-14 as the second window).
+    assert(AtSelection(14, 8, 8).first == 6);
+    assert(AtSelection(16, 8, 8).first == 8 && AtSelection(16, 8, 8).Slot(8) == 0);
+    assert(AtSelection(22, 11, 11).first == 11 && AtSelection(22, 11, 21).first == 11);
+    assert(AtSelection(8, 8, 3).first == 0 && AtSelection(8, 8, 3).size == 8);
 
     const auto controls = AtSelection(10, 8, 9);
     assert(controls.first == 2 && controls.Row(7) == 9);

@@ -18,7 +18,12 @@ constexpr uintptr_t kFe04Select = 0x688380, kSp19Select = 0x64DD80;
 constexpr int kFe04Rows = 3, kSp19Rows = 4, kControlsEntry = 2;
 constexpr uint32_t kControlsTitleHash = 0x738A4116;   // sdbm("fe_top_contr"), the Controls movie's header
 const char kExtraLabel[] = "Extra";
-char extraTitle[16] = "EXTRA";
+// 0.1.3.399 (the user, 12.12.: "the name in the top left should read "///extra 1/2 or ///extra
+// 2/2" not "EXTRA"", "always lowercase"): the game's own headers are "/main menu",
+// "//single player", "///controls"; Extra is "///extra", its sub pages one slash more
+// ("////gameplay"), with the window's number when the page is longer than one
+// (extra_pages.inc, UpdateExtraTitle). The text table entry points at this buffer.
+char extraTitle[48] = "///extra";
 
 safetyhook::InlineHook fe04LabelHook, sp19LabelHook, fe04SelectHook, sp19SelectHook;
 std::atomic<bool> extraWanted{false};
@@ -49,10 +54,6 @@ void SetExtraTitle(bool extra) {
     const uint32_t ours = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(extraTitle));
     if (extra && current != ours) {
         controlsTitleOriginal = current;
-        // match the game's case: "CONTROLS" -> "EXTRA", "Controls" -> "Extra"
-        char original[24]{};
-        if (Read(current, original, sizeof(original) - 1) && original[0] && original[1] >= 'a' && original[1] <= 'z')
-            std::snprintf(extraTitle, sizeof(extraTitle), "Extra");
         WriteBytes(strings + lo * 4, &ours, 4);
     } else if (!extra && current == ours && controlsTitleOriginal) {
         WriteBytes(strings + lo * 4, &controlsTitleOriginal, 4);
@@ -124,11 +125,29 @@ void PrepareOptionsNavigation(SafetyHookContext& ctx) {
     }
     ctx.eax = stock + 1;
 }
-void InstallExtraTab(FILE* log) {
+std::string OkFile() {
     char exe[MAX_PATH]{};
     GetModuleFileNameA(nullptr, exe, MAX_PATH);
     std::string ok(exe);
-    ok = ok.substr(0, ok.find_last_of('\\') + 1) + "randomizer\\ds2settings2_extra.ok";
+    return ok.substr(0, ok.find_last_of('\\') + 1) + "randomizer\\ds2settings2_extra.ok";
+}
+// 0.1.3.399: the ok file holds the marker of the layout the update built: "settings-rows-v4"
+// (Visuals' clips under Resolution, Controls' three rows) or "settings-rows-v3" (the clips at the
+// bottom, Controls stock), which the tool falls back to when v4 cannot be built.
+void ReadMovieLayout(FILE* log) {
+    char text[64]{};
+    if (FILE* f = std::fopen(OkFile().c_str(), "rb")) {
+        std::fread(text, 1, sizeof(text) - 1, f);
+        std::fclose(f);
+    }
+    movieV4 = std::strstr(text, "settings-rows-v4") != nullptr;
+    controlsRowsAdded = movieV4 && gamemode::native::SettingsArchivesReady();
+    std::fprintf(log, "native settings: menu movies: layout %s%s\n", movieV4 ? "v4" : text[0] ? "v3" : "not built",
+                 controlsRowsAdded ? " (Quick Turn and UI Button Prompts on Controls)" : movieV4 ? " (streams not ready: Controls stays stock)" : "");
+}
+
+void InstallExtraTab(FILE* log) {
+    const std::string ok = OkFile();
     const bool movies = GetFileAttributesA(ok.c_str()) != INVALID_FILE_ATTRIBUTES;
     if (!gamemode::native::SettingsArchivesReady() || !movies) {
         std::fprintf(log, "native settings: Extra tab off (%s)\n",

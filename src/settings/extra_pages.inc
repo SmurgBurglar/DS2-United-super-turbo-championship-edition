@@ -71,6 +71,11 @@
 //       (read by the randomizer half from this same file, observer.cpp).
 //    The user: "all the settings i have described already exist i just want to have the config
 //    ingame": these rows write the same keys the configurator does.
+// 0.1.3.399 (the user's menu layout, 12.12.): Main holds Gameplay and the other sub pages (and the
+// three Controls rows while the Controls movie is not the v4 one); Gameplay holds Random QTEs,
+// the two alt fires, the locked Line Gun Laser Mines and Marker Patch (the MarkerPatch Settings
+// page). The Line Gun Mine Settings row is gone. Every page is filled with blank rows to whole
+// windows, and the header reads "///extra 1/2", "////gameplay" (UpdateExtraTitle).
 // A Link row and the Back row (the last row of every sub page) open their page with left or right,
 // or with Enter / A (ExtraTick).
 // Seed: left / right step it by one; X (pad) or the X key draws a random one; Enter / A starts
@@ -78,9 +83,11 @@
 // left / right do nothing (0.1.3.388: they threw the typed digits away).
 // Greppable: "native settings: Extra:".
 
-constexpr int kExtraSlots = 20;
-enum class Page : int { Main, Dlc, Curses, Buffs, Randomizer, Necromorphs, Multiplier, Behaviour, ReplaceChance, SourceScale, Schematics, Bots, BotsMore, MarkerDlc, LineGun, MarkerGeneral, Count };
-enum class Kind : uint8_t { Setting, Locked, Link, Back, Dlc, Curse, Buff, RandomSwitch, RandomPercent, Seed, Weight, Count, Behaviour, SuitStats, SourceChance, SourceScale, PartSwitch, PartSeed, Bot, MarkerDlc, LineGun };
+// 0.1.3.399: 24 slots, so every page fills whole windows of 8 (or 11 with the v4 Controls movie)
+// with blank rows after its last one (FillItems).
+constexpr int kExtraSlots = 24;
+enum class Page : int { Main, Dlc, Curses, Buffs, Randomizer, Necromorphs, Multiplier, Behaviour, ReplaceChance, SourceScale, Schematics, Bots, BotsMore, MarkerDlc, LineGun, MarkerGeneral, Gameplay, Count };
+enum class Kind : uint8_t { Setting, Locked, Link, Back, Dlc, Curse, Buff, RandomSwitch, RandomPercent, Seed, Weight, Count, Behaviour, SuitStats, SourceChance, SourceScale, PartSwitch, PartSeed, Bot, MarkerDlc, LineGun, Blank };
 struct Item {
     Kind kind;
     int arg;
@@ -526,19 +533,19 @@ unsigned RandomSeed() {
 void Add(Kind kind, int arg, const char* label) {
     if (itemCount < kExtraSlots) items[itemCount++] = Item{kind, arg, label};
 }
+// The rows of one window of the Extra page: the Controls movie's 8 clips, 11 with the v4 movie.
+int ExtraWindowRows() { return kControlsRows + (gamemode::native::SettingsMenuExpanded() ? ControlsMovieExtra() : 0); }
 void FillItems(Page page) {
     itemCount = 0;
     switch (page) {
     case Page::Main:
-        Add(Kind::Setting, QuickTurn, kOptions[QuickTurn].label);
-        Add(Kind::Setting, QuickTurnButton, kOptions[QuickTurnButton].label);
-        Add(Kind::Setting, PromptDevice, kOptions[PromptDevice].label);
-        Add(Kind::Setting, RandomQte, kOptions[RandomQte].label);
-        Add(Kind::Setting, RivetShotgun, kOptions[RivetShotgun].label);
-        Add(Kind::Setting, DetonatorMines, kOptions[DetonatorMines].label);
-        Add(Kind::Locked, 0, "Line Gun Laser Mines");
-        Add(Kind::Link, static_cast<int>(Page::LineGun), "Line Gun Mine Settings");   // 0.1.3.391
-        Add(Kind::Link, static_cast<int>(Page::MarkerGeneral), "MarkerPatch Settings");   // 0.1.3.391: MarkerPatch.ini [General]
+        // 0.1.3.399: with the v4 movie the three Controls rows are on Controls (native_menu.inc).
+        if (!controlsRowsAdded) {
+            Add(Kind::Setting, QuickTurn, kOptions[QuickTurn].label);
+            Add(Kind::Setting, QuickTurnButton, kOptions[QuickTurnButton].label);
+            Add(Kind::Setting, PromptDevice, kOptions[PromptDevice].label);
+        }
+        Add(Kind::Link, static_cast<int>(Page::Gameplay), "Gameplay");   // 0.1.3.399
         Add(Kind::Link, static_cast<int>(Page::Dlc), "Weapon / Suit DLC");
         Add(Kind::Link, static_cast<int>(Page::Curses), "Campaign Curses");
         Add(Kind::Link, static_cast<int>(Page::Buffs), "Campaign Buffs");
@@ -551,7 +558,16 @@ void FillItems(Page page) {
         Add(Kind::Link, static_cast<int>(Page::MarkerDlc), "MarkerPatch DLC and Bonus Items");
         Add(Kind::Back, static_cast<int>(Page::Dlc), "Back");
         break;
-    case Page::LineGun:   // 0.1.3.391: [Loadout] in DS2United.ini
+    case Page::Gameplay:   // 0.1.3.399 (the user's layout, 12.12.: "////gameplay")
+        Add(Kind::Setting, RandomQte, kOptions[RandomQte].label);
+        Add(Kind::Setting, RivetShotgun, kOptions[RivetShotgun].label);
+        Add(Kind::Setting, DetonatorMines, kOptions[DetonatorMines].label);
+        Add(Kind::Locked, 0, "Line Gun Laser Mines");   // "disabled in menu until finished"
+        Add(Kind::Link, static_cast<int>(Page::MarkerGeneral), "Marker Patch");   // MarkerPatch.ini [General]
+        Add(Kind::Back, static_cast<int>(Page::Gameplay), "Back");
+        break;
+    case Page::LineGun:   // 0.1.3.391: [Loadout] in DS2United.ini. 0.1.3.399: no row opens it any more
+        // (the user, 12.12.: "line gun mine setting # get rid of this"); the keys stay in the file.
         ReadLineGun();
         for (int i = 0; i < kLineGunCount; ++i) Add(Kind::LineGun, i, kLineGunOptions[i].label);
         Add(Kind::Back, static_cast<int>(Page::LineGun), "Back (saved: used at once)");
@@ -644,6 +660,14 @@ void FillItems(Page page) {
     default:
         break;
     }
+    // 0.1.3.399 (the user, 12.12.: "when scrolling past the bottom of the page on the next page the
+    // selected item will be the third on the list rather that first"; a short page "overlays the
+    // menu over the previous screen"): the viewport keeps its last window full, so a page of 14
+    // rows showed rows 7-14 as its second window, and a page of 8 rows or fewer was drawn by the
+    // game over what the slots showed before. Blank rows, which the cursor steps over, fill the
+    // page up to whole windows: each window starts with its own first row, and every slot is drawn.
+    const int window = ExtraWindowRows();
+    while (itemCount < kExtraSlots && (itemCount < window || itemCount % window)) Add(Kind::Blank, 0, "");
 }
 
 const char* ItemText(int slot) {
@@ -654,6 +678,7 @@ const char* ItemText(int slot) {
     switch (item.kind) {
     case Kind::Setting: return SettingText(item.arg);
     case Kind::Locked: return laserMinesOn ? "On (locked)" : "Off (locked)";
+    case Kind::Blank: return "";
     case Kind::Link: return "Open";
     case Kind::Back: return "Return";
     case Kind::Dlc: return kOnOff[dlcOn[item.arg] ? 1 : 0];
@@ -720,7 +745,9 @@ const char* ItemText(int slot) {
     return "";
 }
 
-bool ItemLocked(int slot) { return slot >= 0 && slot < itemCount && items[slot].kind == Kind::Locked; }
+// The cursor steps over these: Line Gun Laser Mines and the blank rows that fill a page (0.1.3.399).
+bool ItemLocked(int slot) { return slot >= 0 && slot < itemCount && (items[slot].kind == Kind::Locked || items[slot].kind == Kind::Blank); }
+void UpdateExtraTitle(int first);   // below
 
 void SetSlotRow(Row& row, int slot);   // below, with the slot tables
 using FixedSelect = void(__thiscall*)(void*, int);
@@ -749,6 +776,7 @@ bool OpenPage(Page page, int select) {
     reinterpret_cast<FixedSelect>(base + 0x11E91B0)(iterator, select);
     const auto window = WindowFor(screen + kIteratorOffset);
     for (int slot = 0; slot < window.size; ++slot) DrawFixedRow(iterator, nullptr, window.Row(slot));
+    UpdateExtraTitle(window.first);
     pageOpenedAt = GetTickCount() | 1;
     InterlockedIncrement(&pageOpens);
     if (settingsLog) {
@@ -761,7 +789,8 @@ bool OpenPage(Page page, int select) {
 Page ParentOf(Page page) {
     if (page == Page::BotsMore) return Page::Bots;
     if (page == Page::MarkerDlc) return Page::Dlc;
-    if (page == Page::LineGun || page == Page::MarkerGeneral) return Page::Main;
+    if (page == Page::MarkerGeneral) return Page::Gameplay;   // 0.1.3.399
+    if (page == Page::LineGun || page == Page::Gameplay) return Page::Main;
     return page == Page::Necromorphs || page == Page::ReplaceChance || page == Page::SourceScale || page == Page::Schematics || page == Page::Multiplier || page == Page::Behaviour ? Page::Randomizer : Page::Main;
 }
 int RowOf(Page parent, Page page) {
@@ -773,6 +802,48 @@ int RowOf(Page parent, Page page) {
 void GoBack(Page page) {
     const Page parent = ParentOf(page);
     OpenPage(parent, RowOf(parent, page));
+}
+
+// 0.1.3.399: the header, "///extra", a sub page one slash more for each step down
+// ("////gameplay", "/////necromorphs"), and " 2/3" when the page has more than one window.
+const char* PageTitle(Page page) {
+    switch (page) {
+    case Page::Main: return "extra";
+    case Page::Gameplay: return "gameplay";
+    case Page::MarkerGeneral: return "marker patch";
+    case Page::Dlc: return "weapon / suit dlc";
+    case Page::MarkerDlc: return "marker patch dlc";
+    case Page::LineGun: return "line gun mines";
+    case Page::Curses: return "campaign curses";
+    case Page::Buffs: return "campaign buffs";
+    case Page::Randomizer: return "randomizer";
+    case Page::Necromorphs: return "necromorphs";
+    case Page::ReplaceChance: return "replacement chance";
+    case Page::SourceScale: return "source chance";
+    case Page::Schematics: return "schematics and bench";
+    case Page::Multiplier: return "multiplier";
+    case Page::Behaviour: return "behaviour";
+    case Page::Bots: return "bots";
+    case Page::BotsMore: return "more bot settings";
+    default: return "extra";
+    }
+}
+std::string ExtraTitleText(Page page, int first, int count, int window) {
+    int depth = 3;
+    for (Page p = page; p != Page::Main && depth < 8; p = ParentOf(p)) ++depth;
+    std::string text(depth, '/');
+    text += PageTitle(page);
+    const int pages = window > 0 && count > window ? (count + window - 1) / window : 1;
+    if (pages > 1) text += " " + std::to_string(first / window + 1) + "/" + std::to_string(pages);
+    return text;
+}
+void UpdateExtraTitle(int first) {
+    const std::string text = ExtraTitleText(extraPage, first, itemCount, ExtraWindowRows());
+    std::snprintf(extraTitle, sizeof(extraTitle), "%s", text.c_str());
+}
+bool ExtraScreenShown(uintptr_t screen) { return screen && screen == extraScreen && extraWanted.load(); }
+void ExtraWindowShown(uintptr_t iterator, int first) {
+    if (ExtraScreenShown(iterator - kIteratorOffset)) UpdateExtraTitle(first);
 }
 
 void RedrawSlot(int slot) {
@@ -804,12 +875,12 @@ void ChangeItem(int slot, void* descriptor, int direction) {
     const bool left = direction == 2;
     switch (item.kind) {
     case Kind::Setting: ChangeSetting(item.arg, descriptor, direction); break;
-    case Kind::Locked: break;
+    case Kind::Locked: case Kind::Blank: break;
     case Kind::Link: OpenPage(static_cast<Page>(item.arg), 0); break;
     case Kind::Back: GoBack(static_cast<Page>(item.arg)); break;
     case Kind::Dlc: {
         const bool next = !dlcOn[item.arg];
-        if (!WritePrivateProfileStringA("DLC", DlcKey(item.arg), next ? "1" : "0", unitedPath.c_str())) {
+        if (!WriteUnited("DLC", DlcKey(item.arg), next ? "1" : "0")) {
             gate::Event("native settings: Extra: failed to save [DLC] %s (Win32 error %lu)", DlcKey(item.arg), GetLastError());
             break;
         }
@@ -844,7 +915,7 @@ void ChangeItem(int slot, void* descriptor, int direction) {
         // [Suits] DlcLikeEngineering (runtime_coop_suitstats.inc), live: a DLC suit put on from now
         // gets the Engineering Suit's armour and inventory, or (off) keeps the values its data has.
         const bool next = !suitstats::enabled;
-        if (!WritePrivateProfileStringA("Suits", "DlcLikeEngineering", next ? "1" : "0", unitedPath.c_str())) {
+        if (!WriteUnited("Suits", "DlcLikeEngineering", next ? "1" : "0")) {
             gate::Event("native settings: Extra: failed to save [Suits] DlcLikeEngineering (Win32 error %lu)", GetLastError());
             break;
         }

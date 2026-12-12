@@ -421,6 +421,8 @@ namespace DS2CoopConfig
                 SuitColor));
             add(B(Extras, "Visuals", "KinesisThrowTrail", 0, "Kinesis colour on thrown objects",
                 "Also colours the trail of objects you throw. Enemy blades share that trail and take the colour too."));
+            add(B(Extras, "Visuals", "Borderless", 0, "Borderless window",
+                "The game runs windowed with its window covering the whole monitor, no frame. Also in the game: Visuals > Fullscreen > Borderless."));
             add(B(Extras, "Visuals", "RigHealthDarken", 0, "RIG health: darker, not yellow/red",
                 "The RIG's health bar keeps its colour and grows darker as your health goes, instead of turning yellow and red."));
             add(B(Extras, "Visuals", "RgbCycle", 0, "Rainbow holograms",

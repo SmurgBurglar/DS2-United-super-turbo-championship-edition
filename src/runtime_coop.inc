@@ -4207,6 +4207,7 @@ void Tick(DWORD now) {
 void Poll() {
     const bool newSettings = native_settings::ReloadOptions(GetTickCount());
     native_settings::ExtraTick(GetTickCount());   // 0.1.3.387: Enter / A, X and the seed's typing on the Extra page
+    native_settings::BorderlessTick(GetTickCount());   // 0.1.3.399: keep the window borderless while chosen
     if (!installed || faulted) return;
     if (newSettings) {
         const auto& ini = native_settings::unitedPath;
