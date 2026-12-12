@@ -1778,6 +1778,7 @@ unsigned berserkMeleeSpeed = 300;   // [Buffs] BerserkMeleeSpeedPercent (3x, 27.
 float brawlMeters = 3.0f;
 unsigned brawlPercent = 15;
 namespace beacon { void Install(const std::string& file); }   // below: the Marker beacons (0.185)
+namespace twitchspot { void Install(const std::string& file); }   // below: the TWITCHY curse's blue stasis spot (0.1.3.386)
 namespace curseicons { extern bool cardOn; }   // below: the curse icons under the wave card (0.200)
 namespace fxtest { extern std::string stateFile; }   // below: the effect test's crash memory (0.201)
 void Install(FILE* log, const std::string& ini) {
@@ -1829,6 +1830,7 @@ void Install(FILE* log, const std::string& ini) {
     superk::Install(file);
     repel::Install(file);   // 0.222
     beacon::Install(file);
+    twitchspot::Install(file);   // 0.1.3.386
     curseicons::cardOn = GetPrivateProfileIntA("Buffs", "CurseIcons", 1, file.c_str()) != 0;   // 0.200: icons under the curse card
     pick::Install(log, file);
     if (superk::GrabLivingOn() && !bot_sense::losVerified) bot_sense::InstallLineOfSight(log);
@@ -5739,6 +5741,130 @@ void SafeTick(DWORD now) {
     __try { Tick(now); } __except (EXCEPTION_EXECUTE_HANDLER) { on = false; gate::Event("limb bomb: a fault: off"); }
 }
 }  // namespace limbbomb
+// 0.1.3.386 (the user: "add a blue glowing spot to enemys effected by the twitchy curse that when
+// shot applies stasis to them"): every enemy of the TWITCHY curse's share (escalation::Picked, the
+// host's picks on a partner through cursepick; or every enemy while the debug menu's "Twitchy
+// enemies" runs) carries the limb bomb's glow, tinted blue, on one limb (limbbomb::PickLimb: a
+// zone with a joint and limb health). When that limb's health drops (it was shot) the enemy gets
+// the player's own stasis (gadgets::StasisRaw, as the stasis mine) for [Buffs]
+// TwitchyStasisSpotSeconds, and the spot comes back [Buffs] TwitchyStasisSpotRearmSeconds later.
+// [Buffs] TwitchyStasisSpot=0 turns it off. Logged: "twitchy spot: ..." lines.
+namespace twitchspot {
+bool enabled = true;
+float stasisSeconds = 4.0f;
+DWORD rearmMs = 10000;
+constexpr int kMax = 64;
+struct Spot { uint32_t entity = 0, zone = 0; int bone = -1; float zoneHp = 0.0f; limbglow::Glow glow{}; DWORD at = 0, rearmAt = 0; };
+Spot spots[kMax]{};
+volatile LONG placed = 0, triggered = 0, stasisApplied = 0, stasisFailed = 0, tinted = 0, lines = 0;
+void Install(const std::string& file) {
+    enabled = GetPrivateProfileIntA("Buffs", "TwitchyStasisSpot", 1, file.c_str()) != 0;
+    const int sec = static_cast<int>(GetPrivateProfileIntA("Buffs", "TwitchyStasisSpotSeconds", 4, file.c_str()));
+    stasisSeconds = static_cast<float>(sec < 1 ? 1 : sec > 30 ? 30 : sec);
+    const int re = static_cast<int>(GetPrivateProfileIntA("Buffs", "TwitchyStasisSpotRearmSeconds", 10, file.c_str()));
+    rearmMs = static_cast<DWORD>((re < 0 ? 0 : re > 120 ? 120 : re) * 1000);
+    gate::Event("twitchy spot: %s (stasis %.0f s, back after %lu s; [Buffs] TwitchyStasisSpot / TwitchyStasisSpotSeconds / TwitchyStasisSpotRearmSeconds)",
+                enabled ? "on" : "off", stasisSeconds, static_cast<unsigned long>(rearmMs / 1000));
+}
+void Drop(Spot& s) {
+    if (s.glow.slot) limbglow::Stop(s.glow);
+    s = Spot{};
+}
+void Clear() { for (Spot& s : spots) Drop(s); }
+bool Twitchy(uint32_t entity) { return debugmenu::twitchyCheat || escalation::Picked(entity, survival_curses::kTwitchy); }
+// the glow on the spot's limb, blue (only where the colour reads as the effect's own, as limbglow does)
+void Show(Spot& s, DWORD now) {
+    if (s.glow.slot) limbglow::Stop(s.glow);
+    if (!limbbomb::FxOn(s.glow, s.entity, static_cast<uint32_t>(s.bone), limbbomb::kGlow)) { s.glow.entity = s.entity; s.at = now; return; }
+    s.at = now;
+    const float blue[4] = {0.1f, 0.45f, 1.0f, 1.0f};
+    float was[4]{};
+    if (Read(s.glow.slot + limbglow::kTint, was, sizeof(was)) && was[0] > 0.0f && was[0] < 1.5f && was[3] > 0.5f && was[3] < 1.5f &&
+        WriteBytes(s.glow.slot + limbglow::kTint, blue, sizeof(blue)))
+        InterlockedIncrement(&tinted);
+}
+void Fire(Spot& s, float was, float hp, DWORD now) {
+    InterlockedIncrement(&triggered);
+    const uint32_t me = LocalCampaignPlayer();
+    bool ok = false;
+    if (gadgets::stasisHitOk && me) {
+        const gadgets::StasisFn fn{static_cast<uint32_t>(base + gadgets::kStasisFnVtableRva), static_cast<uint8_t>(gadgets::Multiplayer() ? 1 : 0), {}, 100.0f,
+                                   stasisSeconds, me};
+        ok = gadgets::StasisRaw(&fn, s.entity);
+    }
+    InterlockedIncrement(ok ? &stasisApplied : &stasisFailed);
+    if (InterlockedIncrement(&lines) <= 60)
+        gate::Event("twitchy spot: %08X's spot (zone %u) shot, %.0f -> %.0f: stasis for %.0f s %s; back in %lu s", s.entity, s.zone, was, hp, stasisSeconds,
+                    ok ? "applied" : gadgets::stasisHitOk ? "FAILED" : "unavailable (the stasis hit was not verified at start)", static_cast<unsigned long>(rearmMs / 1000));
+    if (s.glow.slot) limbglow::Stop(s.glow);
+    s.bone = -1;
+    s.rearmAt = now + rearmMs;
+}
+void Tick(DWORD now) {
+    if (!enabled) return;
+    static DWORD at = 0;
+    if (now - at < 100) return;
+    at = now;
+    const bool any = debugmenu::twitchyCheat || escalation::Share(survival_curses::kTwitchy) > 0;
+    if (!any || !LocalCampaignPlayer()) { Clear(); return; }
+    for (Spot& s : spots) {
+        if (!s.entity) continue;
+        uint32_t vt = 0;
+        if (!Read(s.entity, &vt, 4) || bot_sense::KindOf(vt) == coop_bot::EnemyKind::Unknown || !phasing::Alive(s.entity) || !Twitchy(s.entity)) { Drop(s); continue; }
+        if (s.bone < 0) {   // shot: back after the pause, on a limb it still has
+            if (!s.rearmAt || static_cast<LONG>(now - s.rearmAt) < 0) continue;
+            float hp = 0.0f;
+            uint32_t zone = 0;
+            const int bone = limbbomb::PickLimb(s.entity, zone, hp);
+            s.rearmAt = 0;
+            if (bone < 0) continue;   // no limb left: none again
+            s.bone = bone; s.zone = zone; s.zoneHp = hp;
+            Show(s, now);
+            continue;
+        }
+        float hp = 0.0f;
+        if (limbbomb::ZoneHp(s.entity, s.zone, hp) && hp < s.zoneHp - 0.01f) { Fire(s, s.zoneHp, hp, now); continue; }
+        if (now - s.at >= 1000) Show(s, now);   // renewed each second, as the limb bombs
+    }
+    uint32_t sim = 0;
+    if (!Read(base + phasing::kSimRva, &sim, 4) || !sim) return;
+    for (uint32_t k = 0; k < 4096; ++k) {
+        uint32_t node = 0;
+        if (!Read(sim + 0x70 + k * 4, &node, 4)) break;
+        for (unsigned guard = 0; node && guard < 64; ++guard) {
+            uint32_t object = 0, vt = 0;
+            if (Read(node + 0x40, &object, 4) && object && Read(object, &vt, 4) && bot_sense::KindOf(vt) != coop_bot::EnemyKind::Unknown && !IsPlayerOrNecroEntity(object) &&
+                phasing::Alive(object) && Twitchy(object)) {
+                bool known = false;
+                Spot* free = nullptr;
+                for (Spot& s : spots) {
+                    if (s.entity == object) known = true;
+                    if (!s.entity && !free) free = &s;
+                }
+                if (!known && free) {
+                    Spot n{};
+                    n.entity = object;
+                    n.bone = limbbomb::PickLimb(object, n.zone, n.zoneHp);
+                    if (n.bone >= 0) {
+                        *free = n;
+                        Show(*free, now);
+                        if (InterlockedIncrement(&placed) <= 20)
+                            gate::Event("twitchy spot: on %08X (kind %d) zone %u bone %d: element %08X (%ld tinted blue so far)", object, static_cast<int>(bot_sense::KindOf(vt)),
+                                        n.zone, n.bone, free->glow.slot, static_cast<long>(tinted));
+                    } else {
+                        n.bone = -1;   // no limb: kept so it is not tried every tick
+                        *free = n;
+                    }
+                }
+            }
+            if (!Read(node + 0x34, &node, 4)) break;
+        }
+    }
+}
+void SafeTick(DWORD now) {
+    __try { Tick(now); } __except (EXCEPTION_EXECUTE_HANDLER) { enabled = false; gate::Event("twitchy spot: a fault: off"); }
+}
+}  // namespace twitchspot
 // 0.1.3.234: the effect probe ([Debug] FxProbe, research, read only). The user wants a buffed
 // player's own effects coloured (red kinesis for Super Kinesis, and stasis, the RIG UI, health, the
 // stasis meter, thrown objects, weapon lasers, the breadcrumbs, the weapon d-pad menu, the visor, the
@@ -8555,6 +8681,7 @@ void Tick(DWORD now) {
     fxtest::Tick(now);
     fxlook::Tick(now);   // 0.1.3.363: the picked effects on mines, pushed enemies and buff markers
     limbbomb::SafeTick(now);   // 0.1.3.248
+    twitchspot::SafeTick(now);   // 0.1.3.386: the TWITCHY curse's blue stasis spot
     cystmine::Tick(now);   // 0.1.3.240
     hunterlook::SafeTick(now);   // 0.1.3.281: the Hunter test
     curseicons::Tick(now);

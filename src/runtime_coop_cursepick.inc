@@ -16,7 +16,8 @@ constexpr unsigned kMaxGhosts = 1024;
 constexpr uint8_t kKind = 32;
 // the per-enemy curses shared (bit = curse number)
 constexpr int kShared[] = {survival_curses::kFrail, survival_curses::kThickSkin, survival_curses::kStasisJam, survival_curses::kPhantom,
-                           survival_curses::kMiasma, survival_curses::kRegeneration, survival_curses::kPoverty};
+                           survival_curses::kMiasma, survival_curses::kRegeneration, survival_curses::kPoverty,
+                           survival_curses::kTwitchy};   // 0.1.3.386: the twitchy spot shows on the same enemies everywhere
 volatile LONG sentPackets = 0, entriesSent = 0, infoMismatch = 0, receivedPackets = 0, resolved = 0, unresolved = 0;
 // --- host ---
 struct HostPick { uint32_t proxy; uint16_t mask; };
