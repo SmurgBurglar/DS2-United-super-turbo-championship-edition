@@ -455,7 +455,12 @@ bool PullDue(uint32_t e, DWORD now) {
 // start only when wanted: off at start, it stays off until a restart. Returns false then.
 bool ReloadMineSettings(const std::string& ini) {
     const bool lifeWanted = GetPrivateProfileIntA("Loadout", "LineGunDurationLife", 1, ini.c_str()) != 0;
-    durationLife = lifeWanted && fusePatched;
+    // 0.1.3.392: before the first level the fuse patch has not been tried yet (PatchFuse runs there):
+    // a save at the main menu keeps the wish for it instead of switching the life off for the session.
+    const bool patchMissing = fuseTried && !fusePatched;
+    durationLife = lifeWanted && !patchMissing;
+    // 0.1.3.392: switched off, the fuse goes back to the game's 5 s (UpdateLife no longer sets it)
+    if (!durationLife && fusePatched) mineFuse = 5.0f;
     fieldsOn = GetPrivateProfileIntA("Loadout", "LineGunField", 1, ini.c_str()) != 0;
     char text[32] = "";
     GetPrivateProfileStringA("Loadout", "LineGunMineLifeFull", "15", text, sizeof(text), ini.c_str());
@@ -467,7 +472,7 @@ bool ReloadMineSettings(const std::string& ini) {
     lifeAt = 0;   // the next UpdateLife looks again
     Line("mine settings read again: life %s (fully upgraded %.0f s); walls %.1f m high%s", durationLife ? "lengthened by the Duration nodes" : "5 s", lifeFull, fieldHeight,
          fieldsOn ? ", three or more mines make a field" : ", walls only");
-    return !(lifeWanted && !fusePatched);
+    return !(lifeWanted && patchMissing);
 }
 
 namespace aimfsm { void Install(); }

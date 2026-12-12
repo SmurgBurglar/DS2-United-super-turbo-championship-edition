@@ -4197,7 +4197,7 @@ void Tick(DWORD now) {
     const int result = reload(note, static_cast<int>(sizeof(note)));
     if (result < 0) return;   // the randomizer half is not up yet: the next frame asks again
     pending = false;
-    mesh::ownSeed = static_cast<uint32_t>(GetPrivateProfileIntA("DS2Randomizer", "Seed", 1, native_settings::unitedPath.c_str()));
+    mesh::ownSeed = static_cast<uint32_t>(GetPrivateProfileIntA("DS2Randomizer", "Seed", 1, path.c_str()));   // 0.1.3.392: the randomizer's own file
     InterlockedIncrement(&reloads);
     gate::Event("live settings: DS2Randomizer.ini read again (no Isaac in the world): result %d (1 enemy plans, 2 blueprints, 4 multiplier, 8 infector rule)%s%s",
                 result, note[0] ? "; still at the next start: " : "", note);
