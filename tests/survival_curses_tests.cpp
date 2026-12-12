@@ -54,8 +54,39 @@ void Levels() {
     assert(!Picked(123, kFrail, 7, 0) && Picked(123, kFrail, 7, 100));
 }
 
+// 0.1.3.388: the campaign curse's draw never gives the curse the last turn drew while another one
+// has a weight, also after a turn whose CampaignChance said no (the simulated turn loop below)
+void CampaignDraw() {
+    unsigned w[kCurseEnd]{};
+    assert(DrawAvoiding(w, kNone, 12345) == kNone);
+    w[kFrail] = 1;
+    for (uint32_t r = 0; r < 50; ++r) assert(DrawAvoiding(w, kFrail, r) == kFrail);   // the only one comes again
+    w[kDrought] = 1;
+    w[kPoverty] = 3;
+    unsigned seen[kCurseEnd]{};
+    for (uint32_t r = 0; r < 5000; ++r) {
+        const int c = DrawAvoiding(w, kDrought, r * 2654435761u);
+        assert(c == kFrail || c == kPoverty);
+        ++seen[c];
+    }
+    assert(seen[kFrail] > 1000 && seen[kFrail] < 1500 && seen[kPoverty] > 3500);   // 1 : 3
+    // the turns: draw, then a 50% chance; the next turn avoids the last one drawn either way
+    uint32_t rng = 0x1234567u;
+    auto next = [&] { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return rng; };
+    int last = kNone;
+    unsigned misses = 0;
+    for (int turn = 0; turn < 10000; ++turn) {
+        const int pick = DrawAvoiding(w, last, next());
+        assert(Valid(pick) && pick != last);
+        last = pick;
+        if (next() % 100u >= 50) ++misses;   // said no: nothing comes, the pick still counts as drawn
+    }
+    assert(misses > 4000 && misses < 6000);
+}
+
 int main() {
     Levels();
+    CampaignDraw();
     {   // 0.193: the decade schedule: tens digit, one more on 3, 6, 8; all different, the same each time
         Config d;
         const unsigned want[] = {0, 0, 0, 1, 0, 0, 1, 0, 1, 0, 1, 1, 1, 2, 1, 1, 2, 1, 2, 1, 2, 2, 2, 3};

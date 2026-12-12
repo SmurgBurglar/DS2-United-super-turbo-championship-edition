@@ -233,6 +233,24 @@ inline void PopCounts(unsigned regular, unsigned& exploders, unsigned& crawlers,
     exploders = n - half;
     crawlers = (half * crawlerPercent + 50) / 100;
 }
+// 0.1.3.388: the campaign curse's draw (runtime_coop_escalation.inc, campaigncurse::Tick): one curse
+// by the weights w[1..13] (0: left out), another one than `avoid` (the curse the last turn drew,
+// whether its CampaignChance let it come or not) if another one has a weight; `r` a random number.
+// kNone when no curse has a weight.
+inline int DrawAvoiding(const unsigned* w, int avoid, uint32_t r) {
+    unsigned others = 0, all = 0;
+    for (int c = kFrail; c < kCurseEnd; ++c) { all += w[c]; if (c != avoid) others += w[c]; }
+    const bool skip = others > 0;
+    const unsigned total = skip ? others : all;
+    if (!total) return kNone;
+    r %= total;
+    for (int c = kFrail; c < kCurseEnd; ++c) {
+        if ((skip && c == avoid) || !w[c]) continue;
+        if (r < w[c]) return c;
+        r -= w[c];
+    }
+    return kNone;
+}
 // How many extra enemies Horde adds to a queue of `queued`.
 inline unsigned HordeExtra(unsigned queued, const Config& c) { return (queued * c.hordeExtra + 50) / 100; }
 

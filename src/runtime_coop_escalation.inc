@@ -141,6 +141,9 @@ unsigned times[14]{};
 DWORD switchAt = 0, receivedAt = 0;
 LONG fromHost[16]{};
 LONG shownTurn = 0;
+// 0.1.3.388: the curse the last turn drew, whether its CampaignChance let it come or not. The next
+// turn draws another one; chosen[14] is 0 after a turn whose chance said no, so it could not say.
+int lastDrawn = 0;
 uint32_t rng = 0;
 volatile LONG turns = 0, packets = 0;
 bool Fits(int c) {
@@ -234,22 +237,17 @@ void Tick(DWORD now) {
     if (!switchAt || now - switchAt >= minutes * 60000u) {
         switchAt = now | 1;
         if (!rng) rng = (GetTickCount() * 2654435761u) | 1;
-        // another curse than the last one, if another one has a weight; 0.1.3.387: a curse whose
-        // campaign chance is 0 is left out
+        // another curse than the last one drawn, if another one has a weight; 0.1.3.387: a curse
+        // whose campaign chance is 0 is left out; 0.1.3.388: "the last one" is the last one drawn,
+        // also when its campaign chance said no (survival_curses::DrawAvoiding)
         unsigned w[14]{};
-        for (int c = 1; c < 14; ++c) w[c] = ChanceOf(c) ? weights[c] : 0u;
-        unsigned others = 0, all = 0;
-        for (int c = 1; c < 14; ++c) { all += w[c]; if (c != chosen[14]) others += w[c]; }
-        const bool skipLast = others > 0;
-        const unsigned total = skipLast ? others : all;
+        unsigned total = 0;
+        for (int c = 1; c < 14; ++c) { w[c] = ChanceOf(c) ? weights[c] : 0u; total += w[c]; }
         int pick = 0;
         if (total) {
             rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
-            unsigned r = rng % total;
-            for (int c = 1; c < 14 && !pick; ++c) {
-                if ((skipLast && c == chosen[14]) || !w[c]) continue;
-                if (r < w[c]) pick = c; else r -= w[c];
-            }
+            pick = survival_curses::DrawAvoiding(w, lastDrawn, rng);
+            if (pick) lastDrawn = pick;
         }
         bool missed = false;
         if (pick) {   // 0.1.3.387: then its campaign chance

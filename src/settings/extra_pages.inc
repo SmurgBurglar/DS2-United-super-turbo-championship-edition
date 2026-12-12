@@ -59,7 +59,8 @@
 // A Link row and the Back row (the last row of every sub page) open their page with left or right,
 // or with Enter / A (ExtraTick).
 // Seed: left / right step it by one; X (pad) or the X key draws a random one; Enter / A starts
-// typing (number keys, Backspace), Enter / A again or leaving the row saves it.
+// typing (number keys, Backspace), Enter / A again or leaving the row saves it. While typing,
+// left / right do nothing (0.1.3.388: they threw the typed digits away).
 // Greppable: "native settings: Extra:".
 
 constexpr int kExtraSlots = 20;
@@ -721,7 +722,13 @@ void ChangeItem(int slot, void* descriptor, int direction) {
         break;
     }
     case Kind::Seed: {
-        seedTyping = false;
+        // 0.1.3.388 (the user: "pressing left or right while typing a seed throws away the digits
+        // typed so far"): while a seed is being typed, left / right leave it as it is; Enter / A
+        // saves it, then left / right step the saved seed again.
+        if (seedTyping) {
+            RedrawSlot(slot);
+            break;
+        }
         const unsigned seed = randomizerValues[0];
         SetSeed(left ? (seed ? seed - 1 : kSeedMax) : (seed >= kSeedMax ? 0 : seed + 1), left ? "left" : "right");
         break;
