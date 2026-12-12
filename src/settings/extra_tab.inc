@@ -4,8 +4,8 @@
 // Controls, Difficulty). The game has no fourth settings screen, so Extra opens
 // the Controls screen (PC07) with only United's rows on it (Aimed Quick Turn,
 // Quick Turn Button, UI Button Prompts) and its header text swapped to Extra.
-//  - the lists' row counts are constructor immediates ([screen+0x220] at
-//    0x00AA9F76 FE04 = 3, 0x00AAC306 SP19 = 4), raised by one;
+//  - the live item and label counts are expanded before iterator setup;
+
 //  - the label getters (vtable +0xB4: 0x00A357A0, 0x00A37D00, thiscall(out, a,
 //    row, b) ret 0x10, out[0] = b, out[1] = text) give the new row its word;
 //  - the select handlers (vtable +0x80: 0x00A88380, 0x00A4DD80, thiscall(row))
@@ -15,12 +15,6 @@
 // (or without the expanded streams) none of this is installed.
 constexpr uintptr_t kFe04Label = 0x6357A0, kSp19Label = 0x637D00;
 constexpr uintptr_t kFe04Select = 0x688380, kSp19Select = 0x64DD80;
-constexpr uintptr_t kFe04Count = 0x6A9F76, kSp19Count = 0x6AC306;
-// 0.1.3.379: the item count the cursor and the row clips use is the base screen's +0x1A8, the
-// second argument of its constructor (0x00A397F0): push 3 at 0x00AA9F43 (FE04), push 4 at
-// 0x00AAC2D3 (SP19). 0.1.3.375 raised only +0x220, so the fifth row had no label and the cursor
-// wrapped past it (the user, 12.12.).
-constexpr uintptr_t kFe04Items = 0x6A9F41, kSp19Items = 0x6AC2D1;
 constexpr int kFe04Rows = 3, kSp19Rows = 4, kControlsEntry = 2;
 constexpr uint32_t kControlsTitleHash = 0x738A4116;   // sdbm("fe_top_contr"), the Controls movie's header
 const char kExtraLabel[] = "Extra";
@@ -93,41 +87,28 @@ bool __fastcall ExtraSelect(void* screen, void*, int row) {
     return hook.thiscall<bool>(screen, row);
 }
 
-bool PatchRowCount(FILE* log, uintptr_t rva, int stock) {
-    const unsigned char expect[] = {0xC7, 0x86, 0x20, 0x02, 0x00, 0x00, static_cast<unsigned char>(stock), 0x00, 0x00, 0x00};
-    unsigned char now[sizeof(expect)]{};
-    const uintptr_t site = base + rva;
-    if (!Read(site, now, sizeof(now)) || std::memcmp(now, expect, sizeof(now))) {
-        std::fprintf(log, "native settings: Extra: row count at %08X differs, not patched\n", static_cast<unsigned>(site));
-        return false;
-    }
-    DWORD old = 0;
-    if (!VirtualProtect(reinterpret_cast<void*>(site + 6), 1, PAGE_EXECUTE_READWRITE, &old)) return false;
-    *reinterpret_cast<volatile unsigned char*>(site + 6) = static_cast<unsigned char>(stock + 1);
-    VirtualProtect(reinterpret_cast<void*>(site + 6), 1, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(site + 6), 1);
-    return true;
-}
+safetyhook::MidHook optionsLayoutHook;
+bool mainOptionsReady = false, pauseOptionsReady = false;
 
-// push 0 / push <stock> / push '<id>' at the start of the list's constructor: <stock> + 1.
-bool PatchItemCount(FILE* log, uintptr_t rva, int stock, const char* id) {
-    unsigned char expect[] = {0x6A, 0x00, 0x6A, static_cast<unsigned char>(stock), 0x68, 0, 0, 0, 0};
-    std::memcpy(expect + 5, id, 4);
-    unsigned char now[sizeof(expect)]{};
-    const uintptr_t site = base + rva;
-    if (!Read(site, now, sizeof(now)) || std::memcmp(now, expect, sizeof(now))) {
-        std::fprintf(log, "native settings: Extra: item count at %08X differs, not patched\n", static_cast<unsigned>(0x400000 + rva));
-        return false;
+// FE04 and SP19 also have inlined constructors. Set both live counts just
+// before the common layout routine reads +0x1A8 to initialize its iterator.
+void PrepareOptionsLayout(SafetyHookContext& ctx) {
+    uint32_t vt = 0;
+    if (!Read(ctx.esi, &vt, sizeof(vt))) return;
+    const int stock = mainOptionsReady && vt == base + 0x17395E8 ? kFe04Rows :
+                      pauseOptionsReady && vt == base + 0x173A5A8 ? kSp19Rows : 0;
+    if (!stock) return;
+    auto& items = *reinterpret_cast<int*>(ctx.esi + 0x1A8);
+    auto& labels = *reinterpret_cast<int*>(ctx.esi + 0x220);
+    if ((items != stock && items != stock + 1) || (labels != stock && labels != stock + 1)) return;
+    if (items == stock + 1 && labels == stock + 1) return;
+    if (settingsLog) {
+        std::fprintf(settingsLog, "native settings: Extra live layout %s: items %d, labels %d -> %d\n",
+                     stock == kFe04Rows ? "FE04" : "SP19", items, labels, stock + 1);
+        std::fflush(settingsLog);
     }
-    DWORD old = 0;
-    if (!VirtualProtect(reinterpret_cast<void*>(site + 3), 1, PAGE_EXECUTE_READWRITE, &old)) return false;
-    *reinterpret_cast<volatile unsigned char*>(site + 3) = static_cast<unsigned char>(stock + 1);
-    VirtualProtect(reinterpret_cast<void*>(site + 3), 1, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(site + 3), 1);
-    std::fprintf(log, "native settings: Extra: item count (+0x1A8) at %08X raised %d -> %d\n", static_cast<unsigned>(0x400000 + rva), stock, stock + 1);
-    return true;
+    items = labels = stock + 1;
 }
-
 void InstallExtraTab(FILE* log) {
     char exe[MAX_PATH]{};
     GetModuleFileNameA(nullptr, exe, MAX_PATH);
@@ -144,16 +125,19 @@ void InstallExtraTab(FILE* log) {
     static const unsigned char kSp19LabelBytes[] = {0x8B, 0x44, 0x24, 0x0C, 0x8B, 0x0C, 0x85, 0x78, 0x01, 0xF6, 0x01};
     static const unsigned char kFe04SelectBytes[] = {0x8B, 0x4C, 0x24, 0x04, 0x56, 0x32, 0xC0, 0x83, 0xE9, 0x00, 0x57};
     static const unsigned char kSp19SelectBytes[] = {0x8B, 0x4C, 0x24, 0x04, 0x32, 0xC0, 0x83, 0xF9, 0x03, 0x0F};
+    static const unsigned char countRead[] = {0x8B,0x8E,0xA8,0x01,0x00,0x00};
+    if (!hook_site::InstallMid(log, "native settings Options live counts", base + 0x650B1D,
+                               countRead, sizeof(countRead), PrepareOptionsLayout, optionsLayoutHook)) return;
     const bool fe04 = hook_site::Install(log, "native settings Extra: main menu Options label", base + kFe04Label, kFe04LabelBytes, sizeof(kFe04LabelBytes),
                                          reinterpret_cast<void*>(ExtraLabel<kFe04Rows>), fe04LabelHook) &&
                       hook_site::Install(log, "native settings Extra: main menu Options select", base + kFe04Select, kFe04SelectBytes, sizeof(kFe04SelectBytes),
-                                         reinterpret_cast<void*>(ExtraSelect<kFe04Rows>), fe04SelectHook) &&
-                      PatchRowCount(log, kFe04Count, kFe04Rows) && PatchItemCount(log, kFe04Items, kFe04Rows, "40EF");
+                                         reinterpret_cast<void*>(ExtraSelect<kFe04Rows>), fe04SelectHook);
     const bool sp19 = hook_site::Install(log, "native settings Extra: pause Options label", base + kSp19Label, kSp19LabelBytes, sizeof(kSp19LabelBytes),
                                          reinterpret_cast<void*>(ExtraLabel<kSp19Rows>), sp19LabelHook) &&
                       hook_site::Install(log, "native settings Extra: pause Options select", base + kSp19Select, kSp19SelectBytes, sizeof(kSp19SelectBytes),
-                                         reinterpret_cast<void*>(ExtraSelect<kSp19Rows>), sp19SelectHook) &&
-                      PatchRowCount(log, kSp19Count, kSp19Rows) && PatchItemCount(log, kSp19Items, kSp19Rows, "91PS");
+                                         reinterpret_cast<void*>(ExtraSelect<kSp19Rows>), sp19SelectHook);
+    mainOptionsReady = fe04;
+    pauseOptionsReady = sp19;
     extraInstalled = fe04 || sp19;
     std::fprintf(log, "native settings: Extra tab: main menu Options %s, pause Options %s\n", fe04 ? "ready" : "NOT ready", sp19 ? "ready" : "NOT ready");
 }
