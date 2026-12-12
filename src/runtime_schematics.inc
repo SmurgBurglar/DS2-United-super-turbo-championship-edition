@@ -6,6 +6,7 @@
 #include <optional>
 #include <algorithm>
 #include <array>
+#include <string>
 #include "generated_schematic_catalog.h"
 #include "generated_schematic_blueprints.h"
 #include "generated_schematic_store_levels.h"
@@ -191,11 +192,9 @@ void OnStoreGate(SafetyHookContext& context) {
     }
 }
 
-bool InstallStoreGate(const char* ini, FILE* log) {
-    if (GetPrivateProfileIntA("SchematicRandomizer", "StoreFollowsSchematics", 1, ini) == 0) {
-        std::fprintf(log, "schematics store: StoreFollowsSchematics=0, items unlock at their authored chapter\n");
-        return false;
-    }
+// Which store rewards move with their schematic, from the policy. log may be null.
+void ComputeStoreShifts(FILE* log) {
+    storeShiftCount = 0;
     for (size_t i = 0; i < kCount; ++i) {
         Guid selected{};
         if (policy->Select(kCampaignSources[i].entity, kCampaignSources[i].kind, kCampaignSources[i].reward, selected) != Result::Selected)
@@ -204,13 +203,22 @@ bool InstallStoreGate(const char* ini, FILE* log) {
         const char* name = "?";
         for (const auto& level : kStoreLevels) if (level.reward == selected) name = level.name;
         if (place < 0 || own < 0) {
-            std::fprintf(log, "schematics store: no authored chapter for %s, left as it is\n", name);
+            if (log) std::fprintf(log, "schematics store: no authored chapter for %s, left as it is\n", name);
             continue;
         }
         auto& shift = storeShifts[storeShiftCount++];
         shift.reward = selected; shift.vanilla = own; shift.shifted = place; shift.name = name;
-        std::fprintf(log, "schematics store: %s chapter %d -> %d\n", name, own, place);
+        shift.loggedChapter = -1;
+        if (log) std::fprintf(log, "schematics store: %s chapter %d -> %d\n", name, own, place);
     }
+}
+
+bool InstallStoreGate(const char* ini, FILE* log) {
+    if (GetPrivateProfileIntA("SchematicRandomizer", "StoreFollowsSchematics", 1, ini) == 0) {
+        std::fprintf(log, "schematics store: StoreFollowsSchematics=0, items unlock at their authored chapter\n");
+        return false;
+    }
+    ComputeStoreShifts(log);
     // test dl,dl / jne / mov eax,[esi+1Ch] / cmp eax,[edi+38h] / jg +8 / mov eax,[esi+20h] / cmp eax,[edi+3Ch] / jle +7
     const unsigned char gate[] = {0x84,0xD2,0x75,0x17,0x8B,0x46,0x1C,0x3B,0x47,0x38,0x7F,0x08,0x8B,0x46,0x20,0x3B,0x47,0x3C,0x7E,0x07};
     if (!CheckSignature(log, "store chapter gate", kStoreGateRva - 7, gate, sizeof(gate))) return false;
@@ -294,6 +302,38 @@ bool Reseed(unsigned newSeed, FILE* log) {
     seed = newSeed;
     BuildPolicy(log);
     if (log) std::fprintf(log, "schematics reseed: %u -> %u (the host's seed)\n", before, seed);
+    return true;
+}
+
+// 0.1.3.389: DS2Randomizer.ini saved while the game runs; game thread, no Isaac in the world
+// (DS2Randomizer_ReloadSettings). The seed (sessionSeed, the randomizer's own, which is the
+// host's in a co-op session, unless [SchematicRandomizer] has its own Seed) and the two opener
+// rules come again; blueprints built from now on follow them, the store's moved chapters too.
+// Enabled and StoreFollowsSchematics stay as the game started: their hooks go in at start.
+// Returns true when the policy was rebuilt; restartOnly gets Enabled when it was switched on.
+bool Reconfigure(const char* ini, unsigned sessionSeed, std::string& restartOnly) {
+    std::lock_guard<std::mutex> guard(lock);
+    const bool wanted = GetPrivateProfileIntA("SchematicRandomizer", "Enabled", 0, ini) != 0;
+    if (!active || !policy) {
+        if (wanted) restartOnly += " SchematicRandomizer.Enabled";
+        return false;
+    }
+    char explicitSeed[32]{};
+    GetPrivateProfileStringA("SchematicRandomizer", "Seed", "", explicitSeed, sizeof(explicitSeed), ini);
+    const bool follows = !explicitSeed[0];
+    const unsigned wantedSeed = follows ? sessionSeed : static_cast<unsigned>(GetPrivateProfileIntA("SchematicRandomizer", "Seed", 1, ini));
+    const bool first = GetPrivateProfileIntA("SchematicRandomizer", "FirstIsWeapon", 1, ini) != 0;
+    const bool second = GetPrivateProfileIntA("SchematicRandomizer", "SecondIsSuit", 1, ini) != 0;
+    const bool storeWanted = GetPrivateProfileIntA("SchematicRandomizer", "StoreFollowsSchematics", 1, ini) != 0;
+    if (storeWanted != static_cast<bool>(storeHook)) restartOnly += " SchematicRandomizer.StoreFollowsSchematics";
+    if (!wanted) restartOnly += " SchematicRandomizer.Enabled";
+    if (follows == followsSessionSeed && wantedSeed == seed && first == firstIsWeapon && second == secondIsSuit) return false;
+    followsSessionSeed = follows;
+    seed = wantedSeed;
+    firstIsWeapon = first;
+    secondIsSuit = second;
+    BuildPolicy(nullptr);
+    if (storeHook) ComputeStoreShifts(nullptr);
     return true;
 }
 

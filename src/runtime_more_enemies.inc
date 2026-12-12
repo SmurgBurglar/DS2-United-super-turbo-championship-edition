@@ -74,8 +74,8 @@ thread_local bool moreEnemiesInside = false;
 // a leftover can never swallow a later room's honest death.
 // hordeCopy stays set while a repeat is dispatched, for diagnostics.
 unsigned swarmHorde = 6, packHorde = 4;
-// Filled once by LoadMoreEnemiesSettings, before any hook exists, and never
-// changed after that. Turning hordes off later only sets hordesOff, so the game
+// Filled once by LoadMoreEnemiesSettings, before any hook exists; after that only
+// the sizes in it change (ReloadMoreEnemiesSettings, game thread), never its keys. Turning hordes off later only sets hordesOff, so the game
 // thread never reads the map while another thread clears it.
 std::map<std::string, unsigned> hordeSizes;
 volatile LONG hordesOff = 0;
@@ -2030,6 +2030,44 @@ void LoadMoreEnemiesSettings(const std::string& ini) {
                                     static_cast<int>(ds2::kMoreEnemiesMaxPerTrigger));
         moreEnemiesFamilyTotals.emplace(record.family, static_cast<unsigned>(total));
     }
+}
+
+// 0.1.3.389: DS2Randomizer.ini saved while the game runs; the co-op plugin calls this on the game
+// thread while no Isaac is in the world (DS2Randomizer_ReloadSettings). The numbers the spawn
+// hook reads come again: MoreEnemies (on only where the hook went in at start), the scripted
+// skip, CrossFamily, MaxPerTrigger, PerSecond, [MoreEnemies] counts and the horde sizes. The
+// family totals and hordes are changed in place, never grown or cut.
+// The vent switches, ExtraSpawns and the re-enabled spawns stay as the game started.
+// Returns true when the hook is in, so the numbers count.
+bool ReloadMoreEnemiesSettings(const std::string& ini, std::string& restartOnly) {
+    const bool hooked = static_cast<bool>(moreEnemiesHook);
+    const bool wanted = ConfigInt(ini, "DS2Randomizer", "MoreEnemies", 0, 0, 1) != 0;
+    if (wanted && !hooked) restartOnly += " MoreEnemies";
+    moreEnemies.enabled = wanted && hooked;
+    moreEnemiesSkipScene = ConfigInt(ini, "DS2Randomizer", "MoreEnemiesSkipScripted", 1, 0, 1) != 0;
+    moreEnemies.crossFamily = ConfigInt(ini, "DS2Randomizer", "MoreEnemiesCrossFamily", 1, 0, 1) != 0;
+    moreEnemies.perTrigger = static_cast<unsigned>(ConfigInt(ini, "DS2Randomizer",
+        "MoreEnemiesMaxPerTrigger", 3, 1, static_cast<int>(ds2::kMoreEnemiesMaxPerTrigger)));
+    moreEnemies.budgetPerSecond = static_cast<unsigned>(ConfigInt(ini, "DS2Randomizer",
+        "MoreEnemiesPerSecond", 48, 0, static_cast<int>(ds2::kMoreEnemiesMaxPerSecond)));
+    moreEnemies.defaultTotal = static_cast<unsigned>(ConfigInt(ini, "MoreEnemies",
+        "Default", 1, 1, static_cast<int>(ds2::kMoreEnemiesMaxPerTrigger)));
+    for (auto& entry : moreEnemiesFamilyTotals)
+        entry.second = static_cast<unsigned>(ConfigInt(ini, "MoreEnemies", entry.first.c_str(),
+                                                       static_cast<int>(moreEnemies.defaultTotal), 1,
+                                                       static_cast<int>(ds2::kMoreEnemiesMaxPerTrigger)));
+    swarmHorde = static_cast<unsigned>(ConfigInt(ini, "DS2Randomizer", "SwarmHorde", 6, 1, 12));
+    packHorde = static_cast<unsigned>(ConfigInt(ini, "DS2Randomizer", "PackHorde", 4, 1, 12));
+    // Only the sizes of the hordes the game started with: the map is never grown or cut after
+    // start (HordesActive reads it from any thread). A size of 1 is no horde (MarkHordeReplacement
+    // returns at once), so a horde switched off keeps its entry.
+    for (const char* family : {"SwarmEnemy", "PackEnemy"}) {
+        const unsigned size = family[0] == 'S' ? swarmHorde : packHorde;
+        const auto found = hordeSizes.find(family);
+        if (found != hordeSizes.end()) found->second = size;
+        else if (size > 1) restartOnly += family[0] == 'S' ? " SwarmHorde" : " PackHorde";
+    }
+    return hooked;
 }
 
 bool InstallMoreEnemies(FILE* log, bool broodSpawns) {

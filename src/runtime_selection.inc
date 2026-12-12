@@ -419,6 +419,61 @@ void LoadEnemyPool(const std::string& ini) {
     }
 }
 
+// 0.1.3.389: DS2Randomizer.ini saved while the game runs. The co-op plugin calls this (through
+// DS2Randomizer_ReloadSettings) on the game thread while no Isaac is in the world, so no spawn
+// reads the plans meanwhile. It reads again what only steers the draw over the pool that is
+// already loaded: Enabled (only off and back on: a randomizer that was off at start has no
+// hook), Chance, CrossFamily, TwitcherChance, SeveredPregnantChance, EnhancedChance,
+// MoreEnemiesMixKinds, [SourceChance], [Sources], [Weights] and the seed the caller set (a co-op
+// client keeps the host's seed until it leaves the session). What the pool and its streams are made of
+// (Twitchers, Variants, [Targets], [ExperimentalClasses], [VentFamilies], GlobalTemplates, the
+// vent switches) is still read at start only. The caller sets settings.seed first. Returns true
+// when the plans were rebuilt; restartOnly gets the keys that changed but wait for a restart.
+bool ReloadSelectionSettings(const std::string& ini, std::string& restartOnly) {
+    if (pool.empty()) return false;
+    const bool wantedOn = GetPrivateProfileIntA("DS2Randomizer", "Enabled", 0, ini.c_str()) != 0;
+    if (survivalOnly && wantedOn) restartOnly += " Enabled(survival only at start)";
+    const bool on = wantedOn && !survivalOnly;
+    settings.chance = on ? static_cast<unsigned>(ConfigInt(ini, "DS2Randomizer", "Chance", 100, 0, 100)) : 0;
+    settings.crossFamily = GetPrivateProfileIntA("DS2Randomizer", "CrossFamily", 0, ini.c_str()) != 0;
+    settings.twitcherChance = twitchersEnabled && on ? static_cast<unsigned>(ConfigInt(ini, "DS2Randomizer", "TwitcherChance", 15, 0, 100)) : 0;
+    settings.pregnantChance = twitchersEnabled && on ? static_cast<unsigned>(ConfigInt(ini, "DS2Randomizer", "SeveredPregnantChance", 15, 0, 100)) : 0;
+    if (!twitchersEnabled && !twitchersRefused[0] && ConfigInt(ini, "DS2Randomizer", "Twitchers", 1, 0, 1) != 0) restartOnly += " Twitchers";
+    settings.sourceChance.clear();
+    settings.enhancedChance = -1;
+    if (on) {
+        for (const auto& row : ds2::kEnemyCatalog) {
+            if (settings.sourceChance.count(row.family)) continue;
+            const int own = ConfigInt(ini, "SourceChance", row.family, -1, -1, 100);
+            if (own >= 0) settings.sourceChance[row.family] = static_cast<unsigned>(own);
+        }
+        settings.enhancedChance = ConfigInt(ini, "DS2Randomizer", "EnhancedChance", -1, -1, 100);
+    }
+    moreEnemiesMixKinds = !survivalOnly && ConfigInt(ini, "DS2Randomizer", "MoreEnemiesMixKinds", 0, 0, 1) != 0;
+    // The catalogue's own rows: the variant and Severed rows appended at start keep what they were given.
+    for (auto& record : pool) {
+        if (!record.variantName.empty() || record.retargeted) continue;
+        record.sourceChance = static_cast<unsigned>(ConfigInt(ini, "Sources", record.family.c_str(), 100, 0, 100));
+        record.sourceEnabled = record.sourceChance > 0;
+        record.weight = ConfigInt(ini, "Weights", record.family.c_str(), 100, 0, 1000);
+    }
+    std::vector<ds2::SelectionPlan> fresh, freshAllowed;
+    fresh.reserve(pool.size());
+    freshAllowed.reserve(pool.size());
+    unsigned twitcherFull = 0, twitcherEmpty = 0;
+    for (const auto& source : pool) {
+        fresh.push_back(ds2::buildPlan(settings, source, pool, maxDonorLookups));
+        freshAllowed.push_back(ds2::buildAllowedSpawnerPlan(settings, source, pool, maxDonorLookups));
+        if (fresh.back().twitcherOnly) ++(fresh.back().donors.empty() ? twitcherEmpty : twitcherFull);
+    }
+    plans.swap(fresh);
+    allowedSpawnerPlans.swap(freshAllowed);
+    twitcherPlans = twitcherFull;
+    twitcherPlansEmpty = twitcherEmpty;
+    ResetCopyPlans();
+    return true;
+}
+
 // Called after the original lookup, before the original creation call.
 void OnLookup(SafetyHookContext& ctx) {
     if (!settings.enabled) return;

@@ -39,7 +39,7 @@ namespace DS2CoopConfig
         public static readonly Dictionary<string, string> GroupIntro = new Dictionary<string, string>
         {
             { Curated.Coop, "Online co-op between several copies of the game. Most switches have to match on every machine; the host decides levels, checkpoints and enemies." },
-            { Curated.Bots, "Companion bots: up to three extra Isaacs the game itself runs. They follow you, fight, loot, shop and heal. Each bot's personality is at the end of this page." },
+            { Curated.Bots, "Companion bots: up to three extra Isaacs the game itself runs. They follow you, fight, loot, shop and heal. Each bot's personality is at the end of this page. Most switches apply at once after saving; the number of bots, shopping, kinesis and personalities apply at the next loading screen or the main menu. Turning on bots or a feature that was off when the game started requires a restart." },
             { Curated.Survival, "Survival waves on multiplayer maps and campaign arenas. Wave rules reload between runs or during a level transition. Enabling the Survival director requires a restart. The wave tables are on the Expert page." },
             { Curated.Curses, "Cursed waves, power-up drops and poison enemies. Buff and poison tuning reloads during loading or at the main menu. Curse scheduling changes apply between runs. The host's settings decide." },
             { Curated.Multiplayer, "Necromorph players in story co-op, the pre-game lobby, the multiplayer character setup and the multiplayer map visit. Experimental." },
@@ -47,7 +47,7 @@ namespace DS2CoopConfig
             { Curated.Extras, "How it looks and what you carry: colours, menus, the turret and gadgets, voice packs, Dementia, the difficulty question and the debug menu." },
             { Expert, "Every other key in DS2United.ini, grouped by section, with the note from its template. Most of these are tuning values, experiments and diagnostics: change one only when you know what the line does. A key marked \"not in file\" uses the plugin's built-in value until you add it." },
             { Stats, "Change what your guns and your suit can do: magazine size, damage, reload and fire rate, and the most health, stasis energy and air you can have. Percent of what the game gives: 100 changes nothing. Your own guns and suit only." },
-            { General, "The enemy randomizer's main switches: it replaces the campaign's enemies by seed. Restart after changing the randomizer mode or seed. Back up your saves." },
+            { General, "The enemy randomizer's main switches: it replaces the campaign's enemies by seed. The seed, chances and weights apply at the next loading screen (a checkpoint reload counts) or the main menu. Turning the randomizer on when it was off at start, Twitchers, Variants and the vent switches require a restart. Back up your saves." },
             { Enemies, "Which enemies may be replaced, what may replace them, and how often each kind is picked." },
             { More, "More enemies per spawn point, and hordes. These cost performance; the defaults are tested." },
             { Loot, "Ammo and credits in pickups." },

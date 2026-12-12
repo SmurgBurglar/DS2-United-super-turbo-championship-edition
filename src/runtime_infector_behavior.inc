@@ -155,13 +155,11 @@ bool __fastcall OnFilterTarget(uint32_t npc, void*, uint32_t candidate) {
     return originalFilter ? originalFilter(npc, candidate) : false;
 }
 
+// 0.1.3.389: the slot is swapped whether or not InfectorIgnoresPlayer is on, so the setting can be
+// switched while the game runs (Reload); switched off, OnFilterTarget hands every call to the game's own.
 void Install(FILE* log, const std::string& ini) {
-    enabled = GetPrivateProfileIntA("Gameplay", "InfectorIgnoresPlayer", 0, ini.c_str()) != 0;
-    if (!enabled) {
-        std::fprintf(log, "infector_behavior ignore_player=0\n");
-        return;
-    }
-
+    const bool wanted = GetPrivateProfileIntA("Gameplay", "InfectorIgnoresPlayer", 0, ini.c_str()) != 0;
+    enabled = false;
     const uintptr_t slot = base + kInfectorVtableRva + kFilterTargetSlot;
     uint32_t current = 0;
     if (!Read(slot, &current, sizeof(current)) || current != base + kBaseFilterTargetRva) {
@@ -184,8 +182,15 @@ void Install(FILE* log, const std::string& ini) {
     DWORD ignored = 0;
     VirtualProtect(reinterpret_cast<void*>(slot), sizeof(replacement), oldProtect, &ignored);
     installed = true;
-    std::fprintf(log, "infector_behavior ignore_player=1 installed=%d (an Infector refuses Isaac as a target while a human corpse lies within %.0f m, else it attacks him as usual)\n",
-                 installed ? 1 : 0, kCorpseRadius);
+    enabled = wanted;
+    std::fprintf(log, "infector_behavior ignore_player=%d installed=%d (an Infector refuses Isaac as a target while a human corpse lies within %.0f m, else it attacks him as usual)\n",
+                 enabled ? 1 : 0, installed ? 1 : 0, kCorpseRadius);
+}
+
+// 0.1.3.389: DS2Randomizer.ini saved while the game runs (game thread). Returns the new state.
+bool Reload(const std::string& ini) {
+    enabled = installed && GetPrivateProfileIntA("Gameplay", "InfectorIgnoresPlayer", 0, ini.c_str()) != 0;
+    return enabled;
 }
 
 void WriteDiagnostics(FILE* log) {

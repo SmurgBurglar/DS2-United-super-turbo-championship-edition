@@ -79,7 +79,12 @@ def main():
 
     title("Dead Space 2 Randomizer")
     note("Experimental. Back up your saves before changing anything here.",
-         "Restart the game after editing this file; nothing is re-read at runtime.",
+         "Saved while the game runs, the seed, the chances, the weights, the multiplier",
+         "counts, the schematic seed and InfectorIgnoresPlayer apply at the next",
+         "loading screen (a checkpoint reload counts) or the main menu. Turning the",
+         "randomizer on when it was off at start, Twitchers, Variants, [Targets], the",
+         "vent switches, ExtraSpawns, the bench and the schematic switches still need",
+         "a restart.",
          "Every switch is 0 for off and 1 for on unless a range is given.")
     blank()
 

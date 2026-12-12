@@ -1050,6 +1050,8 @@ bool __cdecl OnInputFilter() {
     return filterHook.ccall<bool>();
 }
 
+bool damageHooked = false;   // Player::ShouldProcessDamage is hooked ([Bot] NoDamageToHumans switches live where it is, 0.1.3.389)
+
 bool Install(FILE* log, const std::string& ini) {
     hidePartners = GetPrivateProfileIntA("Cutscene", "HidePartners", 1, ini.c_str()) != 0;
     leaderOnly = GetPrivateProfileIntA("Cutscene", "LeaderDecides", 1, ini.c_str()) != 0;
@@ -1078,7 +1080,7 @@ bool Install(FILE* log, const std::string& ini) {
     // [Bot] NoDamageToHumans: on every machine, a partner's too, where only the host's bots' ghosts are.
     const bool humanGuard = GetPrivateProfileIntA("Bot", "NoDamageToHumans", 1, ini.c_str()) != 0;
     bot::SetNoDamageToHumans(humanGuard);
-    bool damageHooked = false;
+    damageHooked = false;
     if ((leaderOnly && followerInvincible) || botWanted || humanGuard) {
         damageHooked = hook_site::Install(log, "coop_cutscene Player::ShouldProcessDamage", base + kShouldProcessDamageRva, kDamage, sizeof(kDamage),
                                           reinterpret_cast<void*>(OnShouldProcessDamage), damageHook);

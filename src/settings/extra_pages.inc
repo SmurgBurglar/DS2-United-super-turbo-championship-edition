@@ -26,13 +26,17 @@
 //    DS2United.ini. Off keeps the suit out of the survival RIG store and off the bots
 //    (DlcSuitAllowed). The campaign's own store and the DLC weapons are not reached yet.
 //  - Bots ("add a bot submenu"): the co-op bot's player-facing [Bot] keys in DS2United.ini, on two
-//    pages (Bots, then More Bot Settings). Read when the game starts, so a change counts from the
-//    next launch. Keys, offsets, timings and poses stay in the file.
+//    pages (Bots, then More Bot Settings). 0.1.3.389: the plain ones count at once, Enabled,
+//    Count and the shop and kinesis features at the next loading screen or the menu (bot::ReloadSettings);
+//    a feature that was off when the game started still waits for a restart. Keys, offsets,
+//    timings and poses stay in the file.
 //  - Campaign Curses / Campaign Buffs: one row per curse or buff that the campaign uses, 0 to
 //    100 % in steps of 5, saved to DS2Survival.ini as [Curses] / [Buffs] CampaignChance<key>.
 //  - Randomizer Settings: Seed first, then the main randomizer switches and six more pages,
 //    saved to the randomizer's file ([DS2Randomizer] etc. in DS2Randomizer.ini or the merged
-//    DS2United.ini). The randomizer reads them when the game starts.
+//    DS2United.ini). 0.1.3.389: the randomizer reads them again at the next loading screen or the
+//    menu (DS2Randomizer_ReloadSettings); Twitchers, ExtraSpawns, the schematic and bench
+//    switches and the bench seed are still read when the game starts.
 //     - Necromorphs (the user, 11.12.: "another submenu for Necromorphs where the spawn chance of
 //       each necro can be set"): [Weights] <family>, how often a kind is picked as a replacement,
 //       shown in percent of normal (100 = normal, 0 = never, up to 1000).
@@ -177,7 +181,7 @@ bool WriteRandomizer(int i, unsigned v) {
     }
     randomizerValues[i] = v;
     InterlockedIncrement(&randomizerChanges);
-    gate::Event("native settings: Extra: [DS2Randomizer] %s=%u in %s (read at the next game start)", kRandomizer[i].key, v, randomizerPath.c_str());
+    gate::Event("native settings: Extra: [DS2Randomizer] %s=%u in %s (read again at the next loading screen or the menu)", kRandomizer[i].key, v, randomizerPath.c_str());
     return true;
 }
 // Necromorphs: [Weights] (runtime_selection.inc: 0 to 1000, 100 when missing). The configurator's kinds
@@ -212,8 +216,8 @@ constexpr PartSwitch kPartSwitches[] = {
 };
 constexpr int kPartSwitchCount = static_cast<int>(std::size(kPartSwitches));
 unsigned partSwitchValues[kPartSwitchCount]{};
-// Bots: the co-op bot's [Bot] keys in DS2United.ini (runtime_coop_bot.inc and its neighbours read
-// them when the game starts), with the readers' fallbacks and ranges. The tuning that only makes sense
+// Bots: the co-op bot's [Bot] keys in DS2United.ini (runtime_coop_bot.inc reads them at start and
+// again when the file is saved, bot::ReloadSettings), with the readers' fallbacks and ranges. The tuning that only makes sense
 // in the file (offsets, keys, timings, poses) stays there. Two pages: kBotFirstPage rows, then the rest.
 struct BotOption { const char* label; const char* key; unsigned fallback, lo, hi, step; bool percent; };
 constexpr BotOption kBotOptions[] = {
@@ -321,7 +325,7 @@ bool WriteEnemyValue(const char* section, const char* key, unsigned v) {
         return false;
     }
     InterlockedIncrement(&randomizerChanges);
-    gate::Event("native settings: Extra: [%s] %s=%u (read at the next game start)", section, key, v);
+    gate::Event("native settings: Extra: [%s] %s=%u (read again at the next loading screen or the menu)", section, key, v);
     return true;
 }
 
@@ -335,8 +339,8 @@ bool SetPartSeed(int i, long long seed, const char* why) {
     }
     partSeedValues[i] = seed;
     InterlockedIncrement(&randomizerChanges);
-    if (seed >= 0) gate::Event("native settings: Extra: [%s] Seed=%lld (%s; read at the next game start)", kPartSeedSections[i], seed, why);
-    else gate::Event("native settings: Extra: [%s] Seed removed: the main seed (%s; read at the next game start)", kPartSeedSections[i], why);
+    if (seed >= 0) gate::Event("native settings: Extra: [%s] Seed=%lld (%s; the schematic seed at the next loading screen, the bench seed at the next game start)", kPartSeedSections[i], seed, why);
+    else gate::Event("native settings: Extra: [%s] Seed removed: the main seed (%s; the schematic seed at the next loading screen, the bench seed at the next game start)", kPartSeedSections[i], why);
     return true;
 }
 
@@ -399,34 +403,34 @@ void FillItems(Page page) {
         Add(Kind::Link, static_cast<int>(Page::Schematics), "Schematics and Bench");
         Add(Kind::Link, static_cast<int>(Page::Multiplier), "Multiplier");
         Add(Kind::Link, static_cast<int>(Page::Behaviour), "Behaviour");
-        Add(Kind::Back, static_cast<int>(Page::Randomizer), "Back (saved: used at the next game start)");
+        Add(Kind::Back, static_cast<int>(Page::Randomizer), "Back (saved: used from the next loading screen)");
         break;
     case Page::Necromorphs:
         ReadEnemies();
         for (int i = 0; i < kWeightCount; ++i) Add(Kind::Weight, i, kWeightFamilies[i].label);
-        Add(Kind::Back, static_cast<int>(Page::Necromorphs), "Back (saved: used at the next game start)");
+        Add(Kind::Back, static_cast<int>(Page::Necromorphs), "Back (saved: used from the next loading screen)");
         break;
     case Page::ReplaceChance:
         ReadRandomizer();
         ReadEnemies();
         for (int i = 0; i < kWeightCount; ++i) Add(Kind::SourceChance, i, kWeightFamilies[i].label);
-        Add(Kind::Back, static_cast<int>(Page::ReplaceChance), "Back (saved: used at the next game start)");
+        Add(Kind::Back, static_cast<int>(Page::ReplaceChance), "Back (saved: used from the next loading screen)");
         break;
     case Page::SourceScale:
         ReadEnemies();
         for (int i = 0; i < kWeightCount; ++i) Add(Kind::SourceScale, i, kWeightFamilies[i].label);
-        Add(Kind::Back, static_cast<int>(Page::SourceScale), "Back (saved: used at the next game start)");
+        Add(Kind::Back, static_cast<int>(Page::SourceScale), "Back (saved: used from the next loading screen)");
         break;
     case Page::Bots:
         ReadBots();
         for (int i = 0; i < kBotFirstPage; ++i) Add(Kind::Bot, i, kBotOptions[i].label);
         Add(Kind::Link, static_cast<int>(Page::BotsMore), "More Bot Settings");
-        Add(Kind::Back, static_cast<int>(Page::Bots), "Back (saved: used when the game next starts)");
+        Add(Kind::Back, static_cast<int>(Page::Bots), "Back (saved: now or at the next loading screen)");
         break;
     case Page::BotsMore:
         ReadBots();
         for (int i = kBotFirstPage; i < kBotCount; ++i) Add(Kind::Bot, i, kBotOptions[i].label);
-        Add(Kind::Back, static_cast<int>(Page::BotsMore), "Back (saved: used when the game next starts)");
+        Add(Kind::Back, static_cast<int>(Page::BotsMore), "Back (saved: now or at the next loading screen)");
         break;
     case Page::Schematics:
         ReadRandomizer();
@@ -435,7 +439,7 @@ void FillItems(Page page) {
         Add(Kind::PartSeed, 0, "Schematic Seed");
         for (int i = 4; i < kPartSwitchCount; ++i) Add(Kind::PartSwitch, i, kPartSwitches[i].label);
         Add(Kind::PartSeed, 1, "Bench Seed (keep it for a whole run)");
-        Add(Kind::Back, static_cast<int>(Page::Schematics), "Back (saved: used at the next game start)");
+        Add(Kind::Back, static_cast<int>(Page::Schematics), "Back (saved: switches and bench seed at restart)");
         break;
     case Page::Multiplier:
         ReadRandomizer();
@@ -444,12 +448,12 @@ void FillItems(Page page) {
         Add(Kind::RandomSwitch, kRandomizeCopies, kRandomizer[kRandomizeCopies].label);
         Add(Kind::RandomSwitch, kExtraSpawns, kRandomizer[kExtraSpawns].label);
         for (int i = 0; i < kCountCount; ++i) Add(Kind::Count, i, kCountFamilies[i].label);
-        Add(Kind::Back, static_cast<int>(Page::Multiplier), "Back (saved: used at the next game start)");
+        Add(Kind::Back, static_cast<int>(Page::Multiplier), "Back (saved: used from the next loading screen)");
         break;
     case Page::Behaviour:
         ReadEnemies();
         for (int i = 0; i < kBehaviourCount; ++i) Add(Kind::Behaviour, i, kBehaviour[i].label);
-        Add(Kind::Back, static_cast<int>(Page::Behaviour), "Back (saved: used at the next game start)");
+        Add(Kind::Back, static_cast<int>(Page::Behaviour), "Back (saved: used from the next loading screen)");
         break;
     default:
         break;
@@ -658,7 +662,7 @@ void ChangeItem(int slot, void* descriptor, int direction) {
         }
         sourceChanceValues[item.arg] = next;
         InterlockedIncrement(&randomizerChanges);
-        gate::Event("native settings: Extra: [SourceChance] %s=%d (read at the next game start)", kWeightFamilies[item.arg].key, next);
+        gate::Event("native settings: Extra: [SourceChance] %s=%d (read again at the next loading screen or the menu)", kWeightFamilies[item.arg].key, next);
         break;
     }
     case Kind::Bot: {
@@ -676,7 +680,7 @@ void ChangeItem(int slot, void* descriptor, int direction) {
             break;
         }
         botValues[item.arg] = next;
-        gate::Event("native settings: Extra: [Bot] %s=%u (read when the game next starts)", o.key, next);
+        gate::Event("native settings: Extra: [Bot] %s=%u (at once, or at the next loading screen or the menu)", o.key, next);
         break;
     }
     case Kind::PartSwitch: {

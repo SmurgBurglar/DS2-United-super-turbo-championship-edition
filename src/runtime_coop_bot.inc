@@ -9126,6 +9126,54 @@ void InstallPerSave(FILE* log, const std::string& ini) {
     if (!perSaveActive) std::fprintf(log, "bot per_save_inventory: a hook is missing; the bots keep their state for the game session only\n");
 }
 
+// 0.1.3.389: what Install found, so a saved DS2United.ini can switch the [Bot] features whose
+// hooks went in at start (ReloadSettings), and what each unit was before its profile.
+bool benchHooked = false, storeHooked = false, gunsHooked = false, kioskHooked = false, kinesisHooked = false, airRefillOk = false;
+bool profilesOn = false, offByIni = false, installDone = false;
+std::string profilesFile;
+struct ProfileBase {
+    coop_bot::Tuning tune;
+    float aimSpeed = 1.0f, walkPace = 1.0f;
+    int kinesisChance = 50;
+    char name[32] = "bot";
+    char favoriteSuit[64] = "";
+    int suitFavorites[8]{};
+    int suitFavoriteCount = 0, suitForced = -1;
+    int favorites[10]{};
+    int favoriteCount = 0;
+};
+ProfileBase profileBase[kMaxBots];
+void SaveProfileBase(unsigned i) {
+    const Unit& unit = units[i];
+    ProfileBase& b = profileBase[i];
+    b.tune = unit.brain.tune;
+    b.aimSpeed = unit.aimSpeed;
+    b.walkPace = unit.walkPace;
+    b.kinesisChance = unit.kinesisChance;
+    std::memcpy(b.name, unit.name, sizeof(b.name));
+    std::memcpy(b.favoriteSuit, unit.favoriteSuit, sizeof(b.favoriteSuit));
+    std::memcpy(b.suitFavorites, unit.suitFavorites, sizeof(b.suitFavorites));
+    b.suitFavoriteCount = unit.suitFavoriteCount;
+    b.suitForced = unit.suitForced;
+    std::memcpy(b.favorites, unit.favorites, sizeof(b.favorites));
+    b.favoriteCount = unit.favoriteCount;
+}
+void RestoreProfileBase(unsigned i) {
+    Unit& unit = units[i];
+    const ProfileBase& b = profileBase[i];
+    unit.brain.tune = b.tune;
+    unit.aimSpeed = b.aimSpeed;
+    unit.walkPace = b.walkPace;
+    unit.kinesisChance = b.kinesisChance;
+    std::memcpy(unit.name, b.name, sizeof(unit.name));
+    std::memcpy(unit.favoriteSuit, b.favoriteSuit, sizeof(unit.favoriteSuit));
+    std::memcpy(unit.suitFavorites, b.suitFavorites, sizeof(unit.suitFavorites));
+    unit.suitFavoriteCount = b.suitFavoriteCount;
+    unit.suitForced = b.suitForced;
+    std::memcpy(unit.favorites, b.favorites, sizeof(unit.favorites));
+    unit.favoriteCount = b.favoriteCount;
+}
+
 void Install(FILE* log, const std::string& ini) {
     enabled = botWanted;
     emptyMagazineOnReload = GetPrivateProfileIntA("Player", "EmptyMagazineOnReload", 0, ini.c_str()) != 0;
@@ -9275,6 +9323,9 @@ void Install(FILE* log, const std::string& ini) {
         const size_t slash = ini.find_last_of("\\/");
         const std::string file = ds2coop::ConfigFile(slash == std::string::npos ? std::string() : ini.substr(0, slash + 1), "DS2BotProfiles.ini");
         const bool found = GetFileAttributesA(file.c_str()) != INVALID_FILE_ATTRIBUTES;
+        profilesOn = profiles;
+        profilesFile = file;
+        for (unsigned i = 0; i < kMaxBots; ++i) SaveProfileBase(i);   // 0.1.3.389: Profiles can be switched later
         for (unsigned i = 0; i < kMaxBots && profiles; ++i) {
             const Profile prof = LoadProfile(file, i);
             ApplyProfile(units[i], prof, units[i].brain.tune.healBelow);
@@ -9461,6 +9512,7 @@ void Install(FILE* log, const std::string& ini) {
             const bool airWanted = GetPrivateProfileIntA("Bot", "ShareAir", 0, ini.c_str()) != 0;
             const bool refillOk = Read(base + kRefillMaxRva, actual, sizeof(actual)) && std::memcmp(actual, kRefill, sizeof(kRefill)) == 0;
             shareAir = airWanted && refillOk;
+            airRefillOk = refillOk;
             std::fprintf(log, "bot share_air=%d (wanted=%d refill_signature=%d: a bot with less vacuum air than the leader is refilled)\n", shareAir ? 1 : 0,
                          airWanted ? 1 : 0, refillOk ? 1 : 0);
         }
@@ -9521,6 +9573,12 @@ void Install(FILE* log, const std::string& ini) {
     }
     std::fprintf(log, "grab prompt: coordinator hook %s\n", pacHooked ? "on" : "OFF (the game's mashing stays)");
     for (unsigned i = 0; i < kMaxBots; ++i) units[i].state = enabled && i < wantedBots ? State::Waiting : State::Off;
+    benchHooked = benchReady;
+    storeHooked = storeReady;
+    gunsHooked = gunsReadyToBuy;
+    kioskHooked = kioskReady;
+    kinesisHooked = kinesisReady;
+    installDone = true;
     std::fprintf(log, "bot combat_follow=%.1f m rejoin=%.1f m (in a fight a bot walks back toward the leader only beyond this)\n", units[0].brain.tune.combatFollow,
                  units[0].brain.tune.combatRejoin);
     std::fprintf(log, "bot partner_pose=%d forward=%.2f right=%.2f (the first bot keeps this place by the resting leader and watches him)\n",
@@ -9528,6 +9586,266 @@ void Install(FILE* log, const std::string& ini) {
     std::fprintf(log, "bot enabled=%d count=%u key=%d call_key=%d spawn_delay_ms=%lu heal_below=%.0f%% pads=14..%u ids=1..%u (more Isaacs the game runs, on virtual pads)\n",
                  enabled ? 1 : 0, wantedBots, toggleKey, callKey, static_cast<unsigned long>(spawnDelayMs), u->brain.tune.healBelow * 100.0f,
                  15 - wantedBots, wantedBots);
+}
+
+// 0.1.3.389: DS2United.ini saved while the game runs (the Extra page's Bots rows, DS2UnitedConfig.exe
+// or an editor). Game thread. ReadPlain takes the plain numbers and switches at once: keys, how a
+// bot fights, aims, senses, loots, hides, follows and what it may buy with. AtSafePoint, called
+// once no Isaac is in the world (the main menu, a loading screen, a checkpoint reload), takes what
+// changes who stands in the level: Enabled (off and back on; off at start the hooks are not in),
+// Count, the shop and kinesis features, the personalities (Profiles, DS2BotProfiles.ini) and the
+// antics. A feature off at start stays off until a restart: its hook goes in only when wanted.
+// The camera, input, collision, save and progression hooks keep their start values too.
+bool safePending = false;
+settings_ini::Watch profilesWatch;
+bool profilesWatching = false;
+volatile LONG liveReloads = 0, safeReloads = 0;
+std::string restartNote;
+
+void ReadPlain(const std::string& ini) {
+    if (!installDone) return;
+    const char* f = ini.c_str();
+    emptyMagazineOnReload = GetPrivateProfileIntA("Player", "EmptyMagazineOnReload", 0, f) != 0;
+    toggleKey = GetPrivateProfileIntA("Bot", "Key", 0, f);
+    if (toggleKey < 0 || toggleKey > 255) toggleKey = 0;
+    callKey = GetPrivateProfileIntA("Bot", "CallKey", 0, f);
+    markKey = GetPrivateProfileIntA("Bot", "MarkKey", 105, f);
+    if (markKey < 0 || markKey > 255) markKey = 0;
+    if (callKey < 0 || callKey > 255) callKey = 0;
+    orderKeys[0].vk = GetPrivateProfileIntA("Bot", "FollowHoldKey", orderKeys[0].fallback, f);
+    orderKeys[1].vk = GetPrivateProfileIntA("Bot", "GoThereKey", orderKeys[1].fallback, f);
+    orderKeys[2].vk = GetPrivateProfileIntA("Bot", "AttackTargetKey", orderKeys[2].fallback, f);
+    orderKeys[3].vk = GetPrivateProfileIntA("Bot", "FireHoldKey", orderKeys[3].fallback, f);
+    orderKeys[4].vk = GetPrivateProfileIntA("Bot", "VanguardKey", orderKeys[4].fallback, f);
+    for (OrderKey& key : orderKeys) {
+        if (key.vk < 0 || key.vk > 255) key.vk = 0;
+        if (key.vk && (key.vk == toggleKey || key.vk == callKey)) key.vk = 0;
+    }
+    const int spawnDelay = GetPrivateProfileIntA("Bot", "SpawnDelayMs", 4000, f);
+    spawnDelayMs = static_cast<DWORD>(spawnDelay < 0 ? 0 : spawnDelay);
+    const int heal = GetPrivateProfileIntA("Bot", "HealBelowPercent", 60, f);
+    const bool partner = GetPrivateProfileIntA("Bot", "PartnerPose", 0, f) != 0;
+    auto metres = [&](const char* key, float fallback) {
+        char text[32]{};
+        GetPrivateProfileStringA("Bot", key, "", text, sizeof(text), f);
+        const float v = text[0] ? static_cast<float>(std::atof(text)) : fallback;
+        return std::isfinite(v) && std::fabs(v) <= 6.0f ? v : fallback;
+    };
+    const float partnerForward = metres("PartnerForward", 0.97f), partnerRight = metres("PartnerRight", 0.85f);
+    const float partner2Forward = metres("Partner2Forward", -0.65f), partner2Right = metres("Partner2Right", 0.98f);
+    float combatFollow = 9.0f;
+    {
+        char text[32]{};
+        GetPrivateProfileStringA("Bot", "CombatFollowMeters", "9", text, sizeof(text), f);
+        const float v = static_cast<float>(std::atof(text));
+        if (std::isfinite(v) && v >= 4.0f && v <= 25.0f) combatFollow = v;
+    }
+    auto setting = [&](const char* key, float fallback, float lo, float hi) {
+        char text[32]{};
+        GetPrivateProfileStringA("Bot", key, "", text, sizeof(text), f);
+        const float v = text[0] ? static_cast<float>(std::atof(text)) : fallback;
+        return std::isfinite(v) ? (v < lo ? lo : (v > hi ? hi : v)) : fallback;
+    };
+    const float backOffMeters = setting("BackOffMeters", 3.0f, 0.0f, 8.0f), crowdMeters = setting("CrowdMeters", 4.5f, 0.0f, 10.0f);
+    const int crowdCount = static_cast<int>(setting("CrowdCount", 2.0f, 0.0f, 8.0f));
+    const uint32_t fireIntervalMs = static_cast<uint32_t>(setting("FireIntervalMs", 450.0f, 150.0f, 2000.0f));
+    aimLead = GetPrivateProfileIntA("Bot", "AimLead", 1, f) != 0;
+    const bool humanSenses = GetPrivateProfileIntA("Bot", "HumanSenses", 1, f) != 0;
+    const float viewAngle = setting("ViewAngle", 120.0f, 30.0f, 360.0f), peripheralMeters = setting("PeripheralMeters", 2.0f, 0.0f, 6.0f);
+    const float hearMeters = setting("HearMeters", 12.0f, 0.0f, 40.0f);
+    const bool humanAim = GetPrivateProfileIntA("Bot", "HumanAim", 1, f) != 0;
+    const float aimErrorDeg = setting("AimErrorDeg", 2.5f, 0.0f, 10.0f), aimJitterDeg = setting("AimJitterDeg", 0.5f, 0.0f, 3.0f);
+    const uint32_t aimSettleMaxMs = static_cast<uint32_t>(setting("AimSettleMaxMs", 650.0f, 0.0f, 2000.0f));
+    const float aimLeadError = setting("AimLeadError", 0.25f, 0.0f, 1.0f);
+    const bool twitcherSnap = GetPrivateProfileIntA("Bot", "TwitcherSnapShots", 1, f) != 0;
+    const bool stasisPriority = GetPrivateProfileIntA("Bot", "StasisPriority", 1, f) != 0;
+    stompCorpses = GetPrivateProfileIntA("Bot", "StompCorpses", 1, f) != 0;
+    lootContainers = GetPrivateProfileIntA("Bot", "LootContainers", 1, f) != 0;
+    const int crateShootPercent = GetPrivateProfileIntA("Bot", "CrateShootPercent", 50, f);
+    rescueLeader = GetPrivateProfileIntA("Bot", "RescueLeader", 1, f) != 0;
+    {
+        const int perCorpse = GetPrivateProfileIntA("Bot", "CorpseStomps", 3, f);
+        corpseStompMax = perCorpse < 1 ? 1 : (perCorpse > 6 ? 6 : perCorpse);
+    }
+    for (unsigned i = 0; i < kMaxBots; ++i) {
+        coop_bot::Tuning& t = units[i].brain.tune;
+        // A personality's own HealBelowPercent wins over the global one (ApplyProfile).
+        if (!profilesOn) t.healBelow = static_cast<float>(heal < 10 ? 10 : (heal > 95 ? 95 : heal)) / 100.0f;
+        t.partnerPose = partner;
+        t.partnerForward = partnerForward;
+        t.partnerRight = partnerRight;
+        t.partner2Forward = partner2Forward;
+        t.partner2Right = partner2Right;
+        t.combatFollow = combatFollow;
+        t.combatRadius = combatFollow;
+        t.combatRejoin = combatFollow - 3.0f < 3.5f ? 3.5f : (combatFollow - 3.0f > 6.0f ? 6.0f : combatFollow - 3.0f);
+        t.lootWanted = stompCorpses || lootContainers;
+        t.crateShootChance = static_cast<float>(crateShootPercent < 0 ? 0 : (crateShootPercent > 100 ? 100 : crateShootPercent)) / 100.0f;
+        t.corpseStompsMax = corpseStompMax;
+        t.backOffRange = backOffMeters;
+        t.crowdRange = crowdMeters;
+        t.crowdCount = crowdCount;
+        t.fireIntervalMs = fireIntervalMs;
+        t.humanSenses = humanSenses;
+        t.viewAngleDeg = viewAngle;
+        t.peripheral = peripheralMeters;
+        t.threatHearRange = hearMeters;
+        t.humanAim = humanAim;
+        t.flickErrorDeg = aimErrorDeg;
+        t.aimJitterDeg = aimJitterDeg;
+        t.aimSettleMaxMs = aimSettleMaxMs;
+        t.leadError = aimLeadError;
+        t.dodgerSnap = twitcherSnap;
+        t.stasisPriority = stasisPriority;
+    }
+    if (!enabled) return;   // the rest only counts where the bots' hooks went in
+    ownGunsOnly = GetPrivateProfileIntA("Bot", "OwnGunsOnly", 1, f) != 0;
+    storeWaitWanted = GetPrivateProfileIntA("Bot", "StoreWaitPlaces", 0, f) != 0;
+    {
+        char text[32] = "";
+        GetPrivateProfileStringA("Bot", "KioskKeepOut", "2.0", text, sizeof(text), f);
+        const float keepOut = static_cast<float>(std::atof(text));
+        kioskKeepOut = std::isfinite(keepOut) ? (keepOut < 0.0f ? 0.0f : (keepOut > 6.0f ? 6.0f : keepOut)) : 2.0f;
+    }
+    noBotFriendlyFire = GetPrivateProfileIntA("Bot", "NoBotFriendlyFire", 1, f) != 0;
+    {
+        const int streams = GetPrivateProfileIntA("Bot", "WeaponStreams", 9, f);
+        gunStreamCap = static_cast<unsigned>(streams < 4 ? 4 : (streams > 12 ? 12 : streams));
+        const int share = GetPrivateProfileIntA("Bot", "CreditShare", 0, f);
+        creditShare = share < 0 ? 0 : (share > 200 ? 200 : share);
+    }
+    ownSuits = GetPrivateProfileIntA("Bot", "Suit", 0, f) != 0;
+    infiniteAmmo = GetPrivateProfileIntA("Bot", "InfiniteAmmo", 0, f) != 0;
+    if (stasisEntityHook) {
+        char text[32]{};
+        GetPrivateProfileStringA("Bot", "PlayerStasisSeconds", "0", text, sizeof(text), f);
+        const float seconds = static_cast<float>(std::atof(text));
+        playerStasisSeconds = std::isfinite(seconds) && seconds > 0.0f && seconds <= 30.0f ? seconds : 0.0f;
+    }
+    faceOpen = GetPrivateProfileIntA("Bot", "FaceOpenSpace", 1, f) != 0;
+    {
+        auto number = [](const char* text, float fallback, float lo, float hi) {
+            const float value = text[0] ? static_cast<float>(std::atof(text)) : fallback;
+            return std::isfinite(value) ? (value < lo ? lo : (value > hi ? hi : value)) : fallback;
+        };
+        char text[32] = "";
+        GetPrivateProfileStringA("Bot", "NodeDoorLeaderMeters", "", text, sizeof(text), f);
+        usableTune.doorLeaderMeters = number(text, 6.0f, 1.0f, 20.0f);
+        GetPrivateProfileStringA("Bot", "NodeDoorWaitMs", "", text, sizeof(text), f);
+        usableTune.doorWaitMs = static_cast<uint32_t>(number(text, 1500.0f, 0.0f, 30000.0f));
+        GetPrivateProfileStringA("Bot", "StasisStationBelow", "", text, sizeof(text), f);
+        usableTune.stationBelow = number(text, 50.0f, 1.0f, 100.0f) / 100.0f;
+        GetPrivateProfileStringA("Bot", "StasisStationMeters", "", text, sizeof(text), f);
+        usableTune.stationMeters = number(text, 12.0f, 2.0f, 30.0f);
+    }
+    sceneHide = GetPrivateProfileIntA("Bot", "HideInScenes", 0, f) != 0;
+    hideKind[1] = GetPrivateProfileIntA("Bot", "HideInCinematics", 1, f) != 0;
+    hideKind[2] = GetPrivateProfileIntA("Bot", "HideInScriptedEvents", 0, f) != 0;
+    hideKind[3] = GetPrivateProfileIntA("Bot", "HideInPlayerActions", 0, f) != 0;
+    hideKind[4] = GetPrivateProfileIntA("Bot", "HideInVisions", 0, f) != 0;
+    hideKind[0] = GetPrivateProfileIntA("Bot", "HideInUnknownScenes", 0, f) != 0;
+    autoTeleport = GetPrivateProfileIntA("Bot", "AutoTeleport", 0, f) != 0;
+    chaseFollow = GetPrivateProfileIntA("Bot", "ChaseFollow", 0, f) != 0;
+    liftHoldMs = static_cast<DWORD>(GetPrivateProfileIntA("Bot", "LiftHoldMs", 6000, f));
+    if (liftHoldMs > 30000) liftHoldMs = 30000;
+    survivalDistanceTeleport = GetPrivateProfileIntA("Bot", "SurvivalDistanceTeleport", 0, f) != 0;
+    versusDeaths = GetPrivateProfileIntA("Bot", "VersusDeaths", 1, f) != 0;
+    const int respawnMs = GetPrivateProfileIntA("Bot", "VersusRespawnMs", 5000, f);
+    versusRespawnMs = static_cast<DWORD>(respawnMs < 1000 ? 1000 : respawnMs > 60000 ? 60000 : respawnMs);
+    // A bot that is down when Mortal goes off gets up (the revive check reads mortalMode).
+    mortalMode = GetPrivateProfileIntA("Bot", "Mortal", 0, f) != 0;
+    const int mortalMs = GetPrivateProfileIntA("Bot", "MortalRespawnMs", 30000, f);
+    mortalRespawnMs = static_cast<DWORD>(mortalMs < 5000 ? 5000 : mortalMs > 300000 ? 300000 : mortalMs);
+    moveGhostsOut = GetPrivateProfileIntA("Bot", "MoveGhostsOut", 1, f) != 0;
+    leaderless = GetPrivateProfileIntA("Bot", "Leaderless", 1, f) != 0;
+}
+
+void AtSafePoint(const std::string& ini) {
+    const char* f = ini.c_str();
+    restartNote.clear();
+    const bool wantOn = GetPrivateProfileIntA("Bot", "Enabled", 0, f) != 0;
+    if (wantOn && !botWanted) restartNote += " Enabled";
+    // Count and Enabled change who stands in the level: only with no bot body left (the level's
+    // end lets them go a frame or two before the Isaac).
+    for (unsigned i = 0; i < kMaxBots; ++i)
+        if (units[i].entity) {
+            safePending = true;
+            return;
+        }
+    if (enabled) {
+        const int count = GetPrivateProfileIntA("Bot", "Count", 1, f);
+        wantedBots = static_cast<unsigned>(count < 1 ? 1 : (count > static_cast<int>(kMaxBots) ? static_cast<int>(kMaxBots) : count));
+        if (!wantOn && !userOff) {
+            userOff = true;   // as if sent away by the key; the key or Enabled=1 calls them back
+            offByIni = true;
+        } else if (wantOn && offByIni) {
+            userOff = false;
+            offByIni = false;
+        }
+        for (unsigned i = 0; i < kMaxBots; ++i) {
+            Unit& unit = units[i];
+            if (i >= wantedBots || userOff) unit.state = State::Off;
+            else if (unit.state == State::Off && !unit.failedForGood) unit.state = State::Waiting;
+        }
+    }
+    auto wanted = [&](const char* key, int fallback) { return GetPrivateProfileIntA("Bot", key, fallback, f) != 0; };
+    // A feature whose hook is in can go off and back on; one off at start waits for a restart.
+    auto feature = [&](const char* key, bool hooked, bool& wantFlag, bool& readyFlag) {
+        wantFlag = wanted(key, 0);
+        if (wantFlag && !hooked && enabled) restartNote += std::string(" ") + key;
+        readyFlag = hooked && wantFlag;
+    };
+    if (enabled) {
+        feature("Bench", benchHooked, benchWanted, benchReady);
+        feature("Store", storeHooked, storeWanted, storeReady);
+        feature("BuyGuns", gunsHooked, gunsWanted, gunsReadyToBuy);
+        gunsReadyToBuy = gunsReadyToBuy && storeReady;   // a gun is bought at the store
+        feature("UseKiosks", kioskHooked, kioskWanted, kioskReady);
+        kioskReady = kioskReady && (benchReady || storeReady);
+        feature("Kinesis", kinesisHooked, kinesisWanted, kinesisReady);
+        storeRooms = kioskReady && wanted("StoreRooms", 0);
+        mirrorModules = energyReady && wanted("MirrorModules", 0);
+        zeroGFlight = wanted("ZeroGFlight", 0) && bot_aim::enabled && bot_aim::floatLaid;
+        shareAir = wanted("ShareAir", 0) && airRefillOk;
+    }
+    // The personalities: back to what each unit was before its profile, the plain numbers again,
+    // then the profile (its own HealBelowPercent over the global one).
+    anticsEnabled = wanted("AnticsEnabled", 1);
+    const bool profiles = wanted("Profiles", 0);
+    const int heal = GetPrivateProfileIntA("Bot", "HealBelowPercent", 60, f);
+    const float globalHeal = static_cast<float>(heal < 10 ? 10 : (heal > 95 ? 95 : heal)) / 100.0f;
+    for (unsigned i = 0; i < kMaxBots; ++i) RestoreProfileBase(i);
+    profilesOn = false;
+    ReadPlain(ini);
+    profilesOn = profiles;
+    for (unsigned i = 0; i < kMaxBots && profiles; ++i) ApplyProfile(units[i], LoadProfile(profilesFile, i), globalHeal);
+    InterlockedIncrement(&safeReloads);
+    gate::Event("live settings: [Bot] read again (no Isaac in the world): enabled=%d count=%u profiles=%d bench=%d store=%d buy_guns=%d kiosks=%d kinesis=%d%s%s",
+                enabled && !userOff ? 1 : 0, wantedBots, profilesOn ? 1 : 0, benchReady ? 1 : 0, storeReady ? 1 : 0, gunsReadyToBuy ? 1 : 0, kioskReady ? 1 : 0,
+                kinesisReady ? 1 : 0, restartNote.empty() ? "" : "; still at the next start:", restartNote.c_str());
+}
+
+// Game thread: DS2United.ini was saved (native_settings::ReloadOptions said so).
+void ReloadSettings(const std::string& ini) {
+    if (!installDone) return;
+    ReadPlain(ini);
+    safePending = true;
+    InterlockedIncrement(&liveReloads);
+}
+
+// Game thread, every frame: the safe point's part once no Isaac is in the world. A saved
+// DS2BotProfiles.ini counts as a saved DS2United.ini.
+void SafePointTick(const std::string& ini, DWORD now) {
+    if (!installDone) return;
+    if (!profilesWatching && !profilesFile.empty()) {
+        profilesWatch.Start(profilesFile.c_str());
+        profilesWatching = true;
+    } else if (profilesWatching && profilesWatch.Changed(profilesFile.c_str(), now)) {
+        safePending = true;
+    }
+    if (!safePending || LocalCampaignPlayer()) return;
+    safePending = false;
+    AtSafePoint(ini);
 }
 
 void WriteDiagnostics(FILE* log) {

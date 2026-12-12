@@ -4164,6 +4164,46 @@ void Update() {
 }  // namespace play
 volatile LONG connectNoticesSkipped = 0;
 
+// 0.1.3.389: DS2Randomizer.ini saved while the game runs (the Extra pages, DS2UnitedConfig.exe or
+// an editor). The randomizer half reads it again on this thread once no Isaac is in the world
+// (the main menu, a loading screen, a checkpoint reload), so no enemy spawns from half old and
+// half new plans. A co-op host sends the new seed to the partners from then on.
+namespace randomizer_reload {
+using ReloadFn = int(__cdecl*)(char* note, int noteSize);
+settings_ini::Watch watch;
+bool watching = false, pending = false, missing = false;
+ReloadFn reload = nullptr;
+volatile LONG reloads = 0;
+void Tick(DWORD now) {
+    const std::string& path = native_settings::randomizerPath;
+    if (path.empty() || missing) return;
+    if (!watching) {
+        watch.Start(path.c_str());
+        watching = true;
+        return;
+    }
+    if (watch.Changed(path.c_str(), now)) pending = true;
+    if (!pending || LocalCampaignPlayer()) return;
+    if (!reload) {
+        if (const HMODULE module = ds2coop::PartnerModule("DS2RandomizerObserver.asi"))
+            reload = reinterpret_cast<ReloadFn>(GetProcAddress(module, "DS2Randomizer_ReloadSettings"));
+        if (!reload) {
+            missing = true;
+            gate::Event("live settings: DS2Randomizer.ini saved, but the randomizer has no reload export; its settings wait for a restart");
+            return;
+        }
+    }
+    char note[256]{};
+    const int result = reload(note, static_cast<int>(sizeof(note)));
+    if (result < 0) return;   // the randomizer half is not up yet: the next frame asks again
+    pending = false;
+    mesh::ownSeed = static_cast<uint32_t>(GetPrivateProfileIntA("DS2Randomizer", "Seed", 1, native_settings::unitedPath.c_str()));
+    InterlockedIncrement(&reloads);
+    gate::Event("live settings: DS2Randomizer.ini read again (no Isaac in the world): result %d (1 enemy plans, 2 blueprints, 4 multiplier, 8 infector rule)%s%s",
+                result, note[0] ? "; still at the next start: " : "", note);
+}
+}  // namespace randomizer_reload
+
 void Poll() {
     const bool newSettings = native_settings::ReloadOptions(GetTickCount());
     native_settings::ExtraTick(GetTickCount());   // 0.1.3.387: Enter / A, X and the seed's typing on the Extra page
@@ -4174,7 +4214,9 @@ void Poll() {
         marks::ReadSettings(ini);
         voices::ReadPlaybackSettings(ini);
         regen::ReadSettings(ini);
-        gate::Event("live settings: reloaded controls, HUD, markers, voice playback and Ubermorph rules");
+        bot::ReloadSettings(ini);   // 0.1.3.389: the plain [Bot] numbers now, the rest at the next safe point
+        bot::SetNoDamageToHumans(GetPrivateProfileIntA("Bot", "NoDamageToHumans", 1, ini.c_str()) != 0 && cutscene::damageHooked);
+        gate::Event("live settings: reloaded controls, HUD, markers, voice playback, Ubermorph rules and the bots' plain settings");
     }
     padpanels::pollAt = GetTickCount();
     ExchangePlayerState();
@@ -4258,6 +4300,8 @@ void Poll() {
     regrow::Tick(GetTickCount());       // the curse REGENERATION
     poison::LiveReload(GetTickCount()); // DS2Survival.ini saved: read again at the menu or a loading screen
     buffs::LiveReload(GetTickCount());
+    bot::SafePointTick(native_settings::unitedPath, GetTickCount());   // 0.1.3.389: [Bot] Enabled, Count, features, profiles
+    randomizer_reload::Tick(GetTickCount());   // 0.1.3.389: DS2Randomizer.ini saved: read again at the menu or a loading screen
     mpmap::Tick(GetTickCount());   // a multiplayer map in single player, on the double key press
     shop::Tick(GetTickCount());    // the supply terminal: keys, purchases, the panel's View
     semis::Tick(GetTickCount());   // semiconductors: put them down, collect them, take the unpaid ones off

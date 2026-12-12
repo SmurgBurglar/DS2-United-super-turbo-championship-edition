@@ -534,12 +534,16 @@ volatile LONG ready = 0, active = 0, changes = 0;
 volatile LONG current = 0, adoptions = 0, reverts = 0, logged = -1, lastMs = 0;
 }
 
+std::string configPath;   // 0.1.3.389: DS2Randomizer.ini (or the merged DS2United.ini), for DS2Randomizer_ReloadSettings
+volatile LONG settingsReloads = 0;
+
 DWORD WINAPI Worker(void* module) {
     char path[MAX_PATH]{};
     GetModuleFileNameA(static_cast<HMODULE>(module), path, MAX_PATH);
     std::string directory(path);
     directory.resize(directory.find_last_of("\\/") + 1);
     const std::string ini = ds2coop::ConfigFile(directory, "DS2Randomizer.ini");
+    configPath = ini;
     FILE* log = nullptr;
     // Keep the last runs. Comparing two players means comparing two runs, and
     // starting the game once used to destroy the log that was being compared.
@@ -1190,6 +1194,36 @@ extern "C" __declspec(dllexport) int __cdecl DS2Randomizer_SetSessionSeed(unsign
 
 extern "C" __declspec(dllexport) int __cdecl DS2Randomizer_AdoptSeed(unsigned seed) {
     return DS2Randomizer_SetSessionSeed(seed, seed != 0);
+}
+
+// 0.1.3.389: DS2Randomizer.ini was saved while the game runs. The co-op plugin calls this on the
+// game thread while no Isaac is in the world (the main menu, a loading screen, a checkpoint
+// reload), so no spawn reads what changes. Read again: the seed (a co-op client keeps the
+// host's until the session ends), the draw's numbers (ReloadSelectionSettings), the multiplier's
+// (ReloadMoreEnemiesSettings), the schematic seed and openers (Reconfigure) and [Gameplay]
+// InfectorIgnoresPlayer. note gets the keys that still wait for a restart (may be empty).
+// Returns -1 before this half is up, else 1 enemy plans rebuilt | 2 blueprints rebuilt |
+// 4 multiplier numbers in use | 8 infectors ignore Isaac by corpses.
+extern "C" __declspec(dllexport) int __cdecl DS2Randomizer_ReloadSettings(char* note, int noteSize) {
+    if (note && noteSize > 0) note[0] = 0;
+    if (!InterlockedCompareExchange(&hooksDone, 0, 0) || configPath.empty()) return -1;
+    const std::string& ini = configPath;
+    std::string restartOnly;
+    int result = 0;
+    seed_adopt::iniSeed = static_cast<uint32_t>(GetPrivateProfileIntA("DS2Randomizer", "Seed", 1, ini.c_str()));
+    if (!InterlockedCompareExchange(&seed_adopt::active, 0, 0)) settings.seed = seed_adopt::iniSeed;
+    if (selectionHook) {
+        if (ReloadSelectionSettings(ini, restartOnly)) result |= 1;
+    } else if (GetPrivateProfileIntA("DS2Randomizer", "Enabled", 0, ini.c_str()) != 0) {
+        restartOnly += " Enabled";
+    }
+    reenable.seed = settings.seed;
+    if (ReloadMoreEnemiesSettings(ini, restartOnly)) result |= 4;
+    if (!survivalOnly && ds2_schematic_runtime::Reconfigure(ini.c_str(), settings.seed, restartOnly)) result |= 2;
+    if (infector_behavior::Reload(ini)) result |= 8;
+    InterlockedIncrement(&settingsReloads);
+    if (note && noteSize > 0) std::snprintf(note, static_cast<size_t>(noteSize), "%s", restartOnly.empty() ? "" : restartOnly.c_str() + 1);
+    return result;
 }
 
 // [PlayerStats] in co-op (coop_stats_sync.h): the host's co-op plugin reads this PC's own settings
