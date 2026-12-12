@@ -1034,6 +1034,14 @@ namespace DS2CoopConfig
                 "How long one vacuum pull lasts before the enemy is let go (then a 3 s rest)."));
             add(B(Multiplayer, "Loadout", "LineGunDurationRadius", 1, "Line Gun mine: Duration upgrade widens the reach",
                 "The Line Gun bench's Duration nodes widen the mines' pull reach instead of shortening their fuse (fully upgraded: twice the reach); every mine keeps the 5 s fuse. Off = the game's own Duration upgrade."));
+            add(B(Multiplayer, "Loadout", "LineGunDurationLife", 1, "Line Gun mine: Duration upgrade makes mines last longer",
+                "The Line Gun bench's Duration nodes make every mine last longer: a 5 s fuse with no node, the full life below when fully upgraded, and the 10 s after planting in which nothing sets it off grows by the same factor. Off = every mine keeps 5 s and 10 s (or the game's own Duration when the reach option is off too)."));
+            add(C(Multiplayer, "Loadout", "LineGunMineLifeFull", 15, 5, 120, "Line Gun mine: life fully upgraded (s)",
+                "How long a mine lasts with the Duration nodes all filled."));
+            add(B(Multiplayer, "Loadout", "LineGunField", 1, "Line Gun mine lasers: three mines make a field",
+                "With the bench Special filled, two linked mines make a damage wall between them; three or more make a damage field over the floor between them. Off = walls only."));
+            add(Dec(Multiplayer, "Loadout", "LineGunFieldHeight", "1.5", 0, 5, "Line Gun mine lasers: wall height (m)",
+                "How far the walls and fields reach above the mines' base (the top of their lightning ball)."));
             add(B(Multiplayer, "Loadout", "LineGunPullItems", 1, "Line Gun mine: draws in items", "Loose pickups and kinesis props within a mine's pull radius are drawn to the mine."));
             add(B(Multiplayer, "Loadout", "DetonatorKinesisBeam", 1, "Detonator mines: kinesis beam to Isaac", "Each Detonator mine shows the kinesis beam pointing at Isaac's left hand."));
             add(B(Multiplayer, "Loadout", "MineEffects", 1, "Mine effects", "A Line Gun mine shows an effect while it holds an enemy."));

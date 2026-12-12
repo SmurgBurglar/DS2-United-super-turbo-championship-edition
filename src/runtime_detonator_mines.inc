@@ -171,7 +171,8 @@ void __fastcall OnMineTrigger(uint32_t mine, void*) {
     const DWORD now = GetTickCount();
     for (int i = 0; i < static_cast<int>(kMineSlots); ++i)
         if (bornTab[i].obj == mine) {
-            if (now - bornTab[i].at < kArmHoldMs) { InterlockedIncrement(&armHeld); return; }   // held: no state 2
+            // 0.1.3.390: a Line Gun mine's hold grows with its Duration life (lineLasers::ArmHoldMs)
+            if (now - bornTab[i].at < coop::buffs::lineLasers::ArmHoldMs(mine, kArmHoldMs)) { InterlockedIncrement(&armHeld); return; }   // held: no state 2
             break;
         }
     InterlockedIncrement(&armLet);

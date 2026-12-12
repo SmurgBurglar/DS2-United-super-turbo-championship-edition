@@ -72,6 +72,7 @@ extern "C" IMAGE_DOS_HEADER __ImageBase;   // this module, for the lobby build i
 #include <new>
 #include "coop_suit_stats.h"               // [Suits] DlcLikeEngineering (runtime_coop_suitstats.inc)
 #include "coop_marker_model.h"            // the power-up beacon's Marker (runtime_coop_overlay.inc); model CC BY 4.0, thing:3497406
+#include "linegun_field.h"                 // the Line Gun mines' life, walls and fields (runtime_coop_linegun.inc), 0.1.3.390
 
 namespace {
 using Guid = std::array<unsigned, 4>;

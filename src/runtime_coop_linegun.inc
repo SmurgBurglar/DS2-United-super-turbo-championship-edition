@@ -7,6 +7,8 @@ namespace superk { __declspec(noinline) int CallHit(uint32_t npc, uint32_t compo
 // Line Gun bench Special upgrade (0.1.3.329; runtime_rig_special.inc appends the cell): once it is
 // filled in single-player story, glowing dots link each placed Line Gun mine to its nearest other
 // mine, so a laid line reads as one laser ([Loadout] LineGunMineLasers).
+// 0.1.3.390: two linked mines make a damage wall between them, three or more a damage field over the
+// floor between them (src/linegun_field.h), and the Duration nodes make every mine last longer.
 // The class of a placed mine is read off the Line Gun itself (0.1.3.332): its alt fire keeps the object
 // it just fired at gun+0x374. The class is saved to DS2LineGunMine.txt next to DS2United.ini ("v2 <rva>")
 // and reused from then on. The global list of placed mines the Detonator reads (base+0x1C976B8,
@@ -15,7 +17,8 @@ namespace superk { __declspec(noinline) int CallHit(uint32_t npc, uint32_t compo
 namespace lineLasers {
 constexpr uint32_t kLineGunVtableRva = 0x17511B8;   // runtime_coop_bot.inc: the Line Gun's gun class
 constexpr uint32_t kMineListRva = 0x1C976B8, kMineCountRva = 0x1C979B8;
-constexpr unsigned kMaxMines = 12, kMaxSegs = 12, kMaxDots = 96, kBuildPerTick = 24;
+constexpr unsigned kMaxMines = 12, kMaxDots = 96, kBuildPerTick = 24;
+static_assert(kMaxMines == linegun_field::kMax, "a field plan holds every collected mine");
 constexpr float kRange = 45.0f;        // metres from Isaac: mines further than this are not linked
 constexpr float kLinkRange = 20.0f;    // a mine links to its nearest neighbour only within this
 
@@ -98,8 +101,11 @@ void DiscoveryTick(DWORD now) {
 struct Mine { uint32_t object; float x, y, z; };
 Mine mines[kMaxMines];
 unsigned mineCount = 0;
-float segAx[kMaxSegs], segAy[kMaxSegs], segAz[kMaxSegs], segBx[kMaxSegs], segBy[kMaxSegs], segBz[kMaxSegs];
-unsigned segCount = 0;
+// 0.1.3.390: the walls and fields between linked mines (src/linegun_field.h); RenderTick plans them,
+// DamageTick cuts with them. [Loadout] LineGunField / LineGunFieldHeight.
+linegun_field::Plan plan;
+bool fieldsOn = true;
+float fieldHeight = 1.5f;
 struct Dot { uint32_t handle = 0; };
 Dot dots[kMaxDots];
 float dotX[kMaxDots], dotY[kMaxDots], dotZ[kMaxDots];
@@ -140,7 +146,7 @@ void CollectMines(uint32_t me) {
 }
 
 void ReleaseAll(const char* why) {
-    segCount = 0;   // 0.1.3.342: the beams are gone, so the damage pass has nothing left to cut with
+    plan.wallCount = plan.triCount = 0;   // 0.1.3.342: the beams are gone, so the damage pass has nothing left to cut with
     unsigned live = 0;
     for (unsigned i = 0; i < kMaxDots; ++i) {
         if (!dots[i].handle) continue;
@@ -154,53 +160,53 @@ void ReleaseAll(const char* why) {
 }
 
 void PlanBeams() {
-    // Each mine to its nearest other mine within kLinkRange; pairs deduped.
-    segCount = 0;
+    // 0.1.3.390: mines within kLinkRange of each other form a group; two make a wall, three or more a
+    // field over the floor between them (walls on its edge), in a line they link to their nearest
+    // neighbours as before. Each wall reaches from the mines' base up fieldHeight (the top of their
+    // lightning ball).
+    linegun_field::P3 at[kMaxMines];
+    for (unsigned i = 0; i < mineCount; ++i) at[i] = linegun_field::P3{mines[i].x, mines[i].y, mines[i].z};
+    linegun_field::MakePlan(at, mineCount, kLinkRange, fieldsOn, plan);
+    // Dots along each wall, at the mines' base and (0.1.3.390) along its top, spaced so the whole
+    // set fits in kMaxDots.
+    const bool topRow = fieldHeight >= 0.3f;
     float total = 0.0f;
-    for (unsigned i = 0; i < mineCount && segCount < kMaxSegs; ++i) {
-        int best = -1; float bestD = kLinkRange * kLinkRange;
-        for (unsigned j = 0; j < mineCount; ++j) {
-            if (j == i) continue;
-            const float dx = mines[j].x - mines[i].x, dy = mines[j].y - mines[i].y, dz = mines[j].z - mines[i].z;
-            const float d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 >= bestD) continue;
-            bool done = false;
-            for (unsigned s = 0; s < segCount; ++s)
-                if ((segAx[s] == mines[i].x && segBx[s] == mines[j].x) || (segAx[s] == mines[j].x && segBx[s] == mines[i].x)) done = true;
-            if (done) continue;
-            best = int(j); bestD = d2;
-        }
-        if (best < 0) continue;
-        const Mine& a = mines[i]; const Mine& bm = mines[best];
-        segAx[segCount] = a.x; segAy[segCount] = a.y; segAz[segCount] = a.z;
-        segBx[segCount] = bm.x; segBy[segCount] = bm.y; segBz[segCount] = bm.z;
-        total += std::sqrt(bestD);
-        ++segCount;
-    }
-    // Dots along the segments, spaced so the whole set fits in kMaxDots.
+    for (unsigned w = 0; w < plan.wallCount; ++w) total += std::sqrt(linegun_field::Dist2(plan.walls[w].a, plan.walls[w].b));
+    if (topRow) total *= 2.0f;
     float spacing = 0.7f;
     if (total > 0.0f) { const float s = total / float(kMaxDots); if (s > spacing) spacing = s; }
     dotCount = 0;
-    for (unsigned s = 0; s < segCount && dotCount < kMaxDots; ++s) {
-        const float dx = segBx[s] - segAx[s], dy = segBy[s] - segAy[s], dz = segBz[s] - segAz[s];
-        const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
-        if (!(len > 0.2f)) continue;
-        if (len < spacing * 2.5f) {   // too short for a chain: one dot in the middle
-            dotX[dotCount] = segAx[s] + dx * 0.5f; dotY[dotCount] = segAy[s] + dy * 0.5f; dotZ[dotCount] = segAz[s] + dz * 0.5f; ++dotCount;
-            continue;
+    for (unsigned row = 0; row < (topRow ? 2u : 1u); ++row) {
+        const float up = row ? fieldHeight : 0.0f;
+        for (unsigned w = 0; w < plan.wallCount && dotCount < kMaxDots; ++w) {
+            const linegun_field::P3& a = plan.walls[w].a;
+            const linegun_field::P3& b = plan.walls[w].b;
+            const float dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+            const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (!(len > 0.2f)) continue;
+            if (len < spacing * 2.5f) {   // too short for a chain: one dot in the middle
+                dotX[dotCount] = a.x + dx * 0.5f; dotY[dotCount] = a.y + dy * 0.5f + up; dotZ[dotCount] = a.z + dz * 0.5f; ++dotCount;
+                continue;
+            }
+            for (float t = spacing; t < len - spacing * 0.5f && dotCount < kMaxDots; t += spacing) {
+                const float f = t / len;
+                dotX[dotCount] = a.x + dx * f; dotY[dotCount] = a.y + dy * f + up; dotZ[dotCount] = a.z + dz * f;
+                ++dotCount;
+            }
         }
-        for (float t = spacing; t < len - spacing * 0.5f && dotCount < kMaxDots; t += spacing) {
-            const float f = t / len;
-            dotX[dotCount] = segAx[s] + dx * f; dotY[dotCount] = segAy[s] + dy * f; dotZ[dotCount] = segAz[s] + dz * f;
-            ++dotCount;
-        }
+    }
+    static unsigned loggedWalls = ~0u, loggedFields = ~0u;
+    if (plan.wallCount != loggedWalls || plan.fields != loggedFields) {
+        loggedWalls = plan.wallCount; loggedFields = plan.fields;
+        Line("field: %u mine(s) -> %u group(s), %u wall(s), %u field(s) (%u triangle(s)), %.1f m high, %u dot(s)",
+             mineCount, plan.groups, plan.wallCount, plan.fields, plan.triCount, fieldHeight, dotCount);
     }
     // Which effect to use: the stasis pickup's glow if it is resident, else its hologram stand-in.
     beamGuid = turret::Resident(gadgets::mineRingGuid) == 1 ? gadgets::mineRingGuid : gadgets::kStasisHologram;
     static const uint32_t* loggedGuid = nullptr;
     if (beamGuid != loggedGuid) {
         loggedGuid = beamGuid;
-        Line("lasers: effect %08X-%08X-%08X-%08X, %.1f m spacing over %u link(s)", beamGuid[0], beamGuid[1], beamGuid[2], beamGuid[3], spacing, segCount);
+        Line("lasers: effect %08X-%08X-%08X-%08X, %.1f m spacing over %u link(s)", beamGuid[0], beamGuid[1], beamGuid[2], beamGuid[3], spacing, plan.wallCount);
     }
 }
 
@@ -235,16 +241,52 @@ void UpdateRadiusScale(uint32_t me) {
         Line("mine radius: the gun's Duration is %.2f s -> the mines reach x%.2f (%.1f m)", duration, scale, Reach());
     }
 }
+// --- 0.1.3.390 (the user: "the duration nodes make the mines last longer") ---
+// Both fuse copies load mineFuse (this DLL's float) instead of the 5 s constant now, and UpdateLife
+// sets it from the gun's Duration while Isaac holds the Line Gun, so every mine he lays lasts
+// linegun_field::LifeSeconds: 5 s with no node, LineGunMineLifeFull seconds fully upgraded. Works
+// with or without the bench Special. [Loadout] LineGunDurationLife (1; 0 = the 0.1.3.377 fixed 5 s)
+// and LineGunMineLifeFull (15, 5-120). The reach of 0.1.3.377 still grows with the same nodes
+// while LineGunDurationRadius is on. Log: "linegun: mine life".
+bool durationLife = true;
+float lifeFull = 15.0f;
+float mineFuse = 5.0f;   // read by the game's own fuse copies once PatchFuse ran
+DWORD lifeAt = 0;
+void UpdateLife(uint32_t me, DWORD now) {
+    if (!fusePatched || !durationLife || static_cast<LONG>(now - lifeAt) < 250) return;
+    lifeAt = now;
+    if (!me || !HoldingLineGun(me)) return;
+    uint32_t ref = 0;
+    float duration = 0.0f;
+    if (!Read(me + bot::kActiveItem, &ref, 4) || ref <= 0x10010 || !Read(ref - 0x10 + kGunDuration, &duration, 4) ||
+        !std::isfinite(duration) || duration < 0.1f || duration > 30.0f)
+        return;
+    const float life = linegun_field::LifeSeconds(duration, lifeFull);
+    if (std::fabs(life - mineFuse) > 0.01f) {
+        mineFuse = life;
+        Line("mine life: the gun's Duration is %.2f s -> every mine laid lasts %.1f s (fully upgraded %.0f s)", duration, life, lifeFull);
+    }
+}
+// The 0.1.3.339 arm hold (runtime_detonator_mines.inc: no trigger for 10 s after a mine stands)
+// grows with the fuse for a Line Gun mine, by the same factor (fully upgraded at 15 s: 30 s), so
+// the fuse and the hold keep the order they had and the longer life is not cut short by either.
+DWORD ArmHoldMs(uint32_t mine, DWORD hold) {
+    if (!durationLife || !fusePatched || !mineVtableRva || !(mineFuse > 5.0f) || !mine) return hold;
+    uint32_t vt = 0;
+    if (!Read(mine, &vt, 4) || vt != base + mineVtableRva) return hold;
+    return static_cast<DWORD>(static_cast<float>(hold) * (mineFuse / 5.0f));
+}
 // Once, in the first level (the image is unpacked by then, as the vacuum check found).
 bool fuseTried = false;
 void PatchFuse() {
     float five = 0.0f;
-    if (!durationRadius) { Line("mine fuse left to the Duration upgrade (LineGunDurationRadius=0)"); return; }
+    if (!durationRadius && !durationLife) { Line("mine fuse left to the Duration upgrade (LineGunDurationRadius=0, LineGunDurationLife=0)"); return; }
     if (!Read(base + kFuseConstRva, &five, 4) || five != 5.0f) {
         Line("mine fuse NOT patched (constant 01AF2030 reads %.2f, expected 5)", five);
-        durationRadius = false;
+        durationRadius = durationLife = false;
         return;
     }
+    mineFuse = five;
     static const unsigned char kLoad[] = {0xD9, 0x86, 0x48, 0x04, 0x00, 0x00};   // fld dword [esi+448h]
     unsigned patched = 0;
     for (uint32_t rva : kFuseCopyRvas) {
@@ -253,17 +295,22 @@ void PatchFuse() {
         if (!Read(site, now, 6) || std::memcmp(now, kLoad, 6)) { Line("mine fuse copy at %08X differs: not patched", static_cast<unsigned>(0x400000 + rva)); continue; }
         DWORD old = 0;
         if (!VirtualProtect(reinterpret_cast<void*>(site), 6, PAGE_EXECUTE_READWRITE, &old)) continue;
-        const uint32_t constant = static_cast<uint32_t>(base + kFuseConstRva);
-        unsigned char load[6] = {0xD9, 0x05};   // fld dword [constant]
-        std::memcpy(load + 2, &constant, 4);
+        // 0.1.3.390: our own float (it starts at the constant's 5 s), so the Duration can lengthen it
+        const uint32_t source = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&mineFuse));
+        unsigned char load[6] = {0xD9, 0x05};   // fld dword [source]
+        std::memcpy(load + 2, &source, 4);
         std::memcpy(reinterpret_cast<void*>(site), load, 6);
         VirtualProtect(reinterpret_cast<void*>(site), 6, old, &old);
         FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(site), 6);
         ++patched;
     }
+    // Both copies or none: with one patched, a mine could get the game's shorter fuse from the other.
     fusePatched = patched == 2;
-    if (!patched) durationRadius = false;
-    Line("mine fuse fixed at 5 s, the Duration upgrade sets the mines' reach instead (%u of 2 copies patched)", patched);
+    if (!patched) durationRadius = durationLife = false;
+    else if (!fusePatched) durationLife = false;
+    Line("mine fuse: %u of 2 copies patched; %s%s", patched,
+         durationLife ? "the Duration upgrade makes the mines last longer" : "every mine keeps 5 s",
+         durationRadius ? ", and widens their reach" : "");
 }
 bool RefreshMines(uint32_t me, DWORD now) {
     if (!(enabled || pull) || !(rigSpecial::lineOwned || force) || !inLevel) return false;
@@ -276,6 +323,7 @@ bool RefreshMines(uint32_t me, DWORD now) {
 void RenderTick(DWORD now) {
     const uint32_t me = LocalCampaignPlayer();
     if (!fuseTried && inLevel) { fuseTried = true; PatchFuse(); }   // 0.1.3.377
+    if (inLevel) UpdateLife(me, now);   // 0.1.3.390: before the bench Special's gate, the life is every Line Gun's
     if (!RefreshMines(me, now)) { if (enabled) ReleaseAll("off"); return; }
     if (!enabled) return;   // lasers off: mines are collected for the pull, no beams are built
     if (mineCount < 2) { ReleaseAll(mineVtableRva ? "fewer than two mines" : "the mine class is not known yet"); return; }
@@ -307,41 +355,39 @@ void RenderTick(DWORD now) {
 // counters exactly as it would for a shot; a ghost copy on a machine that does not own the enemy
 // is left alone, as the hit reports are. [Loadout] LineGunLaserDamage / LineGunLaserRadius /
 // LineGunLaserTickMs; damage 0 turns the cutting off and keeps the show.
+// 0.1.3.390: the segments are walls from the mines' base to the top of their lightning ball
+// ([Loadout] LineGunFieldHeight) and three or more linked mines make a field ([Loadout] LineGunField);
+// laserRadius is how far either side of a wall it cuts.
 float laserDamage = 20.0f;
 float laserRadius = 1.0f;
 DWORD damageMs = 500;
 DWORD damageAt = 0;
 volatile LONG damageLines = 0;
 
-// Squared distance from p to the segment a-b.
-float SegDist2(float ax, float ay, float az, float bx, float by, float bz, const float* p) {
-    const float dx = bx - ax, dy = by - ay, dz = bz - az;
-    const float len2 = dx * dx + dy * dy + dz * dz;
-    float t = len2 > 0.0f ? ((p[0] - ax) * dx + (p[1] - ay) * dy + (p[2] - az) * dz) / len2 : 0.0f;
-    t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
-    const float cx = ax + dx * t - p[0], cy = ay + dy * t - p[1], cz = az + dz * t - p[2];
-    return cx * cx + cy * cy + cz * cz;
-}
-
 void DamageTick(DWORD now) {
-    if (!(laserDamage > 0.0f) || !segCount || static_cast<LONG>(now - damageAt) < static_cast<LONG>(damageMs)) return;
+    if (!(laserDamage > 0.0f) || !(plan.wallCount || plan.triCount) || static_cast<LONG>(now - damageAt) < static_cast<LONG>(damageMs)) return;
     damageAt = now;
-    const float r2 = laserRadius * laserRadius;
+    // 0.1.3.390: the beams are walls now - from the mines' base up fieldHeight, laserRadius either
+    // side - and three or more mines fill the floor between them (linegun_field::Hit). A body counts
+    // 1.8 m up from its feet (its position), so a mine on a wall above the floor still catches it.
+    linegun_field::Zone zone;
+    zone.radius = laserRadius;
+    zone.height = fieldHeight;
     // One pass over the sim's objects, the crawler riders' walk: each enemy is visited once, so a
-    // crossing of several segments still cuts once. Dead enemies and hallucinations drop out; the
-    // hits module refuses anything without health anyway.
+    // crossing of several walls or a wall and a field still cuts once. Dead enemies and
+    // hallucinations drop out; the hits module refuses anything without health anyway.
     EachObject([&](uint32_t o, uint32_t vt) {
         if (bot_sense::KindOf(vt) == coop_bot::EnemyKind::Unknown || IsPlayerOrNecroEntity(o) || phantom::Is(o)) return;
         uint32_t proxy = 0;
         if (Read(o + bot_sense::kEntityReflectable + hits::kReflectableProxy, &proxy, 4) && proxy && !hits::Authoritative(proxy)) return;
         float p[3]{};
         if (!ObjectPos(o, p)) return;
-        for (unsigned s = 0; s < segCount; ++s) {
-            if (SegDist2(segAx[s], segAy[s], segAz[s], segBx[s], segBy[s], segBz[s], p) > r2) continue;
-            hits::ApplyDamage(o, laserDamage);
-            if (InterlockedIncrement(&damageLines) <= 20)
-                Line("lasers: %08X took %.0f from a beam segment %u", o, laserDamage, s);
-            return;
+        const int part = linegun_field::Hit(plan, linegun_field::P3{p[0], p[1], p[2]}, zone);
+        if (part < 0) return;
+        hits::ApplyDamage(o, laserDamage);
+        if (InterlockedIncrement(&damageLines) <= 20) {
+            if (part >= static_cast<int>(linegun_field::kMax)) Line("field: %08X took %.0f inside a mine field (triangle %d)", o, laserDamage, part - static_cast<int>(linegun_field::kMax));
+            else Line("field: %08X took %.0f from mine wall %d", o, laserDamage, part);
         }
     });
 }
@@ -432,6 +478,20 @@ void Install(const std::string& ini) {
     // 0.1.3.347: the pull settings, read whether or not the lasers are on
     pull = GetPrivateProfileIntA("Loadout", "LineGunPull", 1, ini.c_str()) != 0;
     durationRadius = GetPrivateProfileIntA("Loadout", "LineGunDurationRadius", 1, ini.c_str()) != 0;   // 0.1.3.377
+    // 0.1.3.390: the mines' life and their walls and fields
+    durationLife = GetPrivateProfileIntA("Loadout", "LineGunDurationLife", 1, ini.c_str()) != 0;
+    fieldsOn = GetPrivateProfileIntA("Loadout", "LineGunField", 1, ini.c_str()) != 0;
+    {
+        char text[32] = "";
+        GetPrivateProfileStringA("Loadout", "LineGunMineLifeFull", "15", text, sizeof(text), ini.c_str());
+        const float lf = static_cast<float>(std::atof(text));
+        lifeFull = std::isfinite(lf) && lf >= 5.0f ? (lf > 120.0f ? 120.0f : lf) : (std::isfinite(lf) && lf > 0.0f ? 5.0f : 15.0f);
+        GetPrivateProfileStringA("Loadout", "LineGunFieldHeight", "1.5", text, sizeof(text), ini.c_str());
+        const float fh = static_cast<float>(std::atof(text));
+        fieldHeight = std::isfinite(fh) && fh >= 0.0f ? (fh > 5.0f ? 5.0f : fh) : 1.5f;
+        Line("mine life: %s (fully upgraded %.0f s); walls %.1f m high%s", durationLife ? "the Duration nodes lengthen it" : "off, 5 s", lifeFull, fieldHeight,
+             fieldsOn ? ", three or more mines make a field" : ", walls only (LineGunField=0)");
+    }
     vacuumProbe = GetPrivateProfileIntA("Debug", "DecompressionProbe", 1, ini.c_str()) != 0;   // 0.1.3.357
     vacuum = GetPrivateProfileIntA("Loadout", "LineGunVacuum", 1, ini.c_str()) != 0;   // 0.1.3.359
     pullItems = GetPrivateProfileIntA("Loadout", "LineGunPullItems", 1, ini.c_str()) != 0;   // 0.1.3.363
@@ -456,7 +516,7 @@ void Install(const std::string& ini) {
     }
     if (!enabled) return;
     Line("lasers: %s (%s)", mineVtableRva ? "the mine class is known" : "watching for the mine class", kindFile.c_str());
-    if (laserDamage > 0.0f) Line("lasers: the beams cut %.0f per %u ms within %.1f m of a segment", laserDamage, damageMs, laserRadius);
+    if (laserDamage > 0.0f) Line("lasers: the walls cut %.0f per %u ms within %.1f m of them", laserDamage, damageMs, laserRadius);
 }
 
 // --- the vacuum probe (0.1.3.357, the user: "make enemies affected by the kinesis mine play their
