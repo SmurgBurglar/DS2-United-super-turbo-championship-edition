@@ -21,14 +21,17 @@ constexpr int kVisualsMovieExtra = 2, kControlsMovieExtra = 0;
 // button clips (no value field); in the v3 layout Fullscreen and Graphic Quality landed on m4/m5
 // and had their value folded into the label. With v4 each row on screen has its own clip:
 // kVisualsClips / kControlsClips give the clip of each row position.
+// 0.1.3.401: layout v5. The game crashed at boot with v4 (exe+342A04, twice): Change Controls'
+// action is bound to the screen object and registered in its delegate list by the row's own
+// address, and the Controls builder writes that row into fixed slot 7 (+0x2A0, unlinking the old
+// one first). v4 moved the row to slot 10 and put Aimed Quick Turn in slot 7, so the game unlinked
+// a delegate that was not there and walked into garbage. v5 never moves a game row on Controls:
+// the three rows come after Change Controls, in clips appended at the bottom of the movie.
 constexpr int kControlsAdded = 3;   // Aimed Quick Turn, Quick Turn Button, UI Button Prompts
-constexpr int kControlsRebindRow = 7;   // "$UIMenu_Control_Rebind_lc" (Change Controls), the game's last row
-constexpr uintptr_t kRebindLabel = 0x1779600;
 constexpr int kVisualsClips[kVisualsRows + kVisualsMovieExtra] = {0, 7, 8, 1, 2, 3, 4, 5, 6};
-constexpr int kControlsClips[kControlsRows + kControlsAdded] = {0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 7};
-bool movieV4 = false;            // the ok file names layout v4
-bool controlsRowsAdded = false;  // v4 and the expanded streams: the three rows are on Controls, not on Extra
-bool controlsRebindMoved = false;   // Change Controls was found and moved under the added rows
+constexpr int kControlsClips[kControlsRows + kControlsAdded] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+bool movieV4 = false;            // the ok file names layout v5 (Visuals' clips moved, Controls' appended)
+bool controlsRowsAdded = false;  // v5 and the expanded streams: the three rows are on Controls, not on Extra
 constexpr uintptr_t kIteratorOffset = 0x5C;
 constexpr uintptr_t kScreenNameOffset = 0x1A2;
 constexpr uintptr_t kRowListOffset = 0x220;
@@ -286,14 +289,13 @@ void __fastcall BuildVisuals(void* screen, void*) {
 // 0.1.3.387: always kExtraSlots rows (extra_pages.inc); the page shown fills the first ones.
 // PC07 is built ahead of selection and reused. Save its stock descriptors in
 // the reserved tail while Extra is active, and restore them for Controls.
-// 0.1.3.399: with the v4 movie the Controls page has 11 rows of its own again: the game's first
-// seven, Aimed Quick Turn, Quick Turn Button, UI Button Prompts, then Change Controls (as before
-// 0.1.3.375; its handler 0x0109BA00 takes no row index, so the whole row moves down).
+// 0.1.3.399: with the v4 movie the Controls page has 11 rows of its own again. 0.1.3.401 (v5): the
+// game's eight, Change Controls last of them where the game builds it, then Aimed Quick Turn,
+// Quick Turn Button and UI Button Prompts (never moved: see kControlsClips).
 constexpr int kControlsCapacity = kControlsRows + kControlsAdded + kExtraSlots;
 constexpr RowSetup kControlsOptions[] = {SetRow<QuickTurn>, SetRow<QuickTurnButton>, SetRow<PromptDevice>};
 static_assert(std::size(kControlsOptions) == kControlsAdded);
 int controlsOwnRows = kControlsRows;   // the Controls page's own rows (8, or 11 with v4)
-bool IsRebind(const Row& row) { return reinterpret_cast<uintptr_t>(row.label) == base + kRebindLabel; }
 
 void RestoreControlsRows(void* screen) {
     if (VisibleSlots(reinterpret_cast<uintptr_t>(screen)) != kControlsRows) return;
@@ -337,25 +339,16 @@ void ShowControlsPageRows(void* screen) {
 void __fastcall BuildControls(void* screen, void*) {
     RestoreControlsRows(screen);
     const bool controls = VisibleSlots(reinterpret_cast<uintptr_t>(screen)) == kControlsRows;
-    constexpr int expanded = kControlsRows + kControlsAdded, last = expanded - 1;
-    if (controls) {   // a rebuild of a screen moved before: Change Controls back where the game builds it
-        auto& list = ListOf(screen);
-        if (list.rows && list.count == expanded && IsRebind(list.rows[last]) && !IsRebind(list.rows[kControlsRebindRow]))
-            RotateRows(list.rows, kControlsRebindRow, last, 1);
-    }
+    constexpr int expanded = kControlsRows + kControlsAdded;
     controlsBuilder.thiscall<void>(screen);
     if (controls && controlsRowsAdded) {
+        // 0.1.3.401: after the game's rows, which stay in the slots the game writes them to
         if (auto* rows = ExtensionRows(screen, kControlsRows, kControlsAdded)) {
             for (int i = 0; i < kControlsAdded; ++i) kControlsOptions[i](rows[i]);
-            Row* all = ListOf(screen).rows;
-            const bool moved = IsRebind(all[kControlsRebindRow]);
-            if (moved) RotateRows(all, kControlsRebindRow, last, kControlsAdded);
-            controlsRebindMoved = moved;
             static bool logged = false;
             if (!logged && settingsLog) {
                 logged = true;
-                std::fprintf(settingsLog, "native settings: Controls: Aimed Quick Turn, Quick Turn Button and UI Button Prompts added%s\n",
-                             moved ? " above Change Controls" : " after the game's rows (Change Controls not where expected)");
+                std::fprintf(settingsLog, "native settings: Controls: Aimed Quick Turn, Quick Turn Button and UI Button Prompts added after Change Controls (layout v5, no game row moved)\n");
                 std::fflush(settingsLog);
             }
         }

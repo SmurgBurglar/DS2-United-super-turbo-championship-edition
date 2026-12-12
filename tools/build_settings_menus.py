@@ -23,10 +23,13 @@ import mp20_third_row as apt_ops
 # Change Controls (row 7) for Aimed Quick Turn, Quick Turn Button and UI Button
 # Prompts. Layout v3 (0.1.3.375): Visuals' clips at the bottom, Controls stock;
 # built when v4 cannot be, so the Extra entry never goes missing.
+# Layout v5 (0.1.3.401): as v4, but Controls' three clips go after Change Controls
+# (appended): moving the game's Change Controls row crashed the game at boot (its
+# action is registered by the row's address; native_menu.inc, kControlsClips).
 LAYOUTS = [
-    ("DS2United:settings-rows-v4", {
+    ("DS2United:settings-rows-v5", {
         "pc06videohuman.apx": (7, "m3", 2, False, 1),
-        "pc07controlshuman.apx": (8, "m6", 3, False, 7),
+        "pc07controlshuman.apx": (8, "m6", 3, False, None),
     }),
     ("DS2United:settings-rows-v3", {
         "pc06videohuman.apx": (7, "m3", 2, False, None),

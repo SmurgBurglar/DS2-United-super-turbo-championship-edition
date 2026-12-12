@@ -140,9 +140,9 @@ void ReadMovieLayout(FILE* log) {
         std::fread(text, 1, sizeof(text) - 1, f);
         std::fclose(f);
     }
-    movieV4 = std::strstr(text, "settings-rows-v4") != nullptr;
+    movieV4 = std::strstr(text, "settings-rows-v5") != nullptr;   // 0.1.3.401: v4 moved Change Controls (boot crash)
     controlsRowsAdded = movieV4 && gamemode::native::SettingsArchivesReady();
-    std::fprintf(log, "native settings: menu movies: layout %s%s\n", movieV4 ? "v4" : text[0] ? "v3" : "not built",
+    std::fprintf(log, "native settings: menu movies: layout %s%s\n", movieV4 ? "v5" : text[0] ? "v3 (or v4: treated as v3)" : "not built",
                  controlsRowsAdded ? " (Quick Turn and UI Button Prompts on Controls)" : movieV4 ? " (streams not ready: Controls stays stock)" : "");
 }
 
