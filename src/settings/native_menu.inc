@@ -244,44 +244,55 @@ void __fastcall BuildVisuals(void* screen, void*) {
 // the game's 8, moved to the front, and the list is cut to the page's own rows.
 // A rebuild first puts everything back where the game builds it.
 // 0.1.3.387: always kExtraSlots rows (extra_pages.inc); the page shown fills the first ones.
-void __fastcall BuildControls(void* screen, void*) {
-    constexpr int added = kExtraSlots;
-    constexpr int expanded = kControlsRows + added;
-    const bool isControls = VisibleSlots(reinterpret_cast<uintptr_t>(screen)) == kControlsRows;
-    if (isControls) {
-        auto& list = ListOf(screen);
-        if (list.rows && list.capacity >= expanded && IsUnitedRow(list.rows[0])) {
-            RotateRows(list.rows, 0, expanded - 1, expanded - added);   // the game's rows back to the front
-            list.count = list.navigationCount = expanded;
-        }
-        if (list.rows && list.count == expanded && !IsUnitedRow(list.rows[0]))
-            list.count = list.navigationCount = kControlsRows;   // drop the rows an Extra opening added
+// PC07 is built ahead of selection and reused. Save its stock descriptors in
+// the reserved tail while Extra is active, and restore them for Controls.
+void RestoreControlsRows(void* screen) {
+    if (VisibleSlots(reinterpret_cast<uintptr_t>(screen)) != kControlsRows) return;
+    auto& list = ListOf(screen);
+    if (!list.rows || list.capacity < kControlsRows + kExtraSlots || !IsUnitedRow(list.rows[0])) return;
+    std::memmove(list.rows, list.rows + kExtraSlots, kControlsRows * sizeof(Row));
+    list.count = list.navigationCount = kControlsRows;
+    if (extraScreen == reinterpret_cast<uintptr_t>(screen)) extraScreen = 0;
+}
+
+void ShowControlsPageRows(void* screen) {
+    if (VisibleSlots(reinterpret_cast<uintptr_t>(screen)) != kControlsRows) return;
+    if (!extraWanted.load()) {
+        RestoreControlsRows(screen);
+        return;
     }
-    controlsBuilder.thiscall<void>(screen);
-    const bool extra = extraWanted.load();
-    if (isControls && (!extra || extraScreen == reinterpret_cast<uintptr_t>(screen))) extraScreen = 0;
-    if (!isControls || !extra) {
-        static bool logged = false;
-        if (isControls && !logged && settingsLog) {
-            logged = true;
-            std::fprintf(settingsLog, "native settings: Controls: the game's own rows (United's are on the Extra page)\n");
+    auto& list = ListOf(screen);
+    if (!list.rows || list.capacity < kControlsRows + kExtraSlots) {
+        if (settingsLog) {
+            std::fprintf(settingsLog, "native settings: Extra rows unavailable (count %d, capacity %d)\n", list.count, list.capacity);
             std::fflush(settingsLog);
         }
         return;
     }
-    if (ExtensionRows(screen, kControlsRows, added)) {
-        auto& list = ListOf(screen);
-        RotateRows(list.rows, 0, expanded - 1, added);   // United's rows to the front
-        if (extraFresh.exchange(false)) extraPage = Page::Main;   // opened from Options: the main page
-        FillItems(extraPage);
-        for (int i = 0; i < added; ++i) SetSlotRow(list.rows[i], i);
-        list.count = list.navigationCount = itemCount;
-        extraScreen = reinterpret_cast<uintptr_t>(screen);
-        if (settingsLog) {
-            std::fprintf(settingsLog, "native settings: Extra: Controls screen showing United's page %d (%d rows)\n", static_cast<int>(extraPage), itemCount);
-            std::fflush(settingsLog);
-        }
+    if (!IsUnitedRow(list.rows[0])) {
+        if (list.count != kControlsRows || list.navigationCount != kControlsRows) return;
+        std::memmove(list.rows + kExtraSlots, list.rows, kControlsRows * sizeof(Row));
     }
+    if (extraFresh.exchange(false)) extraPage = Page::Main;
+    FillItems(extraPage);
+    for (int i = 0; i < kExtraSlots; ++i) SetSlotRow(list.rows[i], i);
+    list.count = list.navigationCount = itemCount;
+    extraScreen = reinterpret_cast<uintptr_t>(screen);
+    if (settingsLog) {
+        std::fprintf(settingsLog, "native settings: Extra: Controls screen showing United's page %d (%d rows)\n", static_cast<int>(extraPage), itemCount);
+        std::fflush(settingsLog);
+    }
+}
+
+void __fastcall BuildControls(void* screen, void*) {
+    RestoreControlsRows(screen);
+    controlsBuilder.thiscall<void>(screen);
+    ShowControlsPageRows(screen);
+}
+
+safetyhook::MidHook controlsOpenHook;
+void OnControlsOpen(SafetyHookContext& ctx) {
+    ShowControlsPageRows(reinterpret_cast<void*>(ctx.ecx));
 }
 
 void __fastcall BuildAudio(void* screen, void*) {
@@ -358,8 +369,11 @@ void Install(FILE* log, const std::string& ini) {
     }
     if (hook_site::InstallMid(log, "native settings Controls capacity", base + 0xCF096F,
                               kControlsReserve, sizeof(kControlsReserve), ReserveRows<kControlsRows, kExtraSlots>, controlsAllocation)) {
-        hook_site::Install(log, "native settings Controls rows", base + 0xCD6BC0,
-                           kControlsBuild, sizeof(kControlsBuild), reinterpret_cast<void*>(BuildControls), controlsBuilder);
+        static const unsigned char kControlsOpen[] = {0x56, 0x6A, 0x01, 0x6A, 0x00, 0x8B, 0xF1};
+        if (hook_site::Install(log, "native settings Controls rows", base + 0xCD6BC0,
+                               kControlsBuild, sizeof(kControlsBuild), reinterpret_cast<void*>(BuildControls), controlsBuilder))
+            hook_site::InstallMid(log, "native settings Controls open", base + 0xCD7290,
+                                  kControlsOpen, sizeof(kControlsOpen), OnControlsOpen, controlsOpenHook);
     }
     static const unsigned char kAudioReserve[] = {0x51, 0xE8, 0xA0, 0x83, 0xFE, 0xFF, 0x83, 0xC4, 0x14};
     static const unsigned char kAudioBuild[] = {0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8, 0x83, 0xEC, 0x50};
