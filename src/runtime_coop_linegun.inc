@@ -449,6 +449,27 @@ bool PullDue(uint32_t e, DWORD now) {
     return false;
 }
 
+// 0.1.3.391: DS2United.ini saved while the game runs (the Extra page's Line Gun Mines rows, the
+// configurator or an editor). LineGunMineLifeFull, LineGunField and LineGunFieldHeight apply to
+// the next beams and fuses at once. LineGunDurationLife needs the fuse patch, which goes in at
+// start only when wanted: off at start, it stays off until a restart. Returns false then.
+bool ReloadMineSettings(const std::string& ini) {
+    const bool lifeWanted = GetPrivateProfileIntA("Loadout", "LineGunDurationLife", 1, ini.c_str()) != 0;
+    durationLife = lifeWanted && fusePatched;
+    fieldsOn = GetPrivateProfileIntA("Loadout", "LineGunField", 1, ini.c_str()) != 0;
+    char text[32] = "";
+    GetPrivateProfileStringA("Loadout", "LineGunMineLifeFull", "15", text, sizeof(text), ini.c_str());
+    const float lf = static_cast<float>(std::atof(text));
+    lifeFull = std::isfinite(lf) && lf >= 5.0f ? (lf > 120.0f ? 120.0f : lf) : (std::isfinite(lf) && lf > 0.0f ? 5.0f : 15.0f);
+    GetPrivateProfileStringA("Loadout", "LineGunFieldHeight", "1.5", text, sizeof(text), ini.c_str());
+    const float fh = static_cast<float>(std::atof(text));
+    fieldHeight = std::isfinite(fh) && fh >= 0.0f ? (fh > 5.0f ? 5.0f : fh) : 1.5f;
+    lifeAt = 0;   // the next UpdateLife looks again
+    Line("mine settings read again: life %s (fully upgraded %.0f s); walls %.1f m high%s", durationLife ? "lengthened by the Duration nodes" : "5 s", lifeFull, fieldHeight,
+         fieldsOn ? ", three or more mines make a field" : ", walls only");
+    return !(lifeWanted && !fusePatched);
+}
+
 namespace aimfsm { void Install(); }
 void Install(const std::string& ini) {
     aimfsm::Install();   // 0.1.3.373

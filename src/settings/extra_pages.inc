@@ -24,7 +24,18 @@
 //  - Weapon / Suit DLC: first DLC Suits Share Engineer Stats ([Suits] DlcLikeEngineering, live),
 //    then the 14 DLC and bonus suits (coop_suit_stats::kDlc), [DLC] <name>=0/1 in
 //    DS2United.ini. Off keeps the suit out of the survival RIG store and off the bots
-//    (DlcSuitAllowed). The campaign's own store and the DLC weapons are not reached yet.
+//    (DlcSuitAllowed). The campaign's own store and the DLC weapons are not reached yet, but
+//    0.1.3.391 writes the suit's pack in MarkerPatch.ini too (SyncMarkerPatchPack), which the
+//    campaign store follows from the next game start.
+//    Its last row opens MarkerPatch DLC and Bonus Items: every [DLC] switch of MarkerPatch.ini
+//    (the three packs, Severed, Hacker, Zealot, Rivet Gun, Ignition rooms, original Plasma
+//    Cutter), written to MarkerPatch.ini, used from the next game start (0.1.3.391).
+//  - Line Gun Mine Settings (0.1.3.391): [Loadout] LineGunDurationLife, LineGunMineLifeFull,
+//    LineGunField, LineGunFieldHeight in DS2United.ini, used at once (DurationLife needs a restart
+//    when it was off at start).
+//  - MarkerPatch Settings (0.1.3.391): MarkerPatch.ini [General] AchievementSupport, SkipIntro,
+//    SkipHackingMinigame, IncreasedEntityPersistence (+Bodies 0-35, Limbs 0-120) and
+//    IncreasedDecalPersistence, used from the next game start.
 //  - Bots ("add a bot submenu"): the co-op bot's player-facing [Bot] keys in DS2United.ini, on two
 //    pages (Bots, then More Bot Settings). 0.1.3.389: the plain ones count at once, Enabled,
 //    Count and the shop and kinesis features at the next loading screen or the menu (bot::ReloadSettings);
@@ -68,8 +79,8 @@
 // Greppable: "native settings: Extra:".
 
 constexpr int kExtraSlots = 20;
-enum class Page : int { Main, Dlc, Curses, Buffs, Randomizer, Necromorphs, Multiplier, Behaviour, ReplaceChance, SourceScale, Schematics, Bots, BotsMore, Count };
-enum class Kind : uint8_t { Setting, Locked, Link, Back, Dlc, Curse, Buff, RandomSwitch, RandomPercent, Seed, Weight, Count, Behaviour, SuitStats, SourceChance, SourceScale, PartSwitch, PartSeed, Bot };
+enum class Page : int { Main, Dlc, Curses, Buffs, Randomizer, Necromorphs, Multiplier, Behaviour, ReplaceChance, SourceScale, Schematics, Bots, BotsMore, MarkerDlc, LineGun, MarkerGeneral, Count };
+enum class Kind : uint8_t { Setting, Locked, Link, Back, Dlc, Curse, Buff, RandomSwitch, RandomPercent, Seed, Weight, Count, Behaviour, SuitStats, SourceChance, SourceScale, PartSwitch, PartSeed, Bot, MarkerDlc, LineGun };
 struct Item {
     Kind kind;
     int arg;
@@ -108,6 +119,163 @@ void ReadDlc() {
 bool DlcSuitAllowed(const uint32_t* uniform) {
     const int i = coop_suit_stats::DlcIndex(uniform);
     return i < 0 || dlcOn[i];
+}
+
+// 0.1.3.391: MarkerPatch.ini (in the game folder, next to the MarkerPatch dinput8.dll) shows or hides
+// whole DLC packs in the shop ([DLC] EnableHazardPack ...). A DLC suit switched on here switches its
+// pack on there; switched off, the pack goes off once none of its suits is on. Its weapons go with
+// it. Arctic Security, Riot Security and Soldier have no pack in MarkerPatch.ini. Only an existing
+// MarkerPatch.ini is written (WritePrivateProfileString keeps its comments and other lines), and
+// MarkerPatch reads it when the game starts: the shop shows the change from the next start.
+struct MarkerPack { const char* key; const char* suits[3]; };
+constexpr MarkerPack kMarkerPacks[] = {
+    {"EnableHazardPack", {"Hazard Suit", "Triage Suit", "Shockpoint Suit"}},
+    {"EnableMartialLawPack", {"EarthGov Security Suit", "Bloody Vintage Suit", nullptr}},
+    {"EnableSupernovaPack", {"Forged Engineering Suit", "Heavy Duty Vintage Suit", "Agility Advanced Suit"}},
+    {"EnableSeveredDLC", {"Patrol Suit", nullptr, nullptr}},
+    {"EnableHackerDLC", {"Hacker Suit", nullptr, nullptr}},
+    {"EnableZealotDLC", {"Zealot Suit", nullptr, nullptr}},
+};
+// 0.1.3.391: every [DLC] switch MarkerPatch.ini has (MultiplayerSuit stays off in the United
+// edition, so it is not offered), on their own page under Weapon / Suit DLC. Each row writes the
+// file at once; MarkerPatch reads it at the next game start.
+// The [General] ones after them are on their own page, MarkerPatch Settings, under the Extra page.
+// DS2PCVR keeps AchievementSupport off (MarkerPatch-United's ReadConfig), so with DS2PCVR in the
+// game folder that row shows it and does not write. step 0 = on/off; else a number from lo to hi
+// (MarkerPatch's own clamps).
+struct MarkerKey { const char* section; const char* key; const char* label; int fallback, lo, hi, step; };
+constexpr MarkerKey kMarkerKeys[] = {
+    {"DLC", "EnableHazardPack", "Hazard Pack (Hazard, Triage, Shockpoint)", 0, 0, 1, 0},
+    {"DLC", "EnableMartialLawPack", "Martial Law Pack (EarthGov, Bloody)", 0, 0, 1, 0},
+    {"DLC", "EnableSupernovaPack", "Supernova Pack (Forged, Heavy Duty, Agility)", 0, 0, 1, 0},
+    {"DLC", "EnableSeveredDLC", "Severed (Patrol Suit, Seeker Rifle)", 0, 0, 1, 0},
+    {"DLC", "EnableHackerDLC", "Hacker Suit and Contact Beam", 0, 0, 1, 0},
+    {"DLC", "EnableZealotDLC", "Zealot Suit and Force Gun", 0, 0, 1, 0},
+    {"DLC", "EnableRivetGunDLC", "Rivet Gun", 0, 0, 1, 0},
+    {"DLC", "EnableIgnitionRooms", "Ignition Conduit Rooms", 0, 0, 1, 0},
+    {"DLC", "EnableOriginalPlasmaCutter", "Original Plasma Cutter", 0, 0, 1, 0},
+    {"General", "AchievementSupport", "Achievements (MarkerPatch)", 1, 0, 1, 0},
+    {"General", "SkipIntro", "Skip Intro Video", 1, 0, 1, 0},
+    {"General", "SkipHackingMinigame", "Skip Hacking Minigame", 0, 0, 1, 0},
+    {"General", "IncreasedEntityPersistence", "More Bodies Stay", 1, 0, 1, 0},
+    {"General", "IncreasedEntityPersistenceBodies", "Bodies Kept", 25, 0, 35, 1},
+    {"General", "IncreasedEntityPersistenceLimbs", "Limbs Kept", 96, 0, 120, 4},
+    {"General", "IncreasedDecalPersistence", "More Decals Stay", 1, 0, 1, 0},
+};
+constexpr int kMarkerDlcRows = 9;          // kMarkerKeys[0..8]: the MarkerPatch DLC page
+constexpr int kMarkerAchievements = 9;     // the row DS2PCVR keeps off
+constexpr int kMarkerKeyCount = static_cast<int>(sizeof(kMarkerKeys) / sizeof(kMarkerKeys[0]));
+int markerOn[kMarkerKeyCount]{};   // the value in MarkerPatch.ini (0/1 for a switch)
+bool markerFound = false;   // the game folder has a MarkerPatch.ini (read on opening the page)
+bool markerVr = false;      // DS2PCVR in the game folder: AchievementSupport stays off
+volatile LONG markerChanges = 0;
+
+// 0.1.3.391: the Line Gun mines' 0.1.3.390 settings ([Loadout] in DS2United.ini) on a page of their
+// own under the Extra page. Saved at once and read again by buffs::lineLasers::ReloadMineSettings.
+// LineGunFieldHeight is kept in tenths of a metre here.
+struct LineGunOption { const char* label; const char* key; unsigned fallback, lo, hi, step; int kind; };   // kind 0 on/off, 1 seconds, 2 tenths of a metre
+constexpr LineGunOption kLineGunOptions[] = {
+    {"Duration Nodes Lengthen Mine Life", "LineGunDurationLife", 1, 0, 1, 0, 0},
+    {"Mine Life Fully Upgraded", "LineGunMineLifeFull", 15, 5, 120, 5, 1},
+    {"Three or More Mines Make a Field", "LineGunField", 1, 0, 1, 0, 0},
+    {"Damage Wall Height", "LineGunFieldHeight", 15, 0, 50, 5, 2},
+};
+constexpr int kLineGunCount = static_cast<int>(sizeof(kLineGunOptions) / sizeof(kLineGunOptions[0]));
+unsigned lineGunValues[kLineGunCount]{};
+bool lineGunRestart = false;   // LineGunDurationLife on, but its fuse patch is not in (off at start)
+void ReadLineGun() {
+    for (int i = 0; i < kLineGunCount; ++i) {
+        const auto& o = kLineGunOptions[i];
+        char text[32] = "";
+        GetPrivateProfileStringA("Loadout", o.key, "", text, sizeof(text), unitedPath.c_str());
+        double v = text[0] ? std::atof(text) : (o.kind == 2 ? o.fallback / 10.0 : o.fallback);
+        if (!std::isfinite(v)) v = o.kind == 2 ? o.fallback / 10.0 : o.fallback;
+        if (o.kind == 2) v *= 10.0;
+        long n = std::lround(v);
+        if (o.kind == 0) n = n != 0;
+        lineGunValues[i] = static_cast<unsigned>(std::clamp<long>(n, o.lo, o.hi));
+    }
+}
+int DlcByName(const char* name) {
+    for (int i = 0; i < coop_suit_stats::kDlcCount; ++i)
+        if (std::strcmp(coop_suit_stats::kDlc[i].name, name) == 0) return i;
+    return -1;
+}
+std::string MarkerPatchPath() {
+    char exe[MAX_PATH]{};
+    const DWORD n = GetModuleFileNameA(nullptr, exe, MAX_PATH);
+    if (!n || n >= MAX_PATH) return {};
+    std::string path(exe, n);
+    const size_t slash = path.find_last_of("\\/");
+    path = (slash == std::string::npos ? std::string() : path.substr(0, slash + 1)) + "MarkerPatch.ini";
+    return GetFileAttributesA(path.c_str()) == INVALID_FILE_ATTRIBUTES ? std::string() : path;
+}
+void SyncMarkerPatchPack(int suit) {
+    for (const MarkerPack& pack : kMarkerPacks) {
+        bool member = false, anyOn = false;
+        for (const char* name : pack.suits) {
+            if (!name) continue;
+            const int i = DlcByName(name);
+            if (i < 0) continue;
+            member = member || i == suit;
+            anyOn = anyOn || dlcOn[i];
+        }
+        if (!member) continue;
+        if (!dlcOn[suit] && anyOn) return;   // switched off, another suit of the pack still on: the pack stays as it is
+        const std::string path = MarkerPatchPath();
+        if (path.empty()) {
+            gate::Event("native settings: Extra: no MarkerPatch.ini in the game folder; [DLC] %s left alone", pack.key);
+            return;
+        }
+        const bool was = GetPrivateProfileIntA("DLC", pack.key, 0, path.c_str()) != 0;
+        if (was == anyOn) return;
+        if (!WritePrivateProfileStringA("DLC", pack.key, anyOn ? "1" : "0", path.c_str())) {
+            gate::Event("native settings: Extra: failed to save MarkerPatch.ini [DLC] %s (Win32 error %lu)", pack.key, GetLastError());
+            return;
+        }
+        for (int k = 0; k < kMarkerKeyCount; ++k)
+            if (std::strcmp(kMarkerKeys[k].section, "DLC") == 0 && std::strcmp(kMarkerKeys[k].key, pack.key) == 0) markerOn[k] = anyOn;
+        gate::Event("native settings: Extra: MarkerPatch.ini [DLC] %s=%d (the shop shows it from the next game start)", pack.key, anyOn ? 1 : 0);
+        return;
+    }
+}
+void ReadMarkerPatch() {
+    const std::string path = MarkerPatchPath();
+    markerFound = !path.empty();
+    markerVr = ds2_vr::Detect() == ds2_vr::Detection::DS2PCVR;
+    for (int i = 0; i < kMarkerKeyCount; ++i)
+    {
+        const MarkerKey& k = kMarkerKeys[i];
+        const int v = markerFound ? static_cast<int>(GetPrivateProfileIntA(k.section, k.key, k.fallback, path.c_str())) : k.fallback;
+        markerOn[i] = k.step == 0 ? (v != 0 ? 1 : 0) : std::clamp(v, k.lo, k.hi);
+    }
+}
+void ToggleMarkerPatch(int i, bool left) {
+    const MarkerKey& k = kMarkerKeys[i];
+    if (i == kMarkerAchievements && markerVr) {
+        gate::Event("native settings: Extra: MarkerPatch.ini [General] AchievementSupport not changed: DS2PCVR keeps it off");
+        return;
+    }
+    const std::string path = MarkerPatchPath();
+    if (path.empty()) {
+        markerFound = false;
+        gate::Event("native settings: Extra: no MarkerPatch.ini in the game folder; [%s] %s not saved", k.section, k.key);
+        return;
+    }
+    const int now = static_cast<int>(GetPrivateProfileIntA(k.section, k.key, k.fallback, path.c_str()));
+    int next;
+    if (k.step == 0) next = now == 0 ? 1 : 0;
+    else next = std::clamp(std::clamp(now, k.lo, k.hi) + (left ? -k.step : k.step), k.lo, k.hi);
+    if (k.step && next == now) return;
+    char text[16];
+    std::snprintf(text, sizeof(text), "%d", next);
+    if (!WritePrivateProfileStringA(k.section, k.key, text, path.c_str())) {
+        gate::Event("native settings: Extra: failed to save MarkerPatch.ini [%s] %s (Win32 error %lu)", k.section, k.key, GetLastError());
+        return;
+    }
+    markerOn[i] = next;
+    InterlockedIncrement(&markerChanges);
+    gate::Event("native settings: Extra: MarkerPatch.ini [%s] %s=%d (the game uses it from the next start)", k.section, k.key, next);
 }
 
 // --- Campaign curses and buffs ---------------------------------------------------------------
@@ -369,6 +537,8 @@ void FillItems(Page page) {
         Add(Kind::Setting, RivetShotgun, kOptions[RivetShotgun].label);
         Add(Kind::Setting, DetonatorMines, kOptions[DetonatorMines].label);
         Add(Kind::Locked, 0, "Line Gun Laser Mines");
+        Add(Kind::Link, static_cast<int>(Page::LineGun), "Line Gun Mine Settings");   // 0.1.3.391
+        Add(Kind::Link, static_cast<int>(Page::MarkerGeneral), "MarkerPatch Settings");   // 0.1.3.391: MarkerPatch.ini [General]
         Add(Kind::Link, static_cast<int>(Page::Dlc), "Weapon / Suit DLC");
         Add(Kind::Link, static_cast<int>(Page::Curses), "Campaign Curses");
         Add(Kind::Link, static_cast<int>(Page::Buffs), "Campaign Buffs");
@@ -378,7 +548,23 @@ void FillItems(Page page) {
     case Page::Dlc:
         Add(Kind::SuitStats, 0, "DLC Suits Share Engineer Stats");
         for (int i = 0; i < coop_suit_stats::kDlcCount; ++i) Add(Kind::Dlc, i, coop_suit_stats::kDlc[i].name);
+        Add(Kind::Link, static_cast<int>(Page::MarkerDlc), "MarkerPatch DLC and Bonus Items");
         Add(Kind::Back, static_cast<int>(Page::Dlc), "Back");
+        break;
+    case Page::LineGun:   // 0.1.3.391: [Loadout] in DS2United.ini
+        ReadLineGun();
+        for (int i = 0; i < kLineGunCount; ++i) Add(Kind::LineGun, i, kLineGunOptions[i].label);
+        Add(Kind::Back, static_cast<int>(Page::LineGun), "Back (saved: used at once)");
+        break;
+    case Page::MarkerGeneral:   // 0.1.3.391: MarkerPatch.ini [General]
+        ReadMarkerPatch();
+        for (int i = kMarkerDlcRows; i < kMarkerKeyCount; ++i) Add(Kind::MarkerDlc, i, kMarkerKeys[i].label);
+        Add(Kind::Back, static_cast<int>(Page::MarkerGeneral), "Back (saved: used from the next game start)");
+        break;
+    case Page::MarkerDlc:   // 0.1.3.391: MarkerPatch.ini [DLC], read again each time the page fills
+        ReadMarkerPatch();
+        for (int i = 0; i < kMarkerDlcRows; ++i) Add(Kind::MarkerDlc, i, kMarkerKeys[i].label);
+        Add(Kind::Back, static_cast<int>(Page::MarkerDlc), "Back (saved: used from the next game start)");
         break;
     case Page::Curses:
         ReadChances();
@@ -471,6 +657,20 @@ const char* ItemText(int slot) {
     case Kind::Link: return "Open";
     case Kind::Back: return "Return";
     case Kind::Dlc: return kOnOff[dlcOn[item.arg] ? 1 : 0];
+    case Kind::LineGun: {
+        const auto& o = kLineGunOptions[item.arg];
+        const unsigned v = lineGunValues[item.arg];
+        if (o.kind == 0) return item.arg == 0 && v && lineGunRestart ? "On (from the next start)" : kOnOff[v ? 1 : 0];
+        if (o.kind == 1) std::snprintf(out, size, "%u s", v);
+        else std::snprintf(out, size, "%u.%u m", v / 10, v % 10);
+        return out;
+    }
+    case Kind::MarkerDlc:
+        if (item.arg == kMarkerAchievements && markerVr) return "Off (DS2PCVR keeps it off)";
+        if (!markerFound) return "No MarkerPatch.ini";
+        if (kMarkerKeys[item.arg].step == 0) return kOnOff[markerOn[item.arg] ? 1 : 0];
+        std::snprintf(out, size, "%d", markerOn[item.arg]);
+        return out;
     case Kind::SuitStats: return kOnOff[suitstats::enabled ? 1 : 0];
     case Kind::Curse:
         std::snprintf(out, size, curseWeight[item.arg] ? "%u%%" : "%u%%  (weight 0: off)", curseChance[item.arg]);
@@ -560,6 +760,8 @@ bool OpenPage(Page page, int select) {
 // Back from a sub page: the page above it, with the cursor on this page's own row there.
 Page ParentOf(Page page) {
     if (page == Page::BotsMore) return Page::Bots;
+    if (page == Page::MarkerDlc) return Page::Dlc;
+    if (page == Page::LineGun || page == Page::MarkerGeneral) return Page::Main;
     return page == Page::Necromorphs || page == Page::ReplaceChance || page == Page::SourceScale || page == Page::Schematics || page == Page::Multiplier || page == Page::Behaviour ? Page::Randomizer : Page::Main;
 }
 int RowOf(Page parent, Page page) {
@@ -614,6 +816,28 @@ void ChangeItem(int slot, void* descriptor, int direction) {
         dlcOn[item.arg] = next;
         InterlockedIncrement(&dlcChanges);
         gate::Event("native settings: Extra: [DLC] %s=%d", DlcKey(item.arg), next ? 1 : 0);
+        SyncMarkerPatchPack(item.arg);   // 0.1.3.391: the suit's pack in MarkerPatch.ini
+        break;
+    }
+    case Kind::MarkerDlc: ToggleMarkerPatch(item.arg, left); break;
+    case Kind::LineGun: {
+        const auto& o = kLineGunOptions[item.arg];
+        const unsigned v = lineGunValues[item.arg];
+        unsigned next;
+        if (o.step == 0) next = v ? 0u : 1u;
+        else if (left) next = v >= o.lo + o.step ? v - o.step : o.lo;
+        else next = std::min(o.hi, v + o.step);
+        if (next == v) break;
+        char text[16];
+        if (o.kind == 2) std::snprintf(text, sizeof(text), "%u.%u", next / 10, next % 10);
+        else std::snprintf(text, sizeof(text), "%u", next);
+        if (!WritePrivateProfileStringA("Loadout", o.key, text, unitedPath.c_str())) {
+            gate::Event("native settings: Extra: failed to save [Loadout] %s (Win32 error %lu)", o.key, GetLastError());
+            break;
+        }
+        lineGunValues[item.arg] = next;
+        lineGunRestart = !buffs::lineLasers::ReloadMineSettings(unitedPath);
+        gate::Event("native settings: Extra: [Loadout] %s=%s (%s)", o.key, text, lineGunRestart ? "LineGunDurationLife from the next start" : "used at once");
         break;
     }
     case Kind::SuitStats: {

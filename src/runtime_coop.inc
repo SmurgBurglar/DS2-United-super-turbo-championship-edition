@@ -4214,7 +4214,8 @@ void Poll() {
         marks::ReadSettings(ini);
         voices::ReadPlaybackSettings(ini);
         regen::ReadSettings(ini);
-        bot::ReloadSettings(ini);   // 0.1.3.389: the plain [Bot] numbers now, the rest at the next safe point
+        bot::ReloadSettings(ini);
+        buffs::lineLasers::ReloadMineSettings(ini);   // 0.1.3.391: [Loadout] LineGunMineLifeFull, LineGunField, LineGunFieldHeight
         bot::SetNoDamageToHumans(GetPrivateProfileIntA("Bot", "NoDamageToHumans", 1, ini.c_str()) != 0 && cutscene::damageHooked);
         gate::Event("live settings: reloaded controls, HUD, markers, voice playback, Ubermorph rules and the bots' plain settings");
     }
