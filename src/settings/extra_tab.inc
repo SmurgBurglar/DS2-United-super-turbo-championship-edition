@@ -87,16 +87,19 @@ bool __fastcall ExtraSelect(void* screen, void*, int row) {
     return hook.thiscall<bool>(screen, row);
 }
 
-safetyhook::MidHook optionsLayoutHook;
+safetyhook::MidHook mainOpenHook, pauseOpenHook, navigationCountHook;
 bool mainOptionsReady = false, pauseOptionsReady = false;
 
-// FE04 and SP19 also have inlined constructors. Set both live counts just
-// before the common layout routine reads +0x1A8 to initialize its iterator.
-void PrepareOptionsLayout(SafetyHookContext& ctx) {
+int OptionsStockRows(uintptr_t screen) {
     uint32_t vt = 0;
-    if (!Read(ctx.esi, &vt, sizeof(vt))) return;
-    const int stock = mainOptionsReady && vt == base + 0x17395E8 ? kFe04Rows :
-                      pauseOptionsReady && vt == base + 0x173A5A8 ? kSp19Rows : 0;
+    if (!Read(screen, &vt, sizeof(vt))) return 0;
+    return mainOptionsReady && vt == base + 0x17395E8 ? kFe04Rows :
+           pauseOptionsReady && vt == base + 0x173A5A8 ? kSp19Rows : 0;
+}
+
+// Both open handlers copy +0x220 into the list setup before the first layout.
+void PrepareOptionsLayout(SafetyHookContext& ctx) {
+    const int stock = OptionsStockRows(ctx.esi);
     if (!stock) return;
     auto& items = *reinterpret_cast<int*>(ctx.esi + 0x1A8);
     auto& labels = *reinterpret_cast<int*>(ctx.esi + 0x220);
@@ -108,6 +111,18 @@ void PrepareOptionsLayout(SafetyHookContext& ctx) {
         std::fflush(settingsLog);
     }
     items = labels = stock + 1;
+}
+// The iterator also gets its navigation count from the movie, via the
+// screen's +0x58 interface. Its count getter is used for directional wrap.
+void PrepareOptionsNavigation(SafetyHookContext& ctx) {
+    const int stock = OptionsStockRows(ctx.esi);
+    if (!stock || ctx.eax != static_cast<uint32_t>(stock)) return;
+    if (settingsLog) {
+        std::fprintf(settingsLog, "native settings: Extra navigation %s: %d -> %d\n",
+                     stock == kFe04Rows ? "FE04" : "SP19", stock, stock + 1);
+        std::fflush(settingsLog);
+    }
+    ctx.eax = stock + 1;
 }
 void InstallExtraTab(FILE* log) {
     char exe[MAX_PATH]{};
@@ -125,14 +140,17 @@ void InstallExtraTab(FILE* log) {
     static const unsigned char kSp19LabelBytes[] = {0x8B, 0x44, 0x24, 0x0C, 0x8B, 0x0C, 0x85, 0x78, 0x01, 0xF6, 0x01};
     static const unsigned char kFe04SelectBytes[] = {0x8B, 0x4C, 0x24, 0x04, 0x56, 0x32, 0xC0, 0x83, 0xE9, 0x00, 0x57};
     static const unsigned char kSp19SelectBytes[] = {0x8B, 0x4C, 0x24, 0x04, 0x32, 0xC0, 0x83, 0xF9, 0x03, 0x0F};
-    static const unsigned char countRead[] = {0x8B,0x8E,0xA8,0x01,0x00,0x00};
-    if (!hook_site::InstallMid(log, "native settings Options live counts", base + 0x650B1D,
-                               countRead, sizeof(countRead), PrepareOptionsLayout, optionsLayoutHook)) return;
-    const bool fe04 = hook_site::Install(log, "native settings Extra: main menu Options label", base + kFe04Label, kFe04LabelBytes, sizeof(kFe04LabelBytes),
+    static const unsigned char countRead[] = {0x8B,0x86,0x20,0x02,0x00,0x00};
+    static const unsigned char passNavigationCount[] = {0x8B,0x52,0x08,0x8D,0x4E,0x58};
+    if (!hook_site::InstallMid(log, "native settings Options navigation", base + 0x11EAB71,
+                               passNavigationCount, sizeof(passNavigationCount), PrepareOptionsNavigation, navigationCountHook)) return;
+    const bool fe04 = hook_site::InstallMid(log, "native settings fe04 open count", base + 0x69AA55, countRead, sizeof(countRead), PrepareOptionsLayout, mainOpenHook) &&
+                      hook_site::Install(log, "native settings Extra: main menu Options label", base + kFe04Label, kFe04LabelBytes, sizeof(kFe04LabelBytes),
                                          reinterpret_cast<void*>(ExtraLabel<kFe04Rows>), fe04LabelHook) &&
                       hook_site::Install(log, "native settings Extra: main menu Options select", base + kFe04Select, kFe04SelectBytes, sizeof(kFe04SelectBytes),
                                          reinterpret_cast<void*>(ExtraSelect<kFe04Rows>), fe04SelectHook);
-    const bool sp19 = hook_site::Install(log, "native settings Extra: pause Options label", base + kSp19Label, kSp19LabelBytes, sizeof(kSp19LabelBytes),
+    const bool sp19 = hook_site::InstallMid(log, "native settings sp19 open count", base + 0x655F85, countRead, sizeof(countRead), PrepareOptionsLayout, pauseOpenHook) &&
+                      hook_site::Install(log, "native settings Extra: pause Options label", base + kSp19Label, kSp19LabelBytes, sizeof(kSp19LabelBytes),
                                          reinterpret_cast<void*>(ExtraLabel<kSp19Rows>), sp19LabelHook) &&
                       hook_site::Install(log, "native settings Extra: pause Options select", base + kSp19Select, kSp19SelectBytes, sizeof(kSp19SelectBytes),
                                          reinterpret_cast<void*>(ExtraSelect<kSp19Rows>), sp19SelectHook);
