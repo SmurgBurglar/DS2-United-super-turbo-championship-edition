@@ -959,6 +959,7 @@ uint32_t good[kWords], gun = 0;
 bool haveGood = false, wasFire = false;
 DWORD pressAt = 0, lastShootAt = 0;
 int clipAtPress = -1; DWORD completedAt = 0;   // 0.1.3.397: the clip at the press; when the reload finished under a held press
+bool aimHeld = false; unsigned cancelLines = 0;   // 0.1.3.398: the pad's aim this frame (ShootWatch logs the game's out-of-aim shots against it); cancelled-press lines
 int clipBefore = 0;
 uint32_t firedBefore = 0;
 volatile LONG shoots = 0, blades = 0, noBlade = 0, noAmmo = 0, jams = 0, fixes = 0;
@@ -990,6 +991,11 @@ void ShootWatch(uint32_t g, bool after) {
     ++pressShoots;
     laserdiag::firewin::MarkShot();   // 0.1.3.382
     lastShootAt = GetTickCount();
+    // 0.1.3.398: the user reports the weapon firing when not aimed. Every Gun::Shoot the game
+    // itself runs while the aim button is not held is logged here, so the next occurrence says
+    // whether the game fired out of aim (the mod's own fix shots are gated on aim and log a
+    // "jam fix:" line of their own, so they can never be confused with these).
+    if (!aimHeld && shootLines < 60) { ++shootLines; Line("shoot: Gun::Shoot ran while the aim button was NOT held - an out-of-aim shot (the game's own)"); }
     const bool blade = fired && fired != firedBefore, spent = clip < clipBefore;
     if (blade) InterlockedIncrement(&blades); else InterlockedIncrement(&noBlade);
     if (!spent) InterlockedIncrement(&noAmmo);
@@ -1035,6 +1041,7 @@ void Tick(DWORD now) {
     }
     if (fire && !wasFire && aim) laserdiag::firewin::Open(now);   // 0.1.3.382
     wasFire = fire;
+    aimHeld = aim;   // 0.1.3.398
     if (!pressAt) return;
     if (pressShoots) { pressAt = 0; return; }   // Gun::Shoot ran for this press (its own line says what it made)
     // 0.1.3.397: a press that fell inside an automatic reload is its own story (the user: held fire
@@ -1045,16 +1052,25 @@ void Tick(DWORD now) {
         int clip = 0;
         if (!Read(g + 0x39C, &clip, 4)) return;
         if (clip <= 0) {
-            if (!fire || now - pressAt > 10000) pressAt = 0;   // released mid-reload, or too old to be anybody's
+            if (!fire || !aim || now - pressAt > 10000) pressAt = 0;   // released mid-reload, or too old to be anybody's
             return;
         }
-        if (!fire) { pressAt = 0; return; }                    // let go after the refill: nothing was owed
+        if (!fire || !aim) { pressAt = 0; return; }             // let go of fire or aim after the refill: nothing was owed (the user: never fire out of aim)
         if (!completedAt) completedAt = now;                   // the reload finished under a held press
         if (now - completedAt < 150) return;                   // the game's own completion shot gets its moment
         if (CallFixShoot(g)) {
             pressAt = 0;
             Line("jam fix: fire was held through the auto-reload and the game ran no Gun::Shoot when it finished - the mod called Gun::Shoot itself (fix #%u)", (unsigned)InterlockedIncrement(&fixes));
         }
+        return;
+    }
+    // 0.1.3.398: the aim button released before the owed shot - cancel it. 0.1.3.396/397 fired the
+    // owed shot at the window moment whatever the pad did after the press, so a press whose aim was
+    // let go in the meantime still produced a shot out of aim (the user: "the weapon will fire when
+    // not aimed"). A release now cancels the pending press; re-pressing starts a new one.
+    if (!aim) {
+        pressAt = 0;
+        if (cancelLines < 20) { ++cancelLines; Line("jam fix: the aim button was released before the owed shot - cancelled, no shot fired"); }
         return;
     }
     // 0.1.3.396: the jam fix. The game plays the firing animation and never calls Gun::Shoot (the

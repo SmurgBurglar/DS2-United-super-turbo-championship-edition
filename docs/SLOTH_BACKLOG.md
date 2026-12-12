@@ -233,6 +233,22 @@ still held and no Gun::Shoot within 150 ms of the refill, the mod fires the shot
 fire was held through the auto-reload..."); a release before the refill cancels the pending press,
 and a new press takes over any pending one and records the clip at the press.
 
+## 23. The weapon fires when not aimed (the user, 2026-12-13)
+STATUS: the mod's own fix shots cured in 0.1.3.398; a possible game-side out-of-aim fire is now
+logged, not yet cured. The user: fire the weapon, pull the trigger after that, release the aim
+button - and the weapon fires when not aimed. Two sources fit: (1) the 0.1.3.396/397 jam fix fired
+the owed shot at the window moment whatever the pad did after the press, so a swallowed press whose
+aim was let go in the meantime still produced a shot ~2.5 s later, out of aim; (2) the base game may
+fire a queued shot after the aim release (never captured on log). 0.1.3.398: every fix shot is gated
+on the aim button still being held - a release cancels the pending press and is logged ("jam fix:
+the aim button was released before the owed shot - cancelled, no shot fired"), on both the
+animation-bug path and the reload-completion path; and every Gun::Shoot the game itself runs while
+the aim button is not held is now logged ("shoot: Gun::Shoot ran while the aim button was NOT
+held"), so the next occurrence says which side fired. The mod's fix shots can never be confused
+with the game's: they always carry their own "jam fix:" line. If the game's own out-of-aim shots
+show up there, the next step would be refusing them in the Shoot hook - deliberately not done yet,
+because refusing the game's shots risks swallowing legitimate ones.
+
 ---
 
 ### Suggested order of implementation (each = one version bump + typecheck + test + push)
