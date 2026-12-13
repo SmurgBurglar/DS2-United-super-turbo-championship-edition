@@ -50,4 +50,14 @@ inline Placed Place(const Camera& c, const float* p, float w, float h, float mar
     out.dirY = dy;
     return out;
 }
+// 0.1.3.415: a world point on the screen; false behind the camera (or too close to its plane),
+// where the projection means nothing. Off-screen points still project (for lines that leave it).
+inline bool Project(const Camera& c, const float* p, float w, float h, float& sx, float& sy) {
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+    ToView(c, p, x, y, z);
+    if (!(z > 0.1f)) return false;
+    sx = w * 0.5f * (1.0f - x / z / c.tanX);
+    sy = h * 0.5f * (1.0f - y / z / c.tanY);
+    return std::isfinite(sx) && std::isfinite(sy);
+}
 }  // namespace coop_marks

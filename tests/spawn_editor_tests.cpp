@@ -122,6 +122,18 @@ int main() {
         assert(!parseFileText("x\ty\n", got));
         assert(parseFileText(std::string(kExtraSpawnsHeader) + "\n# note\n", got) && got.size() == 1);
     }
-    std::puts("Spawn editor model passed: placing, names, build, edit, refusals, file round trip, remove");
+    // 0.1.3.415: the zones on the screen
+    {
+        assert(!zonesShown(kZonesOff, true, true));
+        assert(zonesShown(kZonesWithEditor, true, false) && !zonesShown(kZonesWithEditor, false, true));
+        assert(zonesShown(kZonesAlways, false, true) && !zonesShown(kZonesAlways, false, false) && zonesShown(kZonesAlways, true, false));
+        assert(clampZonesSetting(-1) == kZonesAlways && clampZonesSetting(3) == kZonesAlways && clampZonesSetting(1) == kZonesWithEditor);
+        assert(zoneColor('L') == 0);   // another level: not drawn
+        for (const char s : {'F', 'A', 'P', 'O', 'W', '?'}) assert(zoneColor(s) >> 24 == 0xFF);
+        assert(zoneColor('A') == zoneColor('W') && zoneColor('F') != zoneColor('A'));
+        assert(zonePulses('A') && zonePulses('W') && zonePulses('P') && !zonePulses('F') && !zonePulses('O'));
+        assert(std::string(zoneStateText('F')) == "FIRED" && std::string(zoneStateText('?')).empty());
+    }
+    std::puts("Spawn editor model passed: placing, names, build, edit, refusals, file round trip, remove, zones");
     return 0;
 }

@@ -84,6 +84,12 @@ enum Cheat : int {
     kPowerMaxAmmo, kPowerNuke, kPowerDoublePoints, kPowerInvulnerable, kPowerHandCannon, kPowerBerserk, kPowerSuperKinesis, kPowerChaos, kPowerCloak, kPowerRepellant, kPowerStasisCoat, kCheatCount
 };
 constexpr int kCheatTabRows = kPowerMaxAmmo, kPowerRows = kCheatCount - kPowerMaxAmmo;
+// 0.1.3.415 (the user: "from cheats remove super kinesis zone, model scale, phasing and twitchy"):
+// the CHEATS tab shows these, in this order. The others keep their code and numbers.
+constexpr int kCheatTabShown[] = {kGodMode, kInfiniteStasis, kShowEnemies, kZeroG, kFullHealth, kRefillStasis, kAddCredits, kAddNodes, kEndlessStasis};
+constexpr int kCheatTabShownCount = static_cast<int>(sizeof(kCheatTabShown) / sizeof(kCheatTabShown[0]));
+// The cheat on CHEATS tab row `row`; -1 past the end.
+constexpr int CheatOnTab(int row) { return row >= 0 && row < kCheatTabShownCount ? kCheatTabShown[row] : -1; }
 inline const char* CheatName(int c) {
     static const char* const kNames[kCheatCount] = {"God mode", "Infinite stasis", "Show all enemies", "Zero G", "Phasing enemies", "Twitchy enemies", "Full health", "Refill stasis", "Add credits", "Add power nodes",
                                                     "Super Kinesis zone", "Model scale (enemy in the aim)", "Endless stasis",

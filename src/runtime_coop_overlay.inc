@@ -1261,13 +1261,14 @@ void DrawSubtitles(int W, int H) {
 // matrix +0x50; viewports +0x164, their player ids +0x168), and the field of view
 // (horizontal, radians) and aspect of that viewport's RenderContext (+0x14 per
 // viewport; RC_SetPerspective 0x00792110 writes +0x14C and +0x150).
-struct Mark { float pos[3]; uint32_t color; uint8_t kind; char text[24]; };
+struct Mark { float pos[3]; uint32_t color; uint8_t kind; char text[24]; float radius; char sub[16]; bool pulse; };   // radius, sub, pulse: kMarkSpawnZone
 // kMarkName: a partner's or a bot's name over its head where the game's own plate is
 // not available (the campaign, the arenas): text only, only while on the screen.
 // kMarkDebugEnemy: the debug menu's "show all enemies", only while on the screen.
 // kMarkHeart: a human a necro player hears (the heartbeat radar), through walls.
 // kMarkBuff: a power-up drop (runtime_coop_buffs.inc), a glowing beacon a person tall standing on the spot.
-enum : uint8_t { kMarkZone = 0, kMarkCapsule = 1, kMarkGolden = 2, kMarkName = 3, kMarkEnemy = 4, kMarkDebugEnemy = 5, kMarkHeart = 6, kMarkBuff = 7 };
+// kMarkSpawnZone (0.1.3.415): a More Enemies point, a ring on the floor at its radius (runtime_coop_spawnedit.inc).
+enum : uint8_t { kMarkZone = 0, kMarkCapsule = 1, kMarkGolden = 2, kMarkName = 3, kMarkEnemy = 4, kMarkDebugEnemy = 5, kMarkHeart = 6, kMarkBuff = 7, kMarkSpawnZone = 8 };
 struct Marks { int count; int scalePercent; bool selfValid; float self[3]; DWORD enemyScanAt; Mark m[80]; };
 SRWLOCK marksLock = SRWLOCK_INIT;
 Marks marksShared{}, marksView{};
@@ -1409,6 +1410,16 @@ float HeartBeat(float distance) {
     return std::max(pulse(phase, 0.0f, 0.14f), 0.7f * pulse(phase, 0.2f, 0.14f));
 }
 constexpr uint32_t kMarkEdge = 0xC8000000, kMarkShadow = 0xB0000000;
+// A line `width` pixels wide.
+void Segment(float x0, float y0, float x1, float y1, float width, uint32_t c) {
+    float dx = x1 - x0, dy = y1 - y0;
+    const float length = std::sqrt(dx * dx + dy * dy);
+    if (!(length > 0.01f)) return;
+    const float k = width * 0.5f / length;
+    const float px = -dy * k, py = dx * k;
+    Tri(x0 + px, y0 + py, x1 + px, y1 + py, x1 - px, y1 - py, c);
+    Tri(x0 + px, y0 + py, x1 - px, y1 - py, x0 - px, y0 - py, c);
+}
 void Band(float x0, float y0, float x1, float y1, uint32_t c) {
     Tri(x0, y0, x1, y0, x1, y1, c);
     Tri(x0, y0, x1, y1, x0, y1, c);
@@ -1605,7 +1616,58 @@ void DrawCornerNotice(int W, int H) {
     TextAt(right - lw + o, lineY + o, cornerView.line, Alpha(kHudShadow, fade), s);
     TextAt(right - lw, lineY, cornerView.line, Alpha(0xFFFFFFFFu, fade), s);
 }
-void DrawMarks(int W, int H) {
+// 0.1.3.415: a More Enemies point: a faint disc and a ring on the floor at its radius, a glow
+// rising from the middle, its name and kind, distance and state above. A waiting point pulses.
+volatile LONG spawnZonesDrawn = 0;
+// Set while the Spawn Editor's panel is open: its zones are drawn under the panel (other marks
+// keep out of every panel's way).
+volatile LONG spawnZonesUnderPanel = 0;
+void DrawSpawnZone(const coop_marks::Camera& cam, const Mark& m, int W, int H, float ts, float lh) {
+    const float w = static_cast<float>(W), h = static_cast<float>(H);
+    const DWORD now = GetTickCount();
+    float pulse = 1.0f;
+    if (m.pulse) pulse = 0.55f + 0.45f * (0.5f + 0.5f * std::sin(static_cast<float>(now % 100000u) * 0.005f));
+    const uint32_t rgb = m.color & 0x00FFFFFFu;
+    const auto tint = [&](float a) { return (static_cast<uint32_t>(std::clamp(a, 0.0f, 1.0f) * 255.0f) << 24) | rgb; };
+    const float radius = std::max(0.5f, m.radius);
+    constexpr int kSegments = 48;
+    float sx[kSegments + 1]{}, sy[kSegments + 1]{};
+    bool ok[kSegments + 1]{};
+    for (int i = 0; i <= kSegments; ++i) {
+        const float a = 6.2831853f * static_cast<float>(i % kSegments) / kSegments;
+        const float p[3] = {m.pos[0] + radius * std::cos(a), m.pos[1] + 0.05f, m.pos[2] + radius * std::sin(a)};
+        ok[i] = coop_marks::Project(cam, p, w, h, sx[i], sy[i]);
+    }
+    float cx = 0.0f, cy = 0.0f;
+    const float floorMid[3] = {m.pos[0], m.pos[1] + 0.05f, m.pos[2]};
+    const bool midOk = coop_marks::Project(cam, floorMid, w, h, cx, cy);
+    const float line = std::max(1.5f, h * 0.0022f);
+    for (int i = 0; i < kSegments; ++i) {
+        if (!ok[i] || !ok[i + 1]) continue;
+        if (midOk) Tri(cx, cy, sx[i], sy[i], sx[i + 1], sy[i + 1], tint(0.10f * pulse));   // the disc
+        Segment(sx[i], sy[i], sx[i + 1], sy[i + 1], line * 2.6f, tint(0.18f * pulse));      // the ring's glow
+        Segment(sx[i], sy[i], sx[i + 1], sy[i + 1], line, tint(0.85f * pulse));            // the ring
+    }
+    // a glow from the floor to 2 m, and the text over it
+    const float top[3] = {m.pos[0], m.pos[1] + 2.0f, m.pos[2]};
+    float tx = 0.0f, ty = 0.0f;
+    if (!midOk || !coop_marks::Project(cam, top, w, h, tx, ty)) return;
+    Segment(cx, cy, tx, ty, line * 3.0f, tint(0.20f * pulse));
+    Segment(cx, cy, tx, ty, line, tint(0.70f * pulse));
+    Diamond(tx, ty, line * 3.0f, tint(0.9f));
+    if (tx < -w || tx > 2.0f * w || ty < -h || ty > 2.0f * h) return;
+    const float ns = ts;
+    float y = ty - lh * 2.2f;
+    for (const char* text : {static_cast<const char*>(m.text), static_cast<const char*>(m.sub)}) {
+        if (!text[0]) { y += lh; continue; }
+        const float width = static_cast<float>(TextWidth(text)) * ns, x = tx - width * 0.5f;
+        TextAt(x + 1.0f, y + 1.0f, text, kMarkShadow, ns);
+        TextAt(x, y, text, text == m.text ? tint(1.0f) : kHudText, ns);
+        y += lh;
+    }
+    InterlockedIncrement(&spawnZonesDrawn);
+}
+void DrawMarks(int W, int H, bool zonesOnly = false) {
     coop_marks::Camera cam{};
     if (!CameraNow(cam, W, H)) { InterlockedIncrement(&marksNoCamera); return; }
     InterlockedExchange(&marksDrawThread, static_cast<LONG>(GetCurrentThreadId()));
@@ -1615,6 +1677,7 @@ void DrawMarks(int W, int H) {
     const bool staleEnemies = GetTickCount() - marksView.enemyScanAt >= 1000;
     for (int i = 0; i < marksView.count && i < static_cast<int>(std::size(marksView.m)); ++i) {
         const Mark& m = marksView.m[i];
+        if (zonesOnly && m.kind != kMarkSpawnZone) continue;
         if (m.kind == kMarkDebugEnemy) {
             if (staleEnemies) continue;
             const float p[3] = {m.pos[0], m.pos[1] + 1.0f, m.pos[2]};
@@ -1641,6 +1704,10 @@ void DrawMarks(int W, int H) {
         }
         if (m.kind == kMarkBuff) {
             DrawBeacon(cam, m, W, H, r, ts, lh, margin);
+            continue;
+        }
+        if (m.kind == kMarkSpawnZone) {   // 0.1.3.415
+            DrawSpawnZone(cam, m, W, H, ts, lh);
             continue;
         }
         if (m.kind == kMarkName) {
@@ -1986,6 +2053,9 @@ void DrawFrame(uint32_t device) {
     if (vignetteNow) DrawVignette(static_cast<int>(desc.width), static_cast<int>(desc.height));
     if (CurtainUp()) DrawCurtain(static_cast<int>(desc.width), static_cast<int>(desc.height));
     const bool panel = InterlockedCompareExchange(&visible, 0, 0) != 0;
+    // 0.1.3.415: the Spawn Editor's zones, under its panel
+    if (panel && InterlockedCompareExchange(&spawnZonesUnderPanel, 0, 0) && !CurtainUp() && InterlockedCompareExchange(&marksVisible, 0, 0) && marksView.count > 0)
+        DrawMarks(static_cast<int>(desc.width), static_cast<int>(desc.height), true);
     if (panel) {
         DrawView(static_cast<int>(desc.width), static_cast<int>(desc.height));
         InterlockedIncrement(&panelFrames);

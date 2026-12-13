@@ -6,6 +6,7 @@
 // DS2Coop_SurvivalMarks (its own on the host or alone, its copies of the host's
 // on a partner). Game thread; the overlay draws on the render thread.
 namespace buffs { namespace superk { bool PartAlive(uint32_t npc); } }   // runtime_coop_buffs.inc: a Divider part's life (0.1.3.258)
+namespace spawnedit { bool ZonesWanted(); void AddZones(overlay::Marks& out, const float self[3], bool selfValid); }   // runtime_coop_spawnedit.inc (0.1.3.415)
 namespace marks {
 bool enabled = true, zoneWanted = true, capsulesWanted = true, buffsWanted = true;   // buffs: the power-up beacons ([Marks] Buffs)
 // [Nameplate] Overlay: the names over the partners' and bots' heads drawn here
@@ -369,7 +370,7 @@ void Tick(DWORD now) {
     const int role = necro::LocalRole();
     const bool radar = radarWanted && (role == 1 || role == 2) && necro::invasion && !play::VersusMode();
     if (!overlay::ready) return;
-    if (!enabled && !namesWanted && !all && !radar) { overlay::HideMarks(); return; }
+    if (!enabled && !namesWanted && !all && !radar && !spawnedit::ZonesWanted()) { overlay::HideMarks(); return; }
     InterlockedExchange(&gameThread, static_cast<LONG>(GetCurrentThreadId()));
     // game time stands still in the pause menu
     const uint32_t sim = turret::SimMs();
@@ -488,6 +489,7 @@ void Tick(DWORD now) {
             for (int i = 0; i < e.count; ++i)
                 if (overlay::Mark* m = add(e.pos[i], kEnemyMark, overlay::kMarkEnemy)) std::snprintf(m->text, sizeof(m->text), "ENEMY");
     }
+    spawnedit::AddZones(out, out.self, out.selfValid);   // 0.1.3.415: the More Enemies points, rings on the floor
     if (all && out.selfValid) {
         if (now - allScanAt >= 200) {
             allScanAt = now;

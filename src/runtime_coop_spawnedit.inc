@@ -885,12 +885,71 @@ void Tick() {
     }
 }
 
+// ---------------------------------------------------------------- 0.1.3.415: the zones on the screen
+// Each point of this level as a ring on the floor at its radius (overlay kMarkSpawnZone),
+// [SpawnEditor] ShowZones (spawn_editor.h). Added to the waypoints by marks::Tick.
+int showZones = ::ds2::spawnedit::kZonesAlways;
+volatile LONG zonesShownTicks = 0;
+bool ZonesWanted() { return installed && showZones != ::ds2::spawnedit::kZonesOff; }
+// Game thread, from marks::Tick.
+void AddZones(overlay::Marks& out, const float self[3], bool selfValid) {
+    if (!ZonesWanted() || !selfValid) { InterlockedExchange(&overlay::spawnZonesUnderPanel, 0); return; }
+    const DWORD now = GetTickCount();
+    // open, TickInner keeps the file and the states fresh; closed, they are read here (not again
+    // when the randomizer's exports were looked for and are missing)
+    if (!open && (infoFn || !lookAt)) {
+        ReadInfo(now, false);
+        FileTick(now);
+    }
+    const bool extraOn = infoOk && (info.flags & ::ds2::kSpawnEditorExtraOn) != 0;
+    InterlockedExchange(&overlay::spawnZonesUnderPanel, open && showZones != ::ds2::spawnedit::kZonesOff ? 1 : 0);
+    if (!::ds2::spawnedit::zonesShown(showZones, open, extraOn) || fileLines.empty()) return;
+    const std::string level = Level();
+    const bool statesFit = infoOk && pointStates.size() == AreaCount() && static_cast<uint32_t>(AreaCount()) == info.areaPoints;
+    struct Near { size_t line, area; float d2; };
+    Near nearest[::ds2::spawnedit::kZonesMax]{};
+    int count = 0;
+    size_t area = 0;
+    const float range2 = ::ds2::spawnedit::kZoneRange * ::ds2::spawnedit::kZoneRange;
+    for (size_t i = 0; i < fileLines.size(); ++i) {
+        const auto& l = fileLines[i];
+        if (l.type != ::ds2::ExtraSpawnLine::Type::Area) continue;
+        const size_t at = area++;
+        if (!::ds2::extraLevelMatches(l.rule.level, level)) continue;
+        const float dx = l.rule.position[0] - self[0], dy = l.rule.position[1] - self[1], dz = l.rule.position[2] - self[2];
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        if (!(d2 <= range2)) continue;
+        if (count == ::ds2::spawnedit::kZonesMax && d2 >= nearest[count - 1].d2) continue;
+        int slot = count < ::ds2::spawnedit::kZonesMax ? count++ : count - 1;
+        while (slot > 0 && nearest[slot - 1].d2 > d2) { nearest[slot] = nearest[slot - 1]; --slot; }
+        nearest[slot] = Near{i, at, d2};
+    }
+    for (int k = 0; k < count && out.count < static_cast<int>(std::size(out.m)); ++k) {
+        const auto& l = fileLines[nearest[k].line];
+        const char state = statesFit && nearest[k].area < pointStates.size() ? pointStates[nearest[k].area] : '?';
+        const uint32_t color = ::ds2::spawnedit::zoneColor(state);
+        if (!color) continue;
+        overlay::Mark& m = out.m[out.count++];
+        m = overlay::Mark{};
+        std::memcpy(m.pos, l.rule.position, sizeof(m.pos));
+        m.color = color;
+        m.kind = overlay::kMarkSpawnZone;
+        m.radius = l.radius;
+        m.pulse = ::ds2::spawnedit::zonePulses(state);
+        std::snprintf(m.text, sizeof(m.text), "%s%s%s", l.rule.id.c_str(), l.rule.id.empty() ? "" : " ", l.rule.kind.c_str());
+        for (char* c = m.text; *c; ++c) if (*c >= 'a' && *c <= 'z') *c = static_cast<char>(*c - 'a' + 'A');
+        std::snprintf(m.sub, sizeof(m.sub), "%.0f M %s", std::sqrt(nearest[k].d2), ::ds2::spawnedit::zoneStateText(state));
+    }
+    if (count) InterlockedIncrement(&zonesShownTicks);
+}
+
 void Install(FILE* log, const std::string& iniPath) {
     ini = iniPath;
     logOut = log;
     enabled = GetPrivateProfileIntA("SpawnEditor", "Enabled", 1, ini.c_str()) != 0;
     if (!enabled) { std::fprintf(log, "spawn editor off ([SpawnEditor] Enabled=0)\n"); return; }
     key = GetPrivateProfileIntA("SpawnEditor", "Key", VK_DIVIDE, ini.c_str());
+    showZones = ::ds2::spawnedit::clampZonesSetting(static_cast<int>(GetPrivateProfileIntA("SpawnEditor", "ShowZones", ::ds2::spawnedit::kZonesAlways, ini.c_str())));   // 0.1.3.415
     if (key < 0 || key > 255) key = 0;
     char name[32] = "";
     if (key) {
@@ -906,7 +965,8 @@ void Install(FILE* log, const std::string& iniPath) {
     if (!overlay::ready) overlay::Install(log, ini);
     installed = overlay::ready;
     if (installed && key) focusrate::HideKeyFromGame(key);
-    std::fprintf(log, "spawn editor %s: key %d%s (also the debug menu's TEST tab)\n", installed ? "on" : "OFF (the overlay did not install)", key, key ? "" : " (no key)");
+    std::fprintf(log, "spawn editor %s: key %d%s (also the debug menu's TEST tab), zones on the screen %d (0 never, 1 with the editor, 2 also while playing)\n",
+                 installed ? "on" : "OFF (the overlay did not install)", key, key ? "" : " (no key)", showZones);
 }
 void WriteDiagnostics(FILE* log) {
     if (!installed) return;

@@ -1539,7 +1539,26 @@ constexpr int kBeamTestRow = 24;   // 0.1.3.367: the Detonator mine beam through
 constexpr int kStoreCampaignRow = 23;   // 0.1.3.339: the RIG store (and the whole shop) open on a campaign map
 constexpr int kSpawnEditorRow = 25;   // 0.1.3.409: the Spawn Editor for those with no numpad
 constexpr int kFixedRows = 26;
-int Rows() { return kFixedRows + typeCount; }
+// 0.1.3.415 (the user: "disable these options from the test tab"): rows the TEST tab no longer
+// shows (scan, the menu's Marker, spawning the loaded items, the air timer, the curse icons, the
+// texture dump, the tutorial box and icon tests, the live Kinesis grab probe, Rivet Gun full
+// auto). Their code stays; the per-type item rows after kFixedRows go with the spawning.
+constexpr int kHiddenRows[] = {0, 1, 2, 3, 6, 7, 8, 9, 13, 14, kLiveKinesisRow, kRivetAutoRow};
+bool Hidden(int row) {
+    for (const int hidden : kHiddenRows) if (row == hidden) return true;
+    return false;
+}
+int Rows() {
+    int n = 0;
+    for (int row = 0; row < kFixedRows; ++row) n += Hidden(row) ? 0 : 1;
+    return n;
+}
+// The row behind shown row `shown`; -1 past the end.
+int RowAt(int shown) {
+    for (int row = 0; row < kFixedRows; ++row)
+        if (!Hidden(row) && shown-- == 0) return row;
+    return -1;
+}
 void QueueAll(bool alwaysOnly) {
     queueHead = queueTail = 0;
     for (int i = 0; i < typeCount; ++i)
@@ -1927,7 +1946,7 @@ int RowCount(int tab) {
     case coop_debug::kWeapons: n = coop_shop::kGunCount; break;
     case coop_debug::kSupplies: n = SupplyCount(); break;
     case coop_debug::kSuits: n = bot::kSuitKinds; break;
-    case coop_debug::kCheats: n = coop_debug::kCheatTabRows; break;   // 0.1.3.284: the power-ups are on GAMEPLAY
+    case coop_debug::kCheats: n = coop_debug::kCheatTabShownCount; break;   // 0.1.3.284: the power-ups are on GAMEPLAY; 0.1.3.415: four rows hidden
     case coop_debug::kGameplay: n = coop_debug::kCurseRows + coop_debug::kPowerRows; break;   // 0.1.3.284: + the power-ups
     case coop_debug::kHost: n = coop_debug::kHostRowCount; break;
     case coop_debug::kTest: spawntest::ScanIfNew(); n = spawntest::Rows(); break;
@@ -1935,6 +1954,8 @@ int RowCount(int tab) {
     }
     return n + access::RowCount();   // 0.1.3.343: the host's grant rows sit on top of every tab
 }
+// 0.1.3.415: RowText's tab for a cheat by its number (the GAMEPLAY tab's power-ups), not by its CHEATS row
+constexpr int kCheatById = coop_debug::kTabCount;
 void RowText(int tab, int row, uint32_t player, DWORD now, coop_shop::Row& r, char* detail, size_t detailSize) {
     r.style = coop_shop::kRowNormal;
     r.right[0] = 0;
@@ -1978,6 +1999,9 @@ void RowText(int tab, int row, uint32_t player, DWORD now, coop_shop::Row& r, ch
         return;
     }
     case coop_debug::kCheats:
+        row = coop_debug::CheatOnTab(row);   // 0.1.3.415
+        [[fallthrough]];
+    case kCheatById:
         std::snprintf(r.label, sizeof(r.label), "%s", coop_debug::CheatName(row));
         if (row == coop_debug::kGodMode) std::snprintf(r.right, sizeof(r.right), "%s", god ? "ON" : "OFF");
         else if (row == coop_debug::kInfiniteStasis) std::snprintf(r.right, sizeof(r.right), "%s", infiniteStasis ? "ON" : "OFF");
@@ -2016,7 +2040,7 @@ void RowText(int tab, int row, uint32_t player, DWORD now, coop_shop::Row& r, ch
         return;
     case coop_debug::kGameplay: {
         if (row >= coop_debug::kCurseRows) {   // 0.1.3.284: a power-up row, as it was on CHEATS
-            RowText(coop_debug::kCheats, coop_debug::kPowerMaxAmmo + (row - coop_debug::kCurseRows), player, now, r, detail, detailSize);
+            RowText(kCheatById, coop_debug::kPowerMaxAmmo + (row - coop_debug::kCurseRows) + access::RowCount(), player, now, r, detail, detailSize);
             return;
         }
         const int curse = row + 1;
@@ -2032,7 +2056,7 @@ void RowText(int tab, int row, uint32_t player, DWORD now, coop_shop::Row& r, ch
         HostRowText(row, now, r, detail, detailSize);
         return;
     case coop_debug::kTest:
-        spawntest::RowText(row, player, r, detail, detailSize);
+        spawntest::RowText(spawntest::RowAt(row), player, r, detail, detailSize);   // 0.1.3.415: rows hidden
         return;
     default:
         return;
@@ -2164,7 +2188,7 @@ void Use(uint32_t player, DWORD now) {
         if (player) GiveSuit(row, player); else SetStatus(coop_shop::kStatusBad, "No Isaac here");
         return;
     case coop_debug::kCheats:
-        UseCheat(row, player);
+        if (coop_debug::CheatOnTab(row) >= 0) UseCheat(coop_debug::CheatOnTab(row), player);   // 0.1.3.415: rows hidden
         return;
     case coop_debug::kGameplay:
         if (row >= coop_debug::kCurseRows) UseCheat(coop_debug::kPowerMaxAmmo + (row - coop_debug::kCurseRows), player);   // 0.1.3.284: a power-up
@@ -2174,7 +2198,7 @@ void Use(uint32_t player, DWORD now) {
         UseHost(row, player, now);
         return;
     case coop_debug::kTest:
-        spawntest::Use(row, player);
+        if (spawntest::RowAt(row) >= 0) spawntest::Use(spawntest::RowAt(row), player);   // 0.1.3.415: rows hidden
         return;
     default:
         return;
@@ -2291,7 +2315,7 @@ void TickInner() {
     else if ((f.pageUp || f.pageDown) && tab == coop_debug::kHost && cursor.row[tab] >= acc && coop_debug::HostRowHasValue(cursor.row[tab] - acc))
         coop_debug::StepHostValue(hostValues, cursor.row[tab] - acc, (f.pageDown ? 1 : -1) * ((GetAsyncKeyState(VK_SHIFT) & 0x8000) ? 5 : 1), familyCount);
     else if ((f.pageUp || f.pageDown) && tab == coop_debug::kGameplay && cursor.row[tab] >= acc && cursor.row[tab] - acc < coop_debug::kCurseRows) StepCurseLevel(cursor.row[tab] - acc + 1, f.pageDown ? 1 : -1);   // 0.1.3.272
-    else if ((f.pageUp || f.pageDown) && tab == coop_debug::kTest && cursor.row[tab] - acc == spawntest::kLagRow) {
+    else if ((f.pageUp || f.pageDown) && tab == coop_debug::kTest && spawntest::RowAt(cursor.row[tab] - acc) == spawntest::kLagRow) {
         const int step = static_cast<int>(testlag::kStepMs);
         const int ms = static_cast<int>(testlag::delayMs) + (f.pageDown ? step : -step);
         testlag::Set(static_cast<unsigned>(std::clamp(ms, 0, static_cast<int>(testlag::kMaxMs))));

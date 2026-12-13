@@ -211,5 +211,44 @@ inline const char* triggerName(ExtraTrigger t) {
     return t == ExtraTrigger::Chain ? "ACTIVATED" : t == ExtraTrigger::Armed ? "ARMED, THEN NEAR" : "NEAR";
 }
 
+// 0.1.3.415 (the user: "give spawn zones an on screen effect with the overlay"): each point of
+// this level drawn on the screen as a ring on the floor at its radius, with its name, kind,
+// distance and state. [SpawnEditor] ShowZones: 0 never, 1 while the Spawn Editor is open,
+// 2 also while playing, when [DS2Randomizer] ExtraSpawns is on (the points can fire).
+enum ZonesSetting : int { kZonesOff = 0, kZonesWithEditor = 1, kZonesAlways = 2 };
+inline int clampZonesSetting(int v) { return v < kZonesOff || v > kZonesAlways ? kZonesAlways : v; }
+inline bool zonesShown(int setting, bool editorOpen, bool extraOn) {
+    if (setting == kZonesOff) return false;
+    return editorOpen || (setting == kZonesAlways && extraOn);
+}
+// At most this many zones, the nearest, and none farther than kZoneRange.
+constexpr int kZonesMax = 16;
+constexpr float kZoneRange = 60.0f;
+// The colour (0xAARRGGBB) for a point's state letter (DS2Randomizer_SpawnEditorState): waiting
+// or armed cyan, starting orange, fired grey, not there this run dim red; 0 = not drawn
+// (another level). '?' (the states do not line up with the file yet) white.
+inline uint32_t zoneColor(char state) {
+    switch (state) {
+    case 'L': return 0;
+    case 'F': return 0xFF8C949Cu;
+    case 'P': return 0xFFFFB040u;
+    case 'O': return 0xFFB04848u;
+    case 'A': case 'W': return 0xFF40D8FFu;
+    default: return 0xFFF0F0F0u;
+    }
+}
+inline const char* zoneStateText(char state) {
+    switch (state) {
+    case 'F': return "FIRED";
+    case 'A': return "ARMED";
+    case 'P': return "STARTING";
+    case 'O': return "OFF THIS RUN";
+    case 'W': return "WAITING";
+    default: return "";
+    }
+}
+// A point that waits pulses; a fired or absent one stays dim.
+inline bool zonePulses(char state) { return state == 'A' || state == 'W' || state == 'P'; }
+
 }  // namespace spawnedit
 }  // namespace ds2

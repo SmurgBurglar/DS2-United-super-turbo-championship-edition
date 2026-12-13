@@ -87,7 +87,15 @@ void Cursoring() {
            CheatBuff(kPowerHandCannon) == 6 && CheatBuff(kPowerBerserk) == 5 && CheatBuff(kPowerSuperKinesis) == 7);
     // 0.1.3.284: the power-ups are the last rows (the GAMEPLAY tab's), every row before them a CHEATS one
     for (int c = 0; c < kCheatCount; ++c) assert((CheatBuff(c) != 0) == (c >= kCheatTabRows));
-    assert(kPowerRows == 10 && kCheatTabRows + kPowerRows == kCheatCount);
+    assert(kPowerRows == 11 && kCheatTabRows + kPowerRows == kCheatCount);   // 11 since Stasis Coating (0.230)
+    // 0.1.3.415: the CHEATS tab no longer shows Phasing, Twitchy, Super Kinesis zone, Model scale
+    assert(kCheatTabShownCount == kCheatTabRows - 4 && CheatOnTab(-1) == -1 && CheatOnTab(kCheatTabShownCount) == -1);
+    for (int r = 0; r < kCheatTabShownCount; ++r) {
+        const int c = CheatOnTab(r);
+        assert(c >= 0 && c < kCheatTabRows && !CheatBuff(c));
+        assert(c != kPhasingEnemies && c != kTwitchyEnemies && c != kSuperKinesisZone && c != kModelScale);
+        for (int q = 0; q < r; ++q) assert(CheatOnTab(q) != c);
+    }
     for (int c = 0; c < kCheatCount; ++c) {
         assert(std::strcmp(CheatName(c), "?") != 0);
         assert((CheatBuff(c) != 0) == (std::strncmp(CheatName(c), "Power-up: ", 10) == 0));

@@ -579,6 +579,9 @@ namespace DS2CoopConfig
                 .Under("Spawn editor"));
             add(Key(Extras, "SpawnEditor", "Key", 111, "Spawn editor key",
                 "Opens and closes the spawn editor. 111 = Numpad /; 0 = only the debug menu row.", v => v < 0 || v > 255 ? 0 : v));
+            add(C(Extras, "SpawnEditor", "ShowZones", 2, 0, 2, "Spawn zones on the screen",
+                "Each spawn point of this level as a ring on the floor at its radius, with its name, distance and state. 0 = never, 1 = while the spawn editor is open, 2 = also while playing with ExtraSpawns on.")
+                .Adjust(v => v < 0 || v > 2 ? 2 : v));
 
             // ---- Bots
             add(B(Bots, "Bot", "Enabled", 0, "Companion bots",
