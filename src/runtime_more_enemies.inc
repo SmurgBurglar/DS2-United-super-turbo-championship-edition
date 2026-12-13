@@ -775,6 +775,11 @@ void LoadExtraSpawns(FILE* log) {
     }
     if (extraSpawnsLoaded && info.ftLastWriteTime.dwLowDateTime == extraSpawnsWritten.dwLowDateTime &&
         info.ftLastWriteTime.dwHighDateTime == extraSpawnsWritten.dwHighDateTime) return;
+    // 0.1.3.410: this session looked at the file before (read it, refused it, or found none):
+    // the points read now are read while the game runs, so new ones wait for the player to leave
+    // their radius. Before, only an accepted earlier read counted, so the first point the Spawn
+    // Editor saved into a new file (or into one refused at start and fixed) fired on the player.
+    const bool lookedBefore = extraSpawnsLoaded;
     extraSpawnsWritten = info.ftLastWriteTime;
     extraSpawnsLoaded = true;
     std::ifstream file(extraSpawnsPath, std::ios::binary);
@@ -789,9 +794,7 @@ void LoadExtraSpawns(FILE* log) {
     // 0.1.3.409: a reload while the game runs (the Spawn Editor saved) keeps what each unchanged
     // area rule already did in this level; a new rule waits until the player has left its radius
     // once, so the enemy never drops in on the spot where it was just placed.
-    static bool firstLoadDone = false;
-    const bool reload = firstLoadDone;
-    firstLoadDone = true;
+    const bool reload = lookedBefore;   // 0.1.3.410: was an accepted earlier read only
     unsigned kept = 0, fresh = 0, off = 0;
     {
         std::lock_guard<std::mutex> guard(extraLock);

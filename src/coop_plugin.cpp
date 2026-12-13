@@ -54,6 +54,8 @@ extern "C" IMAGE_DOS_HEADER __ImageBase;   // this module, for the lobby build i
 #include "hook_site.h"
 #include "log_rotation.h"
 #include "stream_registry.h"   // the randomizer's registry reader: says why a loose stream never arrives
+#include "spawn_editor_api.h"   // 0.1.3.410: the Spawn Editor's headers (runtime_coop_spawnedit.inc) here, outside every
+#include "spawn_editor.h"       // namespace: included there, <sstream> came inside one and did not build
 #include "selection.h"
 #include "generated_scene_kinds.h"
 #include "scene_catalog.h"

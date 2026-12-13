@@ -21,8 +21,9 @@
 // one move (a .tmp beside it), and the first save of a session keeps the old file as .bak. A file
 // the randomizer would refuse is never written over: the panel says so and waits for a fix.
 // They fire on the host only (a co-op client's own spawns are off); the host's file counts.
-#include "spawn_editor_api.h"
-#include "spawn_editor.h"
+// spawn_editor_api.h and spawn_editor.h: included by coop_plugin.cpp at file scope (0.1.3.410),
+// since this file is included inside a namespace and the standard headers they pull in cannot be.
+// Their names are written ::ds2:: here: inside namespace coop, ds2:: would mean coop::ds2.
 namespace spawnedit {
 bool enabled = true, installed = false;
 int key = VK_DIVIDE;   // Numpad /
@@ -70,7 +71,7 @@ void SetStatus(uint8_t kind, const char* format, ...) {
 }
 
 // ---------------------------------------------------------------- the randomizer half
-using InfoFn = int(__cdecl*)(ds2::SpawnEditorInfo*);
+using InfoFn = int(__cdecl*)(::ds2::SpawnEditorInfo*);
 using KindFn = int(__cdecl*)(int, char*, int);
 using StateFn = int(__cdecl*)(char*, int);
 using TestFn = int(__cdecl*)(const char*, int, float, float, float, float);
@@ -85,7 +86,7 @@ RearmFn rearmFn = nullptr;
 DWORD lookAt = 0;
 std::vector<std::string> kinds;      // what the enemy row offers (the randomizer's pool)
 size_t ordinaryKinds = 0;            // the first ones: what a random point draws from by itself
-ds2::SpawnEditorInfo info{};
+::ds2::SpawnEditorInfo info{};
 bool infoOk = false;
 std::string pointStates;             // DS2Randomizer_SpawnEditorState
 // [DS2Randomizer] ExtraSpawns as DS2Randomizer.ini has it (-1: not read). The randomizer reads it
@@ -109,7 +110,7 @@ void LookUp(DWORD now) {
         for (int i = 0; i < n; ++i) {
             char name[40] = "";
             const int kind = kindFn(i, name, sizeof(name));
-            if (!kind || !ds2::validExtraKind(name)) continue;
+            if (!kind || !::ds2::validExtraKind(name)) continue;
             kinds.push_back(name);
             if (kind == 2) ordinaryKinds = kinds.size();
         }
@@ -123,9 +124,9 @@ void ReadInfo(DWORD now, bool force) {
     LookUp(now);
     infoOk = false;
     if (!infoFn) return;
-    ds2::SpawnEditorInfo fresh{};
+    ::ds2::SpawnEditorInfo fresh{};
     fresh.size = sizeof(fresh);
-    if (infoFn(&fresh) != 1 || fresh.version != ds2::kSpawnEditorApiVersion) return;
+    if (infoFn(&fresh) != 1 || fresh.version != ::ds2::kSpawnEditorApiVersion) return;
     fresh.path[sizeof(fresh.path) - 1] = fresh.level[sizeof(fresh.level) - 1] = fresh.lastTest[sizeof(fresh.lastTest) - 1] = 0;
     info = fresh;
     infoOk = true;
@@ -133,12 +134,12 @@ void ReadInfo(DWORD now, bool force) {
     pointStates.clear();
     if (stateFn && stateFn(states, sizeof(states)) > 0) pointStates = states;
 }
-bool Client() { return infoOk && (info.flags & ds2::kSpawnEditorClient) != 0; }
+bool Client() { return infoOk && (info.flags & ::ds2::kSpawnEditorClient) != 0; }
 std::string Level() { return infoOk ? std::string(info.level) : std::string(); }
 
 // ---------------------------------------------------------------- the file
 std::string filePath, fileText;
-std::vector<ds2::ExtraSpawnLine> fileLines;
+std::vector<::ds2::ExtraSpawnLine> fileLines;
 bool fileRead = false, fileBad = false, fileMissing = false, backupDone = false;
 FILETIME fileTime{};
 DWORD fileCheckAt = 0;
@@ -149,7 +150,7 @@ bool ReadWhole(const std::string& path, std::string& text, FILETIME& written, bo
     WIN32_FILE_ATTRIBUTE_DATA attributes{};
     if (!GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &attributes)) { missing = true; written = FILETIME{}; return true; }
     written = attributes.ftLastWriteTime;
-    if (attributes.nFileSizeHigh || attributes.nFileSizeLow > ds2::kExtraSpawnsMaxBytes) return false;
+    if (attributes.nFileSizeHigh || attributes.nFileSizeLow > ::ds2::kExtraSpawnsMaxBytes) return false;
     FILE* file = nullptr;
     if (fopen_s(&file, path.c_str(), "rb") != 0 || !file) return false;
     text.resize(attributes.nFileSizeLow);
@@ -173,8 +174,8 @@ void LoadFile(const char* why) {
     if (!ReadWhole(filePath, text, written, missing)) { fileBad = true; InterlockedIncrement(&refusedFiles); Line("%s: could not read %s", why, filePath.c_str()); return; }
     fileTime = written;
     if (missing) { fileMissing = true; Line("%s: %s does not exist yet (the first ADD makes it)", why, filePath.c_str()); return; }
-    std::vector<ds2::ExtraSpawnLine> parsed;
-    if (!ds2::spawnedit::parseFileText(text, parsed)) {
+    std::vector<::ds2::ExtraSpawnLine> parsed;
+    if (!::ds2::spawnedit::parseFileText(text, parsed)) {
         fileBad = true;
         InterlockedIncrement(&refusedFiles);
         Line("%s: %s has a line the randomizer refuses; the editor does not write it", why, filePath.c_str());
@@ -193,7 +194,7 @@ void FileTick(DWORD now) {
     LoadFile("changed on disk");
 }
 // Replace the file with `next` in one move. The text on disk must still be the one read.
-bool WriteFile(const std::vector<ds2::ExtraSpawnLine>& next, const char* what) {
+bool WriteFile(const std::vector<::ds2::ExtraSpawnLine>& next, const char* what) {
     if (filePath.empty()) { SetStatus(coop_shop::kStatusBad, "The randomizer half did not say where its file is"); return false; }
     if (fileBad) { SetStatus(coop_shop::kStatusBad, "DS2ExtraSpawns.tsv has a line the randomizer refuses: fix it, then R"); return false; }
     std::string now;
@@ -204,9 +205,9 @@ bool WriteFile(const std::vector<ds2::ExtraSpawnLine>& next, const char* what) {
         SetStatus(coop_shop::kStatusBad, "The file changed outside the editor: read again, try once more");
         return false;
     }
-    const std::string text = ds2::formatExtraSpawnLines(next);
-    std::vector<ds2::ExtraSpawnLine> back;
-    if (!ds2::spawnedit::parseFileText(text, back)) { SetStatus(coop_shop::kStatusBad, "That change would not read back: not saved"); return false; }
+    const std::string text = ::ds2::formatExtraSpawnLines(next);
+    std::vector<::ds2::ExtraSpawnLine> back;
+    if (!::ds2::spawnedit::parseFileText(text, back)) { SetStatus(coop_shop::kStatusBad, "That change would not read back: not saved"); return false; }
     if (!backupDone && !fileMissing) {
         backupDone = CopyFileA(filePath.c_str(), (filePath + ".bak").c_str(), FALSE) != 0;
         Line("the file as it was kept as %s.bak: %s", filePath.c_str(), backupDone ? "yes" : "NO");
@@ -233,7 +234,7 @@ bool WriteFile(const std::vector<ds2::ExtraSpawnLine>& next, const char* what) {
 }
 
 // ---------------------------------------------------------------- the draft
-ds2::spawnedit::Draft draft;
+::ds2::spawnedit::Draft draft;
 size_t editing = SIZE_MAX;      // the file line being edited, SIZE_MAX: a new point
 std::string editingRaw;         // that line as it was, to notice it changed
 int aheadStep = 0;
@@ -242,20 +243,20 @@ int poolCursor = 0;
 
 void NewDraft() {
     const bool level = draft.thisLevel;
-    draft = ds2::spawnedit::Draft{};
+    draft = ::ds2::spawnedit::Draft{};
     draft.thisLevel = level;
     editing = SIZE_MAX;
     editingRaw.clear();
     if (kindIndex >= 0 && kindIndex < static_cast<int>(kinds.size())) draft.kind = kinds[static_cast<size_t>(kindIndex)];
-    else if (kindIndex == -2) draft.choice = ds2::spawnedit::KindChoice::Random;
-    else if (kindIndex == -1) draft.choice = ds2::spawnedit::KindChoice::None;
+    else if (kindIndex == -2) draft.choice = ::ds2::spawnedit::KindChoice::Random;
+    else if (kindIndex == -1) draft.choice = ::ds2::spawnedit::KindChoice::None;
     else if (!kinds.empty()) { kindIndex = 0; draft.kind = kinds[0]; }
-    draft.ahead = ds2::spawnedit::kAheadSteps[aheadStep];
-    draft.id = ds2::spawnedit::freeId(ds2::spawnedit::idsOn(fileLines, Level()));
+    draft.ahead = ::ds2::spawnedit::kAheadSteps[aheadStep];
+    draft.id = ::ds2::spawnedit::freeId(::ds2::spawnedit::idsOn(fileLines, Level()));
 }
 void SyncKindIndex() {
-    if (draft.choice == ds2::spawnedit::KindChoice::Random) { kindIndex = -2; return; }
-    if (draft.choice == ds2::spawnedit::KindChoice::None) { kindIndex = -1; return; }
+    if (draft.choice == ::ds2::spawnedit::KindChoice::Random) { kindIndex = -2; return; }
+    if (draft.choice == ::ds2::spawnedit::KindChoice::None) { kindIndex = -1; return; }
     for (size_t i = 0; i < kinds.size(); ++i) if (kinds[i] == draft.kind) { kindIndex = static_cast<int>(i); return; }
 }
 void SetKind(int index) {
@@ -263,19 +264,19 @@ void SetKind(int index) {
     if (index < -2) index = n - 1;
     if (index >= n) index = -2;
     kindIndex = index;
-    if (index == -2) draft.choice = ds2::spawnedit::KindChoice::Random;
-    else if (index == -1) draft.choice = ds2::spawnedit::KindChoice::None;
-    else { draft.choice = ds2::spawnedit::KindChoice::Named; draft.kind = kinds[static_cast<size_t>(index)]; }
+    if (index == -2) draft.choice = ::ds2::spawnedit::KindChoice::Random;
+    else if (index == -1) draft.choice = ::ds2::spawnedit::KindChoice::None;
+    else { draft.choice = ::ds2::spawnedit::KindChoice::Named; draft.kind = kinds[static_cast<size_t>(index)]; }
 }
 // Where the draft goes now: its kept spot, or Isaac's (and ahead of him).
 bool DraftSpot(float spot[3], float& yaw) {
     if (draft.keepSpot) { std::memcpy(spot, draft.position, sizeof(draft.position)); yaw = draft.yaw; return true; }
-    if (!infoOk || !(info.flags & ds2::kSpawnEditorPlayer)) return false;
-    ds2::spawnedit::placeFrom(info.position, info.forward, draft.ahead, spot, yaw);
+    if (!infoOk || !(info.flags & ::ds2::kSpawnEditorPlayer)) return false;
+    ::ds2::spawnedit::placeFrom(info.position, info.forward, draft.ahead, spot, yaw);
     return true;
 }
 float DistanceTo(const float* p) {
-    if (!infoOk || !(info.flags & ds2::kSpawnEditorPlayer)) return -1.0f;
+    if (!infoOk || !(info.flags & ::ds2::kSpawnEditorPlayer)) return -1.0f;
     const float dx = p[0] - info.position[0], dy = p[1] - info.position[1], dz = p[2] - info.position[2];
     return std::sqrt(dx * dx + dy * dy + dz * dz);
 }
@@ -289,7 +290,7 @@ coop_shop::Repeat backRepeat;
 void BeginEdit(Field f, const std::string& text) {
     typing = f;
     field.text = text;
-    field.limit = f == Field::Name ? ds2::kExtraIdMax : 120;
+    field.limit = f == Field::Name ? ::ds2::kExtraIdMax : 120;
     field.masked = false;
     for (int vk = 1; vk < 256; ++vk) keyEdge[vk].was = (GetAsyncKeyState(vk) & 0x8000) != 0;
     backRepeat = coop_shop::Repeat{};
@@ -305,8 +306,8 @@ void CommitEdit() {
     EndEdit();
     if (f == Field::Name) {
         if (text.empty()) { draft.id.clear(); SetStatus(coop_shop::kStatusInfo, "No name: no other point can activate this one"); return; }
-        if (!ds2::validExtraId(text)) { SetStatus(coop_shop::kStatusBad, "A name is letters, digits and _ (24 at most)"); return; }
-        const auto taken = ds2::spawnedit::idsOn(fileLines, draft.thisLevel ? Level() : std::string(), editing);
+        if (!::ds2::validExtraId(text)) { SetStatus(coop_shop::kStatusBad, "A name is letters, digits and _ (24 at most)"); return; }
+        const auto taken = ::ds2::spawnedit::idsOn(fileLines, draft.thisLevel ? Level() : std::string(), editing);
         if (std::find(taken.begin(), taken.end(), text) != taken.end()) { SetStatus(coop_shop::kStatusBad, "%s is taken on this level", text.c_str()); return; }
         draft.id = text;
         SetStatus(coop_shop::kStatusGood, "Named %s", text.c_str());
@@ -315,14 +316,14 @@ void CommitEdit() {
     if (f == Field::Activates) {
         std::vector<std::string> ids;
         std::string why;
-        if (!ds2::spawnedit::parseIdList(text, ids, why)) { SetStatus(coop_shop::kStatusBad, "%s", why.c_str()); return; }
+        if (!::ds2::spawnedit::parseIdList(text, ids, why)) { SetStatus(coop_shop::kStatusBad, "%s", why.c_str()); return; }
         draft.activate = ids;
         // a name no point has yet is fine (it may be placed next); say so
-        const auto known = ds2::spawnedit::idsOn(fileLines, Level(), editing);
+        const auto known = ::ds2::spawnedit::idsOn(fileLines, Level(), editing);
         std::string unknown;
         for (const auto& id : ids) if (std::find(known.begin(), known.end(), id) == known.end()) unknown += (unknown.empty() ? "" : ", ") + id;
         if (!unknown.empty()) SetStatus(coop_shop::kStatusInfo, "No point here is named %.60s yet", unknown.c_str());
-        else SetStatus(coop_shop::kStatusGood, ids.empty() ? "Activates nothing" : "Activates %s", ds2::spawnedit::joinIds(ids, ", ").c_str());
+        else SetStatus(coop_shop::kStatusGood, ids.empty() ? "Activates nothing" : "Activates %s", ::ds2::spawnedit::joinIds(ids, ", ").c_str());
     }
 }
 void EditTick(DWORD now, bool focused) {
@@ -347,12 +348,12 @@ std::vector<Shown> shown;   // the POINTS tab's rows after the first, by distanc
 // The file line's index among the area lines (the randomizer's state string counts those).
 size_t AreaIndex(size_t line) {
     size_t n = 0;
-    for (size_t i = 0; i < line && i < fileLines.size(); ++i) n += fileLines[i].type == ds2::ExtraSpawnLine::Type::Area;
+    for (size_t i = 0; i < line && i < fileLines.size(); ++i) n += fileLines[i].type == ::ds2::ExtraSpawnLine::Type::Area;
     return n;
 }
 size_t AreaCount() {
     size_t n = 0;
-    for (const auto& l : fileLines) n += l.type == ds2::ExtraSpawnLine::Type::Area;
+    for (const auto& l : fileLines) n += l.type == ::ds2::ExtraSpawnLine::Type::Area;
     return n;
 }
 void BuildShown() {
@@ -360,7 +361,7 @@ void BuildShown() {
     const std::string level = Level();
     for (size_t i = 0; i < fileLines.size(); ++i) {
         const auto& l = fileLines[i];
-        if (l.type != ds2::ExtraSpawnLine::Type::Area || !ds2::extraLevelMatches(l.rule.level, level)) continue;
+        if (l.type != ::ds2::ExtraSpawnLine::Type::Area || !::ds2::extraLevelMatches(l.rule.level, level)) continue;
         shown.push_back(Shown{i, DistanceTo(l.rule.position)});
     }
     std::stable_sort(shown.begin(), shown.end(), [](const Shown& a, const Shown& b) {
@@ -395,11 +396,11 @@ void Fit(int t) {
 }
 bool Editing() { return editing != SIZE_MAX; }
 bool PlaceRowAvailable(int r) {
-    using ds2::spawnedit::KindChoice;
+    using ::ds2::spawnedit::KindChoice;
     switch (r) {
     case kPool: return draft.choice == KindChoice::Random;
     case kCount: case kMultiply: return draft.choice != KindChoice::None;
-    case kRadius: return draft.trigger != ds2::ExtraTrigger::Chain;
+    case kRadius: return draft.trigger != ::ds2::ExtraTrigger::Chain;
     case kFire: return Editing() && !draft.id.empty();
     case kRemove: case kCancel: return Editing();
     case kTest: return draft.choice != KindChoice::None && !Client();
@@ -407,8 +408,8 @@ bool PlaceRowAvailable(int r) {
     }
 }
 void PlaceText(int i, coop_shop::Row& r, char* detail, size_t detailSize) {
-    using ds2::spawnedit::KindChoice;
-    const bool more = infoOk && (info.flags & ds2::kSpawnEditorMoreEnemies);
+    using ::ds2::spawnedit::KindChoice;
+    const bool more = infoOk && (info.flags & ::ds2::kSpawnEditorMoreEnemies);
     switch (i) {
     case kWhere:
         std::snprintf(r.label, sizeof(r.label), "%s", Editing() ? "Spot" : "Where");
@@ -433,7 +434,7 @@ void PlaceText(int i, coop_shop::Row& r, char* detail, size_t detailSize) {
         std::snprintf(r.label, sizeof(r.label), "Random pool: %.32s", cursor.c_str());
         std::snprintf(r.right, sizeof(r.right), "%s", in ? "IN" : "OUT");
         if (draft.pick.empty()) std::snprintf(detail, detailSize, "Empty: any of %zu ordinary kinds. Q/E: a kind, Space: put it in or take it out", ordinaryKinds);
-        else std::snprintf(detail, detailSize, "%.95s", ds2::spawnedit::joinIds(draft.pick, ", ").c_str());
+        else std::snprintf(detail, detailSize, "%.95s", ::ds2::spawnedit::joinIds(draft.pick, ", ").c_str());
         return;
     }
     case kCount:
@@ -454,9 +455,9 @@ void PlaceText(int i, coop_shop::Row& r, char* detail, size_t detailSize) {
         return;
     case kTrigger:
         std::snprintf(r.label, sizeof(r.label), "Fires when");
-        std::snprintf(r.right, sizeof(r.right), "%s", draft.trigger == ds2::ExtraTrigger::Chain ? "ACTIVATED" : draft.trigger == ds2::ExtraTrigger::Armed ? "ACTIVATED + NEAR" : "YOU COME NEAR");
-        std::snprintf(detail, detailSize, "%s", draft.trigger == ds2::ExtraTrigger::Chain ? "Only when another point activates it (it needs a name)"
-                                              : draft.trigger == ds2::ExtraTrigger::Armed ? "Another point arms it, then it fires when you come near"
+        std::snprintf(r.right, sizeof(r.right), "%s", draft.trigger == ::ds2::ExtraTrigger::Chain ? "ACTIVATED" : draft.trigger == ::ds2::ExtraTrigger::Armed ? "ACTIVATED + NEAR" : "YOU COME NEAR");
+        std::snprintf(detail, detailSize, "%s", draft.trigger == ::ds2::ExtraTrigger::Chain ? "Only when another point activates it (it needs a name)"
+                                              : draft.trigger == ::ds2::ExtraTrigger::Armed ? "Another point arms it, then it fires when you come near"
                                                                                           : "When Isaac comes within the radius");
         return;
     case kRadius:
@@ -473,9 +474,9 @@ void PlaceText(int i, coop_shop::Row& r, char* detail, size_t detailSize) {
     case kActivates: {
         std::snprintf(r.label, sizeof(r.label), "Activates");
         if (typing == Field::Activates) std::snprintf(r.right, sizeof(r.right), "%s", field.Shown(22, true).c_str());
-        else std::snprintf(r.right, sizeof(r.right), "%.23s", draft.activate.empty() ? "NOTHING" : ds2::spawnedit::joinIds(draft.activate).c_str());
-        const auto known = ds2::spawnedit::idsOn(fileLines, Level(), editing);
-        std::snprintf(detail, detailSize, "Space: type names, split by commas. Here: %.70s", known.empty() ? "no named points yet" : ds2::spawnedit::joinIds(known, ", ").c_str());
+        else std::snprintf(r.right, sizeof(r.right), "%.23s", draft.activate.empty() ? "NOTHING" : ::ds2::spawnedit::joinIds(draft.activate).c_str());
+        const auto known = ::ds2::spawnedit::idsOn(fileLines, Level(), editing);
+        std::snprintf(detail, detailSize, "Space: type names, split by commas. Here: %.70s", known.empty() ? "no named points yet" : ::ds2::spawnedit::joinIds(known, ", ").c_str());
         return;
     }
     case kDelay:
@@ -515,11 +516,11 @@ void PlaceText(int i, coop_shop::Row& r, char* detail, size_t detailSize) {
         std::snprintf(detail, detailSize, "Leaves this point as it is in the file");
         return;
     case kExtraSwitch: {
-        const bool on = infoOk && (info.flags & ds2::kSpawnEditorExtraOn);
+        const bool on = infoOk && (info.flags & ::ds2::kSpawnEditorExtraOn);
         std::snprintf(r.label, sizeof(r.label), "Hand-placed extra spawns");
         if (extraInFile >= 0 && (extraInFile != 0) != on) std::snprintf(r.right, sizeof(r.right), "%s", extraInFile ? "ON AT NEXT LOAD" : "OFF AT NEXT LOAD");
         else std::snprintf(r.right, sizeof(r.right), "%s", on ? "ON" : "OFF");
-        if (infoOk && !(info.flags & ds2::kSpawnEditorSelection)) std::snprintf(detail, detailSize, "Needs the randomizer on ([DS2Randomizer] Enabled=1) from the start of the game");
+        if (infoOk && !(info.flags & ::ds2::kSpawnEditorSelection)) std::snprintf(detail, detailSize, "Needs the randomizer on ([DS2Randomizer] Enabled=1) from the start of the game");
         else std::snprintf(detail, detailSize, "[DS2Randomizer] ExtraSpawns: Space switches it; read again at the next loading screen or the menu");
         return;
     }
@@ -537,12 +538,12 @@ void PointText(int i, coop_shop::Row& r, char* detail, size_t detailSize) {
     if (at >= shown.size() || shown[at].line >= fileLines.size()) return;
     const auto& line = fileLines[shown[at].line];
     const auto& rule = line.rule;
-    std::snprintf(r.label, sizeof(r.label), "%.14s %.32s", rule.id.empty() ? "-" : rule.id.c_str(), ds2::spawnedit::describe(line).c_str());
+    std::snprintf(r.label, sizeof(r.label), "%.14s %.32s", rule.id.empty() ? "-" : rule.id.c_str(), ::ds2::spawnedit::describe(line).c_str());
     const char* state = StateName(shown[at].line);
     if (shown[at].distance >= 0) std::snprintf(r.right, sizeof(r.right), "%.0fM %.13s", shown[at].distance, state);
     else std::snprintf(r.right, sizeof(r.right), "%.23s", state);
-    std::snprintf(detail, detailSize, "%u%%, %s%s%s%s%s. Space: edit", rule.chance, ds2::spawnedit::triggerName(rule.trigger),
-                  rule.activate.empty() ? "" : ", activates ", rule.activate.empty() ? "" : ds2::spawnedit::joinIds(rule.activate).substr(0, 30).c_str(),
+    std::snprintf(detail, detailSize, "%u%%, %s%s%s%s%s. Space: edit", rule.chance, ::ds2::spawnedit::triggerName(rule.trigger),
+                  rule.activate.empty() ? "" : ", activates ", rule.activate.empty() ? "" : ::ds2::spawnedit::joinIds(rule.activate).substr(0, 30).c_str(),
                   rule.delayMs ? ", delayed" : "", rule.level.empty() ? ", every level" : "");
 }
 void PublishView(DWORD now) {
@@ -553,7 +554,7 @@ void PublishView(DWORD now) {
     if (!infoOk) std::snprintf(v.wave, sizeof(v.wave), "THE RANDOMIZER IS NOT READY");
     else if (fileBad) std::snprintf(v.wave, sizeof(v.wave), "DS2EXTRASPAWNS.TSV HAS A BAD LINE: NOT WRITTEN");
     else std::snprintf(v.wave, sizeof(v.wave), "%.30s  EXTRA SPAWNS %s%s", info.level[0] ? info.level : "LEVEL UNKNOWN",
-                       (info.flags & ds2::kSpawnEditorExtraOn) ? "ON" : "OFF", Client() ? "  CLIENT: THE HOST SPAWNS" : "");
+                       (info.flags & ::ds2::kSpawnEditorExtraOn) ? "ON" : "OFF", Client() ? "  CLIENT: THE HOST SPAWNS" : "");
     v.tabCount = kTabCount;
     for (int t = 0; t < kTabCount; ++t) std::snprintf(v.tabNames[t], sizeof(v.tabNames[t]), "%s", kTabNames[t]);
     v.tab = tab;
@@ -586,10 +587,10 @@ void PublishView(DWORD now) {
 
 // ---------------------------------------------------------------- acting
 void StartEditing(size_t line) {
-    if (line >= fileLines.size() || fileLines[line].type != ds2::ExtraSpawnLine::Type::Area) return;
-    draft = ds2::spawnedit::draftFrom(fileLines[line]);
+    if (line >= fileLines.size() || fileLines[line].type != ::ds2::ExtraSpawnLine::Type::Area) return;
+    draft = ::ds2::spawnedit::draftFrom(fileLines[line]);
     editing = line;
-    editingRaw = ds2::formatExtraSpawnRow(fileLines[line]);
+    editingRaw = ::ds2::formatExtraSpawnRow(fileLines[line]);
     SyncKindIndex();
     tab = kPlace;
     row[kPlace] = kAdd;
@@ -598,9 +599,9 @@ void StartEditing(size_t line) {
 // The line being edited, found again (the file may have been read again since).
 bool FindEdited() {
     if (!Editing()) return true;
-    if (editing < fileLines.size() && fileLines[editing].type == ds2::ExtraSpawnLine::Type::Area && ds2::formatExtraSpawnRow(fileLines[editing]) == editingRaw) return true;
+    if (editing < fileLines.size() && fileLines[editing].type == ::ds2::ExtraSpawnLine::Type::Area && ::ds2::formatExtraSpawnRow(fileLines[editing]) == editingRaw) return true;
     for (size_t i = 0; i < fileLines.size(); ++i)
-        if (fileLines[i].type == ds2::ExtraSpawnLine::Type::Area && ds2::formatExtraSpawnRow(fileLines[i]) == editingRaw) { editing = i; return true; }
+        if (fileLines[i].type == ::ds2::ExtraSpawnLine::Type::Area && ::ds2::formatExtraSpawnRow(fileLines[i]) == editingRaw) { editing = i; return true; }
     SetStatus(coop_shop::kStatusBad, "That point changed in the file: open it again from POINTS");
     editing = SIZE_MAX;
     return false;
@@ -609,24 +610,24 @@ void Save() {
     if (!FindEdited()) return;
     float spot[3]{}, yaw = 0;
     if (!DraftSpot(spot, yaw)) { SetStatus(coop_shop::kStatusBad, "Isaac's position cannot be read here"); return; }
-    ds2::ExtraSpawnLine line;
+    ::ds2::ExtraSpawnLine line;
     std::string why;
-    if (!ds2::spawnedit::buildLine(draft, spot, yaw, Level(), line, why)) { SetStatus(coop_shop::kStatusBad, "%s", why.c_str()); return; }
+    if (!::ds2::spawnedit::buildLine(draft, spot, yaw, Level(), line, why)) { SetStatus(coop_shop::kStatusBad, "%s", why.c_str()); return; }
     auto next = fileLines;
-    if (!ds2::spawnedit::putLine(next, line, editing, why)) { SetStatus(coop_shop::kStatusBad, "%s", why.c_str()); return; }
+    if (!::ds2::spawnedit::putLine(next, line, editing, why)) { SetStatus(coop_shop::kStatusBad, "%s", why.c_str()); return; }
     const bool wasEditing = Editing();
     const std::string name = draft.id;
     if (!WriteFile(next, wasEditing ? "changed a point" : "added a point")) return;
-    Line("%s %s: %s", wasEditing ? "changed" : "added", name.empty() ? "-" : name.c_str(), ds2::formatExtraSpawnRow(line).c_str());
+    Line("%s %s: %s", wasEditing ? "changed" : "added", name.empty() ? "-" : name.c_str(), ::ds2::formatExtraSpawnRow(line).c_str());
     SetStatus(coop_shop::kStatusGood, "%s %s%s", wasEditing ? "Saved" : "Added", name.empty() ? "the point" : name.c_str(),
-              infoOk && !(info.flags & ds2::kSpawnEditorExtraOn) ? " (extra spawns are off)" : "");
+              infoOk && !(info.flags & ::ds2::kSpawnEditorExtraOn) ? " (extra spawns are off)" : "");
     if (wasEditing) {
         // keep editing the saved line
         for (size_t i = 0; i < fileLines.size(); ++i)
-            if (fileLines[i].type == ds2::ExtraSpawnLine::Type::Area && ds2::formatExtraSpawnRow(fileLines[i]) == ds2::formatExtraSpawnRow(line)) {
+            if (fileLines[i].type == ::ds2::ExtraSpawnLine::Type::Area && ::ds2::formatExtraSpawnRow(fileLines[i]) == ::ds2::formatExtraSpawnRow(line)) {
                 editing = i;
-                editingRaw = ds2::formatExtraSpawnRow(fileLines[i]);
-                draft = ds2::spawnedit::draftFrom(fileLines[i]);
+                editingRaw = ::ds2::formatExtraSpawnRow(fileLines[i]);
+                draft = ::ds2::spawnedit::draftFrom(fileLines[i]);
             }
     } else {
         // the next point: same settings, a new name
@@ -644,7 +645,7 @@ void Remove(DWORD now) {
     auto next = fileLines;
     unsigned orphans = 0;
     std::string why;
-    if (!ds2::spawnedit::removeLine(next, editing, orphans, why)) { SetStatus(coop_shop::kStatusBad, "%s", why.c_str()); return; }
+    if (!::ds2::spawnedit::removeLine(next, editing, orphans, why)) { SetStatus(coop_shop::kStatusBad, "%s", why.c_str()); return; }
     const std::string name = draft.id;
     if (!WriteFile(next, "removed a point")) return;
     InterlockedIncrement(&removes);
@@ -656,8 +657,8 @@ void Test() {
     if (!testFn) { SetStatus(coop_shop::kStatusBad, "The randomizer half has no test (an older DS2RandomizerObserver?)"); return; }
     float spot[3]{}, yaw = 0;
     if (!DraftSpot(spot, yaw)) { SetStatus(coop_shop::kStatusBad, "Isaac's position cannot be read here"); return; }
-    std::string kind = draft.choice == ds2::spawnedit::KindChoice::Random ? std::string("random") : draft.kind;
-    if (draft.choice == ds2::spawnedit::KindChoice::Random && !draft.pick.empty()) kind = draft.pick[GetTickCount() % draft.pick.size()];
+    std::string kind = draft.choice == ::ds2::spawnedit::KindChoice::Random ? std::string("random") : draft.kind;
+    if (draft.choice == ::ds2::spawnedit::KindChoice::Random && !draft.pick.empty()) kind = draft.pick[GetTickCount() % draft.pick.size()];
     const int result = testFn(kind.c_str(), static_cast<int>(draft.count), spot[0], spot[1], spot[2], yaw);
     InterlockedIncrement(&tests);
     switch (result) {
@@ -693,9 +694,9 @@ void Step(int d, bool fast) {
     switch (row[kPlace]) {
     case kWhere: {
         if (draft.keepSpot) { draft.keepSpot = false; aheadStep = 0; }
-        const int n = static_cast<int>(std::size(ds2::spawnedit::kAheadSteps));
+        const int n = static_cast<int>(std::size(::ds2::spawnedit::kAheadSteps));
         aheadStep = ((aheadStep + d) % n + n) % n;
-        draft.ahead = ds2::spawnedit::kAheadSteps[aheadStep];
+        draft.ahead = ::ds2::spawnedit::kAheadSteps[aheadStep];
         return;
     }
     case kEnemy: SetKind(kindIndex + d); return;
@@ -703,7 +704,7 @@ void Step(int d, bool fast) {
         if (kinds.empty()) return;
         poolCursor = ((poolCursor + d) % static_cast<int>(kinds.size()) + static_cast<int>(kinds.size())) % static_cast<int>(kinds.size());
         return;
-    case kCount: draft.count = static_cast<unsigned>(std::clamp(static_cast<int>(draft.count) + d, 1, static_cast<int>(ds2::spawnedit::kCountMax))); return;
+    case kCount: draft.count = static_cast<unsigned>(std::clamp(static_cast<int>(draft.count) + d, 1, static_cast<int>(::ds2::spawnedit::kCountMax))); return;
     case kMultiply: draft.multiply = !draft.multiply; return;
     case kChance: {
         int c = static_cast<int>(draft.chance) + d * (fast ? 1 : 5);
@@ -713,11 +714,11 @@ void Step(int d, bool fast) {
     }
     case kTrigger: {
         const int t = (static_cast<int>(draft.trigger) + d + 3) % 3;
-        draft.trigger = static_cast<ds2::ExtraTrigger>(t);
+        draft.trigger = static_cast<::ds2::ExtraTrigger>(t);
         return;
     }
     case kRadius: draft.radius = std::clamp(std::round(draft.radius) + d * (fast ? 5.0f : 1.0f), 1.0f, 100.0f); return;
-    case kDelay: draft.delayMs = static_cast<unsigned>(std::clamp(static_cast<int>(draft.delayMs) + d * (fast ? 1000 : 250), 0, static_cast<int>(ds2::kExtraDelayMaxMs))); return;
+    case kDelay: draft.delayMs = static_cast<unsigned>(std::clamp(static_cast<int>(draft.delayMs) + d * (fast ? 1000 : 250), 0, static_cast<int>(::ds2::kExtraDelayMaxMs))); return;
     case kLevel: draft.thisLevel = !draft.thisLevel; return;
     default: return;
     }
@@ -738,14 +739,14 @@ void Use(DWORD now) {
     const int r = row[kPlace];
     if (!PlaceRowAvailable(r)) return;
     switch (r) {
-    case kWhere: if (draft.keepSpot) { draft.keepSpot = false; draft.ahead = ds2::spawnedit::kAheadSteps[aheadStep]; SetStatus(coop_shop::kStatusInfo, "It moves to you when you save"); } else Step(1, false); return;
+    case kWhere: if (draft.keepSpot) { draft.keepSpot = false; draft.ahead = ::ds2::spawnedit::kAheadSteps[aheadStep]; SetStatus(coop_shop::kStatusInfo, "It moves to you when you save"); } else Step(1, false); return;
     case kEnemy: SetKind(kindIndex + 1); return;
     case kPool: {
         if (poolCursor < 0 || poolCursor >= static_cast<int>(kinds.size())) return;
         const std::string& k = kinds[static_cast<size_t>(poolCursor)];
         const auto it = std::find(draft.pick.begin(), draft.pick.end(), k);
         if (it != draft.pick.end()) draft.pick.erase(it);
-        else if (draft.pick.size() < ds2::kExtraPickMax) draft.pick.push_back(k);
+        else if (draft.pick.size() < ::ds2::kExtraPickMax) draft.pick.push_back(k);
         else SetStatus(coop_shop::kStatusBad, "16 kinds at most");
         return;
     }
@@ -753,7 +754,7 @@ void Use(DWORD now) {
     case kMultiply: case kTrigger: case kLevel: Step(1, false); return;
     case kChance: case kRadius: case kDelay: Step(1, false); return;
     case kName: BeginEdit(Field::Name, draft.id); return;
-    case kActivates: BeginEdit(Field::Activates, ds2::spawnedit::joinIds(draft.activate)); return;
+    case kActivates: BeginEdit(Field::Activates, ::ds2::spawnedit::joinIds(draft.activate)); return;
     case kAdd: Save(); return;
     case kTest: Test(); return;
     case kFire: Fire(); return;
@@ -800,7 +801,7 @@ void Open(DWORD now) {
     framesAtOpen = InterlockedCompareExchange(&overlay::panelFrames, 0, 0);
     if (!infoOk) SetStatus(coop_shop::kStatusBad, "The randomizer half is not ready (DS2RandomizerObserver)");
     else if (fileBad) SetStatus(coop_shop::kStatusBad, "DS2ExtraSpawns.tsv has a line the randomizer refuses: fix it, then R");
-    else if (!(info.flags & ds2::kSpawnEditorSelection)) SetStatus(coop_shop::kStatusInfo, "The randomizer is off: points are saved, they fire once it is on");
+    else if (!(info.flags & ::ds2::kSpawnEditorSelection)) SetStatus(coop_shop::kStatusInfo, "The randomizer is off: points are saved, they fire once it is on");
     Line("opened (level %s, %zu lines in the file, overlay %s)", info.level[0] ? info.level : "?", fileLines.size(), overlay::ready ? "ready" : "NOT READY");
 }
 bool OpenFromDebug() {
