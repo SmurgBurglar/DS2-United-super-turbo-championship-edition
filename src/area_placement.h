@@ -11,6 +11,9 @@
 // after the spawn, and a spawner whose enemies keep ending up elsewhere is not
 // borrowed again.
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
 
 namespace ds2 {
 
@@ -54,5 +57,34 @@ inline int areaEngineScore(bool knownTarget, bool ventArrival, bool directArriva
     return directArrival ? 3 : 1;
 }
 constexpr int kAreaEngineBestScore = 3;
+
+// 0.1.3.417 (the user: "the spawner always spawns the same slasher variant"): a placed enemy's
+// template among several of its kind. Each distinct look (model) is as likely as the others,
+// however many templates share it; `looks[i]` is candidate i's look. SIZE_MAX when empty.
+template <class Look>
+size_t pickByLook(const std::vector<Look>& looks, uint32_t roll) {
+    if (looks.empty()) return SIZE_MAX;
+    std::vector<Look> distinct;
+    for (const auto& look : looks) {
+        bool seen = false;
+        for (const auto& d : distinct) if (d == look) { seen = true; break; }
+        if (!seen) distinct.push_back(look);
+    }
+    const Look& chosen = distinct[roll % distinct.size()];
+    size_t sharing = 0;
+    for (const auto& look : looks) sharing += look == chosen ? 1 : 0;
+    size_t nth = (roll / static_cast<uint32_t>(distinct.size())) % sharing;
+    for (size_t i = 0; i < looks.size(); ++i)
+        if (looks[i] == chosen && nth-- == 0) return i;
+    return SIZE_MAX;
+}
+// A well mixed 32-bit value from a counter (splitmix32-like).
+inline uint32_t mixRoll(uint32_t x) {
+    x += 0x9E3779B9u;
+    x ^= x >> 16; x *= 0x7FEB352Du;
+    x ^= x >> 15; x *= 0x846CA68Bu;
+    x ^= x >> 16;
+    return x;
+}
 
 }  // namespace ds2

@@ -33,6 +33,21 @@ int main() {
     assert(areaEngineScore(true, true, true) == vent);
     assert(kAreaEngineMisses == 2);
     assert(kAreaEngineTries >= 2);   // 0.1.3.414: at least one other spawner is tried
-    std::puts("Area placement rules passed: looks, reach, off, ranking");
+    // 0.1.3.417: every look is picked, each about as often, however many templates share one
+    {
+        const std::vector<int> looks = {7, 7, 7, 7, 7, 7, 3, 9};   // six templates of look 7
+        int seen[10]{};
+        for (uint32_t n = 0; n < 3000; ++n) {
+            const size_t i = pickByLook(looks, mixRoll(n));
+            assert(i < looks.size());
+            ++seen[looks[i]];
+        }
+        assert(seen[7] > 800 && seen[3] > 800 && seen[9] > 800);
+        assert(pickByLook(std::vector<int>{}, 5) == SIZE_MAX && pickByLook(std::vector<int>{4}, 12345) == 0);
+        size_t hits[6]{};   // each template of a shared look comes up too
+        for (uint32_t n = 0; n < 3000; ++n) { const size_t i = pickByLook(looks, mixRoll(n)); if (i < 6) ++hits[i]; }
+        for (const size_t h : hits) assert(h > 0);
+    }
+    std::puts("Area placement rules passed: looks, reach, off, ranking, template variety");
     return 0;
 }

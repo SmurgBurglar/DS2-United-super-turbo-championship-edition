@@ -856,6 +856,28 @@ size_t DonorForKind(const std::string& kind, bool placed = true) {
         return pool[i].privateTemplate && pool[i].family == kind && pool[i].variantName.empty() && !pool[i].passive;
     };
     // `placed` false: a spawner row left where its spawner puts it (arrival here), the first as before.
+    // 0.1.3.417: among the direct ones a different look each time (ds2::pickByLook), leaving out
+    // the super_ skins (a kind of its own, by its package name), targets switched off and the
+    // super slasher that dies as it spawns (survival's kZeroHealthDonors).
+    if (placed) {
+        static const Guid kZeroHealth{0x48CECFBFu, 0xFD12B2B2u, 0x4D444E52u, 0x4C4F4F50u};
+        const auto super = [&](size_t i) {
+            for (const auto& row : ::ds2::kGlobalTargets)
+                if (std::strncmp(row.package, "super_", 6) == 0 && (row.guid == pool[i].guid || (row.model != Guid{} && row.model == pool[i].model))) return true;
+            return false;
+        };
+        std::vector<size_t> candidates;
+        std::vector<Guid> looks;
+        for (size_t i = 0; i < pool.size(); ++i) {
+            if (!usable(i) || pool[i].model == Guid{} || !ds2::directContext(pool[i].context)) continue;
+            if (!pool[i].targetEnabled || pool[i].guid == kZeroHealth || super(i)) continue;
+            candidates.push_back(i);
+            looks.push_back(pool[i].model);
+        }
+        static volatile LONG rolls = 0;
+        const size_t pick = ds2::pickByLook(looks, ds2::mixRoll(static_cast<uint32_t>(InterlockedIncrement(&rolls)) ^ GetTickCount()));
+        if (pick != SIZE_MAX) return candidates[pick];
+    }
     for (size_t i = 0; placed && i < pool.size(); ++i)
         if (usable(i) && pool[i].model != Guid{} && ds2::directContext(pool[i].context)) return i;
     for (size_t i = 0; placed && i < pool.size(); ++i)
