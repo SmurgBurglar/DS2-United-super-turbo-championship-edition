@@ -97,6 +97,14 @@ def _as_ipv4(text: str) -> ipaddress.IPv4Address:
     return ip
 
 
+MODE_CHARS, DIFFICULTY_CHARS = 20, 16   # 0.1.3.407: the game type ("Survival") and difficulty ("Zealot")
+
+
+def _details(data: dict) -> tuple[str, str]:
+    """The optional game type and difficulty a host sends with its registration (cleaned text)."""
+    return _clean(data.get("mode", ""), MODE_CHARS), _clean(data.get("difficulty", ""), DIFFICULTY_CHARS)
+
+
 def _new_code() -> str:
     return "".join(secrets.choice(INVITE_ALPHABET) for _ in range(INVITE_LEN))
 
@@ -261,6 +269,7 @@ class Directory:
             raise ValueError("password is too long")
         address, ignored = self._resolve_address(data, peer_ip)
         lan = lan_address(data.get("lan_address", ""))
+        mode, difficulty = _details(data)
         with self.lock:
             self._expire_locked(time.time())
             if len(self.servers) >= MAX_SERVERS:
@@ -276,7 +285,7 @@ class Directory:
                  "build": build, "players": 1, "max_players": max_players,
                  "protected": bool(password), "password_salt": salt, "password_hash": digest,
                  "token": token, "updated": time.time(), "owner": peer_ip, "listed": listed,
-                 "lan_address": lan}
+                 "lan_address": lan, "mode": mode, "difficulty": difficulty}
         with self.lock:
             self._expire_locked(time.time())
             if len(self.servers) >= MAX_SERVERS:
@@ -306,6 +315,11 @@ class Directory:
                 e["players"] = max(1, min(e["max_players"], players))
             if "name" in data:
                 e["name"] = _clean(data["name"], 48) or e["name"]
+            # 0.1.3.407: what the host plays now and its difficulty; left as they were when not sent
+            if "mode" in data:
+                e["mode"] = _clean(data["mode"], MODE_CHARS)
+            if "difficulty" in data:
+                e["difficulty"] = _clean(data["difficulty"], DIFFICULTY_CHARS)
             return True
 
     def remove(self, sid, token):
@@ -321,7 +335,7 @@ class Directory:
         now = time.time()
         with self.lock:
             self._expire_locked(now)
-            return [{k: e[k] for k in ("id", "name", "build", "players", "max_players", "protected")}
+            return [{k: e.get(k, "") for k in ("id", "name", "build", "players", "max_players", "protected", "mode", "difficulty")}
                     for e in sorted(self.servers.values(), key=lambda x: x["updated"], reverse=True)
                     if e["listed"]]
 

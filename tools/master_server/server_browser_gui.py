@@ -145,10 +145,11 @@ class App(tk.Tk):
         ttk.Button(cfg, text="Browse…", command=self.pick_ini).pack(side="left", padx=(8, 0))
         ttk.Button(cfg, text="Find automatically", command=self.auto_ini).pack(side="left", padx=(8, 0))
 
-        cols = ("name", "players", "protection", "build")
+        cols = ("name", "players", "mode", "difficulty", "protection", "build")
         self.table = ttk.Treeview(outer, columns=cols, show="headings", height=14)
         for c, title, width in [
-            ("name", "Server", 300), ("players", "Players", 90),
+            ("name", "Server", 260), ("players", "Players", 70),
+            ("mode", "Game type", 100), ("difficulty", "Difficulty", 90),
             ("protection", "Password", 100), ("build", "Build", 260)]:
             self.table.heading(c, text=title)
             self.table.column(c, width=width, anchor="w")
@@ -212,6 +213,7 @@ class App(tk.Tk):
                 sid = row["id"]; self.servers[sid] = row
                 self.table.insert("", "end", iid=sid, values=(
                     row["name"], f'{row["players"]}/{row["max_players"]}',
+                    row.get("mode", ""), row.get("difficulty", ""),
                     "Required" if row["protected"] else "Open", row["build"]))
             self.status.set(f"{len(rows)} server(s) listed" if rows else
                             "No public servers right now. Friends hosting privately will give you an invite code.")

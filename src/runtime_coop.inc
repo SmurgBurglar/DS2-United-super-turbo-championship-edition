@@ -55,6 +55,7 @@
 #include "coop_client_progress.h"
 #include "coop_difficulty.h"
 #include "coop_browser.h"
+#include "coop_browser_menu.h"   // 0.1.3.407: the Online Games page's text (settings/extra_pages.inc)
 #include "coop_bot_revive.h"
 #include "survival_buffs.h"
 #include "survival_curses.h"

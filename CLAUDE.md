@@ -34,7 +34,7 @@ the user as downloads. Never share the user's personal details with external ser
   `g++ -std=c++20 -O1 -w -D_stricmp=strcasecmp -D_strnicmp=strncasecmp -include strings.h -Isrc tests/X.cpp -o /tmp/t_X && /tmp/t_X`
   (coop_arena_tests also needs `-Dsscanf_s=sscanf`). Common suites: survival_tests,
   survival_buffs_tests, survival_curses_tests, coop_debug_tests, coop_shop_tests,
-  coop_killstats_tests, coop_lobby_tests, coop_browser_tests, coop_voip_tests, coop_gadgets_tests,
+  coop_killstats_tests, coop_lobby_tests, coop_browser_tests, coop_browser_menu_tests, coop_voip_tests, coop_gadgets_tests,
   coop_arena_tests.
 - Configurator: `mcs -nologo -target:exe -out:/tmp/cfg.exe -r:System.dll -r:System.Core.dll -r:System.Drawing.dll -r:System.Windows.Forms.dll tools/RandomizerConfig/*.cs`
 - INI defaults that change are recorded in `tools/ini_default_history.txt`; new INI keys get a

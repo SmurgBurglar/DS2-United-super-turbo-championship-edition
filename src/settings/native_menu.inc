@@ -5,6 +5,12 @@ namespace gamemode::native { bool SettingsMenuExpanded(); bool SettingsArchivesR
 namespace grab_prompt { extern bool enabled; }
 namespace suitstats { extern std::atomic<bool> enabled; }   // runtime_coop_suitstats.inc: [Suits] DlcLikeEngineering (the DLC page's top row)   // runtime_grab_prompt.inc: [Gameplay] GrabPrompt (the Extra page's Random QTEs)
 
+// 0.1.3.407: the server browser's way into the Online Games page (runtime_coop_browser.inc, included later)
+namespace browser {
+bool MenuAvailable(); LONG MenuGeneration(); int MenuCount(); const coop_browser::Server* MenuServer(int i); const char* MenuBuild();
+void MenuRefresh(const char* why); void MenuState(coop_browser_menu::ListState& st, DWORD now); void MenuJoin(int index); void MenuJoinCode(); void MenuOpenPanel();
+bool MenuBusy();   // 0.1.3.408
+}
 namespace native_settings {
 #include "options.inc"
 

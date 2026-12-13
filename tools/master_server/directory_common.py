@@ -118,7 +118,9 @@ def sanitize_listing(rows) -> list[dict]:
         out.append({"id": sid, "name": clean_text(row.get("name", ""), 48),
                     "build": clean_text(row.get("build", ""), 64),
                     "players": max(0, min(99, players)), "max_players": max(1, min(99, max_players)),
-                    "protected": bool(row.get("protected"))})
+                    "protected": bool(row.get("protected")),
+                    "mode": clean_text(row.get("mode", ""), 20),
+                    "difficulty": clean_text(row.get("difficulty", ""), 16)})
         if len(out) >= 2000:
             break
     return out

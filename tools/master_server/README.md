@@ -153,7 +153,34 @@ no Python on the players' PCs.
 Requests run on a thread of their own (WinHTTP, TLS 1.2+, no redirects, answers capped at
 1 MiB). Every answer goes through `src/coop_browser.h` before it is shown or used.
 `scripts\build_browser_tests.cmd` runs its unit tests and `tests/browser_live_check.py`, which
-checks the parser against a real `master_server.py` on loopback.
+checks the parser against a real `master_server.py` on loopback, and the same for the
+Online Games page (`tests/coop_browser_menu_tests.cpp`, `tests/browser_menu_live_check.py`).
+
+### Online Games page (0.1.3.407)
+
+The same list is also in the game's own menus: **Options > Extra > Online Games**, drawn in
+the settings list that the Extra pages use, so it works with the keyboard and the pad like
+the other settings rows.
+
+- **Refresh** (top row): how the list stands ("3 games, 4 s ago", "Loading...",
+  "Failed: ...") or, for a few seconds, how the last join went. Enter or A on it refreshes,
+  and so does X (key or pad) anywhere on the page; it also refreshes when it opens and every 15 s.
+- One row for each game (up to 20): the name, with "(password)" when it has one, and
+  "2/4 players, Survival, Zealot" beside it. A full game shows "Full 4/4", a game of another
+  DS2 United version "Other version"; neither can be joined. After a refresh the cursor stays
+  on the game it was on.
+- Enter or A on a game joins it from the main menu, as the overlay's SERVERS tab does. A game
+  with a password opens the overlay on that game's password box, since the settings list
+  cannot take typing.
+- **N more games**: the overlay, for a list longer than the page.
+- **Join With Invite Code**: the overlay's JOIN CODE box.
+
+Game type and difficulty come from the host: its game sends them with its registration and
+heartbeats (`mode`: Lobby, Story, Versus, Survival, Mercenaries, Objective, Zone;
+`difficulty`: Casual to Hard Core, none in the main menu). The directory stores and lists
+them (`mode` up to 20 characters, `difficulty` up to 16). An older directory or an older
+host's game leaves them out, and the row then shows the players only. The public directory
+needs this `master_server.py` for them to show.
 
 ## Host a game
 

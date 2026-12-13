@@ -56,6 +56,26 @@ class DirectoryTests(unittest.TestCase):
             self.assertNotIn("owner", row)
             self.assertTrue(row["protected"])
 
+    def test_game_type_and_difficulty_are_listed_and_follow_heartbeats(self):
+        with Running(allow_private=True) as s:
+            info = s.register(mode="Lobby", difficulty="")[1]
+            row = s.call("GET", "/v1/servers")[1]["servers"][0]
+            self.assertEqual((row["mode"], row["difficulty"]), ("Lobby", ""))
+            hb = {"token": info["token"], "players": 2, "mode": "Survival\n" + "x" * 40, "difficulty": "Zealot"}
+            self.assertEqual(s.call("POST", f"/v1/servers/{info['id']}/heartbeat", hb)[0], 200)
+            row = s.call("GET", "/v1/servers")[1]["servers"][0]
+            self.assertEqual(row["mode"], ("Survival " + "x" * 40)[:20])
+            self.assertEqual((row["difficulty"], row["players"]), ("Zealot", 2))
+            # a heartbeat without them (an older game) keeps what was there
+            self.assertEqual(s.call("POST", f"/v1/servers/{info['id']}/heartbeat", {"token": info["token"]})[0], 200)
+            self.assertEqual(s.call("GET", "/v1/servers")[1]["servers"][0]["difficulty"], "Zealot")
+            # an older host that sends neither still lists, with empty fields
+            s.register(name="Old")
+            old = [r for r in s.call("GET", "/v1/servers")[1]["servers"] if r["name"] == "Old"][0]
+            self.assertEqual((old["mode"], old["difficulty"]), ("", ""))
+            clean = dc.sanitize_listing([{"id": info["id"], "mode": "a\tb", "difficulty": 7}])[0]
+            self.assertEqual((clean["mode"], clean["difficulty"]), ("a b", "7"))
+
     def test_password_gates_the_endpoint(self):
         with Running(allow_private=True) as s:
             sid = s.register(password="secret")[1]["id"]

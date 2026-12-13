@@ -22,6 +22,9 @@ namespace coop_browser {
 constexpr size_t kMaxResponse = 1024 * 1024;
 constexpr int kMaxServers = 200;            // rows the panel keeps (the directory caps at 2000)
 constexpr int kNameChars = 48, kBuildChars = 64;
+// 0.1.3.407: what the host plays ("Story", "Survival", "Lobby"...) and its difficulty ("Zealot"),
+// optional in the listing (an older directory or host sends none)
+constexpr int kModeChars = 20, kDifficultyChars = 16;
 constexpr int kMaxPassword = 128;
 constexpr int kCodeLen = 8;
 constexpr char kCodeAlphabet[] = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";   // master_server.py INVITE_ALPHABET
@@ -385,6 +388,8 @@ struct Server {
     char id[17] = "";
     char name[kNameChars + 1] = "";
     char build[kBuildChars + 1] = "";
+    char mode[kModeChars + 1] = "";              // 0.1.3.407: "" when the directory or host sent none
+    char difficulty[kDifficultyChars + 1] = "";
     int players = 1, maxPlayers = 2;
     bool isProtected = false;
 };
@@ -393,7 +398,7 @@ inline bool IsServerId(const std::string& s) {
     for (char c : s) if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
     return true;
 }
-// GET /v1/servers -> {"servers":[{id,name,build,players,max_players,protected}], "ttl_seconds":90}
+// GET /v1/servers -> {"servers":[{id,name,build,players,max_players,protected[,mode,difficulty]}], "ttl_seconds":90}
 // Malformed rows are dropped (directory_common.sanitize_listing). -1 when the body is not a listing.
 inline int ParseListing(const std::string& body, std::vector<Server>& out) {
     out.clear();
@@ -413,6 +418,8 @@ inline int ParseListing(const std::string& body, std::vector<Server>& out) {
         std::snprintf(s.id, sizeof(s.id), "%s", id->s.c_str());
         std::snprintf(s.name, sizeof(s.name), "%s", AsText(row.Get("name"), kNameChars).c_str());
         std::snprintf(s.build, sizeof(s.build), "%s", AsText(row.Get("build"), kBuildChars).c_str());
+        std::snprintf(s.mode, sizeof(s.mode), "%s", AsText(row.Get("mode"), kModeChars).c_str());
+        std::snprintf(s.difficulty, sizeof(s.difficulty), "%s", AsText(row.Get("difficulty"), kDifficultyChars).c_str());
         s.players = static_cast<int>(players < 0 ? 0 : players > 99 ? 99 : players);
         s.maxPlayers = static_cast<int>(maxPlayers < 1 ? 1 : maxPlayers > 99 ? 99 : maxPlayers);
         const Json* prot = row.Get("protected");
@@ -560,19 +567,27 @@ inline const char* ErrorWords(const std::string& error) {
 // ---------------------------------------------------------------- request bodies
 
 // lanAddress: this PC's home-network address (only a joiner behind the same router is given it).
+// 0.1.3.407: ,"mode":"...","difficulty":"..." for the ones that are set (an older directory ignores them)
+inline std::string DetailFields(const std::string& mode, const std::string& difficulty) {
+    std::string s;
+    if (!mode.empty()) s += ",\"mode\":\"" + JsonEscape(mode.substr(0, kModeChars)) + "\"";
+    if (!difficulty.empty()) s += ",\"difficulty\":\"" + JsonEscape(difficulty.substr(0, kDifficultyChars)) + "\"";
+    return s;
+}
 inline std::string RegisterBody(const std::string& name, unsigned gamePort, const std::string& build, int maxPlayers,
-                                const std::string& password, bool listed, const std::string& lanAddress = std::string()) {
+                                const std::string& password, bool listed, const std::string& lanAddress = std::string(),
+                                const std::string& mode = std::string(), const std::string& difficulty = std::string()) {
     char port[16], players[16];
     std::snprintf(port, sizeof(port), "%u", gamePort);
     std::snprintf(players, sizeof(players), "%d", maxPlayers);
     return std::string("{\"name\":\"") + JsonEscape(name) + "\",\"game_port\":" + port + ",\"build\":\"" + JsonEscape(build) +
            "\",\"max_players\":" + players + ",\"password\":\"" + JsonEscape(password) + "\",\"listed\":" + (listed ? "true" : "false") +
-           (lanAddress.empty() ? std::string() : ",\"lan_address\":\"" + JsonEscape(lanAddress) + "\"") + "}";
+           (lanAddress.empty() ? std::string() : ",\"lan_address\":\"" + JsonEscape(lanAddress) + "\"") + DetailFields(mode, difficulty) + "}";
 }
-inline std::string HeartbeatBody(const std::string& token, int players) {
+inline std::string HeartbeatBody(const std::string& token, int players, const std::string& mode = std::string(), const std::string& difficulty = std::string()) {
     char n[16];
     std::snprintf(n, sizeof(n), "%d", players);
-    return std::string("{\"token\":\"") + JsonEscape(token) + "\",\"players\":" + n + "}";
+    return std::string("{\"token\":\"") + JsonEscape(token) + "\",\"players\":" + n + DetailFields(mode, difficulty) + "}";
 }
 // The joiner names its build: the directory refuses another in-game build before any password.
 inline std::string JoinBody(const std::string& password, const std::string& build = std::string()) {

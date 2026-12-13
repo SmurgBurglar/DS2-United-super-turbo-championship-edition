@@ -290,6 +290,7 @@ bool Post(Kind kind, const char* method, const std::string& path, const std::str
 
 std::vector<coop_browser::Server> servers;
 bool listLoaded = false, listFailed = false;
+volatile LONG listGeneration = 0;   // 0.1.3.407: one more per list answer (the Online Games page rebuilds on it)
 DWORD listAt = 0;
 char listError[96] = "";
 // the join in flight, and its outcome
@@ -311,6 +312,7 @@ Field editing = Field::None;
 coop_browser::TextField field;
 coop_browser::TextField hostPassword;   // kept only while the game runs, for re-publishing
 int editServer = -1;
+char editServerId[17] = "";   // 0.1.3.407: that game's id: a refresh while the password is typed may move its row
 coop_shop::Edge keyEdge[256];
 coop_shop::Repeat backRepeat;
 
@@ -338,6 +340,29 @@ int PlayersNow() {
     }
     const unsigned others = joiners > partners ? joiners : partners;
     return static_cast<int>(1 + (others > 7 ? 7 : others));
+}
+// 0.1.3.407 (the user: "can details like gametype, current players and difficulty be shown?"): what
+// this host plays now and on which difficulty, sent with the registration and every heartbeat.
+// The main menu (host co-op picked, nobody launched yet) is "Lobby", with no difficulty: the
+// match's difficulty is picked at its launch.
+std::string HostMode() {
+    if (InMainMenu()) return "Lobby";
+    if (play::VersusMode()) return "Versus";
+    if (play::SurvivalMode()) {
+        const LONG m = gamemode::enabled ? InterlockedCompareExchange(&gamemode::mode, 0, 0) : gamemode::Survival;
+        std::string name = gamemode::Name(m);
+        if (!name.empty() && name[0] >= 'a' && name[0] <= 'z') name[0] = static_cast<char>(name[0] - 'a' + 'A');
+        return name == "?" ? "Survival" : name;
+    }
+    return "Story";
+}
+std::string HostDifficulty() {
+    if (InMainMenu()) return std::string();
+    const int d = difficulty::Current();
+    if (!coop_difficulty::Valid(d)) return std::string();
+    char text[coop_browser::kDifficultyChars + 1];
+    coop_browser_menu::Titled(coop_difficulty::Name(d), text, sizeof(text));
+    return text;
 }
 int MaxPlayers() {
     const unsigned seats = lobby::JoinerSeats() + 1;
@@ -422,7 +447,7 @@ void Publish() {
     if (busy[static_cast<int>(Kind::Register)]) return;
     InterlockedIncrement(&publishes);
     if (!Post(Kind::Register, "POST", "/v1/servers/register",
-              coop_browser::RegisterBody(hostName, localPort, versionLabel, MaxPlayers(), hostPassword.text, listPublicly, LanAddress()), std::string(), hostName)) {
+              coop_browser::RegisterBody(hostName, localPort, versionLabel, MaxPlayers(), hostPassword.text, listPublicly, LanAddress(), HostMode(), HostDifficulty()), std::string(), hostName)) {
         SetStatus(coop_shop::kStatusBad, "Too many requests waiting: try again in a moment");
         return;
     }
@@ -475,6 +500,7 @@ void OnResult(const Result& r) {
     switch (r.kind) {
     case Kind::List: {
         listLoaded = true;
+        InterlockedIncrement(&listGeneration);
         if (ok && coop_browser::ParseListing(r.body, servers) >= 0) {
             listFailed = false;
             listError[0] = 0;
@@ -596,7 +622,7 @@ void HeartbeatTick(DWORD now) {
     listing.heartbeatAt = now;
     InterlockedIncrement(&heartbeats);
     // the label carries the listing's id: an answer for a listing since stopped is ignored
-    Post(Kind::Heartbeat, "POST", "/v1/servers/" + listing.id + "/heartbeat", coop_browser::HeartbeatBody(listing.token, PlayersNow()), std::string(), listing.id);
+    Post(Kind::Heartbeat, "POST", "/v1/servers/" + listing.id + "/heartbeat", coop_browser::HeartbeatBody(listing.token, PlayersNow(), HostMode(), HostDifficulty()), std::string(), listing.id);
 }
 
 // ---------------------------------------------------------------- join tickets (the lobby asks)
@@ -676,9 +702,19 @@ void Commit() {
     const int server = editServer;
     EndEdit();
     switch (f) {
-    case Field::JoinPassword:
-        if (server >= 0 && server < static_cast<int>(servers.size())) AskJoin(servers[static_cast<size_t>(server)], text);
+    case Field::JoinPassword: {
+        // 0.1.3.407: by the game's id when it is known (the list may have come again meanwhile)
+        int at = server;
+        if (editServerId[0]) {
+            at = -1;
+            for (size_t i = 0; i < servers.size(); ++i)
+                if (!std::strcmp(servers[i].id, editServerId)) { at = static_cast<int>(i); break; }
+            editServerId[0] = 0;
+            if (at < 0) { SetStatus(coop_shop::kStatusBad, "That game is no longer listed"); break; }
+        }
+        if (at >= 0 && at < static_cast<int>(servers.size())) AskJoin(servers[static_cast<size_t>(at)], text);
         break;
+    }
     case Field::Code: {
         const std::string code = coop_browser::NormalizeCode(text);
         if (code.empty()) SetStatus(coop_shop::kStatusBad, "An invite code is 8 letters and digits, like K7QM-4TXD");
@@ -918,6 +954,7 @@ void Use(DWORD now) {
         (void)now;   // 0.1.3.267 (the user): one press joins
         if (s.isProtected) {
             editServer = r;
+            std::snprintf(editServerId, sizeof(editServerId), "%s", s.id);
             BeginEdit(Field::JoinPassword, std::string(), coop_browser::kMaxPassword, true);
             return;
         }
@@ -1027,11 +1064,96 @@ void NativeJoin(int index) {
         Open(GetTickCount());
         nativeWanted = true;
         editServer = index;
+        std::snprintf(editServerId, sizeof(editServerId), "%s", s.id);
         BeginEdit(Field::JoinPassword, std::string(), coop_browser::kMaxPassword, true);
         return;
     }
     AskJoin(s, std::string());
 }
+// ---------------------------------------------------------------- the Online Games page
+// 0.1.3.407 (the user: "i want an in game server browser", "could the keyboard binding menu be
+// used?"): the list on Options > Extra > Online Games (settings/extra_pages.inc), the game's own
+// settings list. The key binding screen was never mapped by this mod and its rows rebind keys, so
+// the page is the Controls list the Extra pages already fill. These are its way in; game thread.
+// A game with a password, and an invite code, still go to the overlay panel for the typing: there
+// the game's menu gets no keys, so a letter cannot move its cursor.
+bool MenuAvailable() { return installed; }
+LONG MenuGeneration() { return InterlockedCompareExchange(&listGeneration, 0, 0); }
+int MenuCount() { return static_cast<int>(servers.size()); }
+const coop_browser::Server* MenuServer(int i) { return i >= 0 && i < MenuCount() ? &servers[static_cast<size_t>(i)] : nullptr; }
+const char* MenuBuild() { return versionLabel.c_str(); }
+void MenuRefresh(const char* why) {
+    if (!installed) return;
+    LoadSettings();
+    Refresh(why);
+}
+void MenuState(coop_browser_menu::ListState& st, DWORD now) {
+    st.available = installed;
+    st.loaded = listLoaded;
+    st.failed = listFailed;
+    st.error = listError;
+    st.busy = busy[static_cast<int>(Kind::List)];
+    st.count = MenuCount();
+    st.listAge = listAt ? now - listAt : 0;
+    st.status = status;
+    st.statusAge = statusAt ? now - statusAt : 0xFFFFFFFFu;
+    st.statusMs = kStatusMs;
+}
+void MenuStatus(uint8_t kind, const char* text) {
+    SetStatus(kind, "%s", text);
+    Line("online games page: %s", text);
+}
+// 0.1.3.408: the overlay panel, a field being typed in, or the lobby-screen browser has the keys,
+// so the Extra page leaves them alone (Enter there submits a password or an invite code).
+bool MenuBusy() { return open || editing != Field::None || nativelobby::Browsing(); }
+void MenuJoin(int index) {
+    const coop_browser::Server* s = MenuServer(index);
+    if (!installed) return;
+    if (!s) { MenuRefresh("online games page: an empty row"); return; }
+    if (!InMainMenu()) { MenuStatus(coop_shop::kStatusBad, "Go back to the main menu to join a game"); return; }
+    if (const char* why = coop_browser_menu::Refusal(*s, versionLabel.c_str())) {
+        char text[96];
+        std::snprintf(text, sizeof(text), "%s: %s", s->name, !std::strcmp(why, "Full") ? "full" : "another DS2 United version");
+        MenuStatus(coop_shop::kStatusBad, text);
+        return;
+    }
+    if (s->isProtected) {
+        tab = kServers;
+        row[kServers] = index;
+        const bool wanted = nativeWanted;
+        nativeWanted = false;   // the overlay panel, for the password
+        Open(GetTickCount());
+        nativeWanted = wanted;
+        editServer = index;
+        std::snprintf(editServerId, sizeof(editServerId), "%s", s->id);
+        BeginEdit(Field::JoinPassword, std::string(), coop_browser::kMaxPassword, true);
+        Line("online games page: %s asks for a password: the overlay panel takes it", s->name);
+        return;
+    }
+    Line("online games page: join %s", s->name);
+    AskJoin(*s, std::string());
+}
+void MenuJoinCode() {
+    if (!installed) return;
+    char why[120];
+    if (!DirectoryOk(why, sizeof(why))) { MenuStatus(coop_shop::kStatusBad, why); return; }
+    if (!InMainMenu()) { MenuStatus(coop_shop::kStatusBad, "Go back to the main menu to join a game"); return; }
+    tab = kCode;
+    const bool wanted = nativeWanted;
+    nativeWanted = false;
+    Open(GetTickCount());
+    nativeWanted = wanted;
+    BeginEdit(Field::Code, std::string(), 12, false);
+}
+void MenuOpenPanel() {   // the rest of a list longer than the page
+    if (!installed) return;
+    tab = kServers;
+    const bool wanted = nativeWanted;
+    nativeWanted = false;
+    Open(GetTickCount());
+    nativeWanted = wanted;
+}
+
 void Open(DWORD now) {
     if (nativelobby::Browsing()) { nativelobby::CloseBrowse(); return; }   // its key again: closed
     if (nativeWanted && nativelobby::installed && InMainMenu() && !nativelobby::Browsing()) {

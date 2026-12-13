@@ -86,8 +86,9 @@
 // 0.1.3.399: 24 slots, so every page fills whole windows of 8 (or 11 with the v4 Controls movie)
 // with blank rows after its last one (FillItems).
 constexpr int kExtraSlots = 24;
-enum class Page : int { Main, Dlc, Curses, Buffs, Randomizer, Necromorphs, Multiplier, Behaviour, ReplaceChance, SourceScale, Schematics, Bots, BotsMore, MarkerDlc, LineGun, MarkerGeneral, Gameplay, Count };
-enum class Kind : uint8_t { Setting, Locked, Link, Back, Dlc, Curse, Buff, RandomSwitch, RandomPercent, Seed, Weight, Count, Behaviour, SuitStats, SourceChance, SourceScale, PartSwitch, PartSeed, Bot, MarkerDlc, LineGun, Blank };
+enum class Page : int { Main, Dlc, Curses, Buffs, Randomizer, Necromorphs, Multiplier, Behaviour, ReplaceChance, SourceScale, Schematics, Bots, BotsMore, MarkerDlc, LineGun, MarkerGeneral, Gameplay, Servers, Count };
+enum class Kind : uint8_t { Setting, Locked, Link, Back, Dlc, Curse, Buff, RandomSwitch, RandomPercent, Seed, Weight, Count, Behaviour, SuitStats, SourceChance, SourceScale, PartSwitch, PartSeed, Bot, MarkerDlc, LineGun, Blank,
+                         GameRefresh, Game, GameNone, GameMore, GameCode };   // 0.1.3.407: the Online Games page
 struct Item {
     Kind kind;
     int arg;
@@ -99,7 +100,7 @@ Item items[kExtraSlots]{};
 int itemCount = 0;
 uintptr_t extraScreen = 0;     // the Controls screen built as the Extra page, 0 when it is not
 DWORD pageOpenedAt = 0;
-char slotText[kExtraSlots][64]{};
+char slotText[kExtraSlots][coop_browser_menu::kValueSize]{};   // 0.1.3.408: 64 cut the longest game rows
 volatile LONG pageOpens = 0, dlcChanges = 0, chanceChanges = 0, randomizerChanges = 0, seedRolls = 0;
 std::string survivalPath, randomizerPath;
 
@@ -529,6 +530,25 @@ unsigned RandomSeed() {
     return 1u + x % kSeedMax;
 }
 
+// --- Online Games (0.1.3.407) ----------------------------------------------------------------
+// The user (14.12.): "i want an in game server browser", "could the keyboard binding menu be used?",
+// "can details like gametype, current players and difficulty be shown?". The server browser's list
+// (runtime_coop_browser.inc) on a page of its own: Refresh first (its value: how the list stands, or
+// how the last join went), one row per game (its name; "2/4 players, Survival, Zealot"), "N more
+// games" when the list is longer than the page (the overlay panel shows them all), Join With
+// Invite Code, Back. Enter / A on a game joins it (the main menu only, as the overlay's); X
+// refreshes; the list is asked for when the page opens and every 15 s while it is shown. A game
+// with a password and an invite code open the overlay panel for the typing.
+// The key binding screen was not used: this mod never mapped it, and picking one of its rows
+// starts rebinding a key. This list is the one the Extra pages already fill.
+char gameLabels[kExtraSlots][coop_browser::kNameChars + 16]{};
+char gameIds[kExtraSlots][17]{};   // the id of the game on each row shown (kept when the list comes again)
+char gameMoreLabel[40] = "";
+int gamesShown = 0, gamesListed = 0;
+constexpr DWORD kGamesRefreshMs = 15000;
+volatile LONG gamePageOpens = 0, gameJoins = 0, gameRebuilds = 0, busyPauses = 0;   // busyPauses: 0.1.3.408
+bool busySeen = false;
+
 // --- Pages -----------------------------------------------------------------------------------
 void Add(Kind kind, int arg, const char* label) {
     if (itemCount < kExtraSlots) items[itemCount++] = Item{kind, arg, label};
@@ -551,7 +571,28 @@ void FillItems(Page page) {
         Add(Kind::Link, static_cast<int>(Page::Buffs), "Campaign Buffs");
         Add(Kind::Link, static_cast<int>(Page::Randomizer), "Randomizer Settings");
         Add(Kind::Link, static_cast<int>(Page::Bots), "Bots");
+        Add(Kind::Link, static_cast<int>(Page::Servers), "Online Games");   // 0.1.3.407
         break;
+    case Page::Servers: {   // 0.1.3.407
+        Add(Kind::GameRefresh, 0, "Refresh (X)");
+        gamesListed = browser::MenuAvailable() ? browser::MenuCount() : 0;
+        gamesShown = coop_browser_menu::GamesShown(gamesListed, kExtraSlots);
+        for (int i = 0; i < gamesShown; ++i) {
+            const coop_browser::Server* sv = browser::MenuServer(i);
+            if (!sv) { gamesShown = i; break; }
+            coop_browser_menu::Label(*sv, gameLabels[i], sizeof(gameLabels[i]));
+            std::snprintf(gameIds[i], sizeof(gameIds[i]), "%s", sv->id);
+            Add(Kind::Game, i, gameLabels[i]);
+        }
+        if (!gamesListed) Add(Kind::GameNone, 0, browser::MenuAvailable() ? "No games listed right now" : "Server browser off ([Browser] Enabled)");
+        if (gamesListed > gamesShown) {
+            std::snprintf(gameMoreLabel, sizeof(gameMoreLabel), "%d more game%s", gamesListed - gamesShown, gamesListed - gamesShown == 1 ? "" : "s");
+            Add(Kind::GameMore, 0, gameMoreLabel);
+        }
+        Add(Kind::GameCode, 0, "Join With Invite Code");
+        Add(Kind::Back, static_cast<int>(Page::Servers), "Back");
+        break;
+    }
     case Page::Dlc:
         Add(Kind::SuitStats, 0, "DLC Suits Share Engineer Stats");
         for (int i = 0; i < coop_suit_stats::kDlcCount; ++i) Add(Kind::Dlc, i, coop_suit_stats::kDlc[i].name);
@@ -679,6 +720,21 @@ const char* ItemText(int slot) {
     case Kind::Setting: return SettingText(item.arg);
     case Kind::Locked: return laserMinesOn ? "On (locked)" : "Off (locked)";
     case Kind::Blank: return "";
+    case Kind::GameNone: return "";
+    case Kind::GameRefresh: {
+        coop_browser_menu::ListState st;
+        browser::MenuState(st, GetTickCount());
+        coop_browser_menu::TopValue(st, out, size);
+        return out;
+    }
+    case Kind::Game: {
+        const coop_browser::Server* sv = browser::MenuServer(item.arg);
+        if (!sv || std::strcmp(sv->id, gameIds[item.arg])) return "";   // the list moved on: the page is rebuilt next tick
+        coop_browser_menu::Value(*sv, browser::MenuBuild(), out, size);
+        return out;
+    }
+    case Kind::GameMore: return "Open the full list";
+    case Kind::GameCode: return "Open";
     case Kind::Link: return "Open";
     case Kind::Back: return "Return";
     case Kind::Dlc: return kOnOff[dlcOn[item.arg] ? 1 : 0];
@@ -746,7 +802,7 @@ const char* ItemText(int slot) {
 }
 
 // The cursor steps over these: Line Gun Laser Mines and the blank rows that fill a page (0.1.3.399).
-bool ItemLocked(int slot) { return slot >= 0 && slot < itemCount && (items[slot].kind == Kind::Locked || items[slot].kind == Kind::Blank); }
+bool ItemLocked(int slot) { return slot >= 0 && slot < itemCount && (items[slot].kind == Kind::Locked || items[slot].kind == Kind::Blank || items[slot].kind == Kind::GameNone); }
 void UpdateExtraTitle(int first);   // below
 
 void SetSlotRow(Row& row, int slot);   // below, with the slot tables
@@ -825,6 +881,7 @@ const char* PageTitle(Page page) {
     case Page::Behaviour: return "behaviour";
     case Page::Bots: return "bots";
     case Page::BotsMore: return "more bot settings";
+    case Page::Servers: return "online games";
     default: return "extra";
     }
 }
@@ -876,6 +933,8 @@ void ChangeItem(int slot, void* descriptor, int direction) {
     switch (item.kind) {
     case Kind::Setting: ChangeSetting(item.arg, descriptor, direction); break;
     case Kind::Locked: case Kind::Blank: break;
+    // 0.1.3.407: left / right do nothing on the Online Games rows; Enter / A acts (ExtraTick)
+    case Kind::GameRefresh: case Kind::Game: case Kind::GameNone: case Kind::GameMore: case Kind::GameCode: RedrawSlot(slot); break;
     case Kind::Link: OpenPage(static_cast<Page>(item.arg), 0); break;
     case Kind::Back: GoBack(static_cast<Page>(item.arg)); break;
     case Kind::Dlc: {
@@ -1108,6 +1167,99 @@ void FinishSeed(const char* why) {
     if (seedTyped[0]) SetSeed(static_cast<unsigned>(std::strtoul(seedTyped, nullptr, 10)), why);
 }
 
+// --- Online Games, each tick while the Extra page is shown (0.1.3.407) --------------------------
+Page gamesSeenPage = Page::Count;   // the page the last tick saw (Count: a new screen)
+// A new list: the same games in the same order get their new text in place (no jump); otherwise
+// the page is filled again with the cursor on the same game (by id) or the same kind of row.
+// Returns the cursor's row after it. 0.1.3.408: a rebuild is not a page opening: the 300 ms guard
+// (pageOpenedAt) stays as it was, so a press in the same tick still counts.
+int RebuildGames(int selection) {
+    Kind kind = Kind::GameRefresh;
+    int arg = 0;
+    char id[17] = "";
+    if (selection >= 0 && selection < itemCount) {
+        kind = items[selection].kind;
+        arg = items[selection].arg;
+        if (kind == Kind::Game && arg >= 0 && arg < kExtraSlots) std::snprintf(id, sizeof(id), "%s", gameIds[arg]);
+    }
+    const int listed = browser::MenuAvailable() ? browser::MenuCount() : 0;
+    bool same = listed == gamesListed && coop_browser_menu::GamesShown(listed, kExtraSlots) == gamesShown;
+    for (int i = 0; same && i < gamesShown; ++i) {
+        const coop_browser::Server* sv = browser::MenuServer(i);
+        same = sv && !std::strcmp(sv->id, gameIds[i]);
+    }
+    if (same) {
+        for (int i = 0; i < gamesShown; ++i)
+            if (const coop_browser::Server* sv = browser::MenuServer(i)) coop_browser_menu::Label(*sv, gameLabels[i], sizeof(gameLabels[i]));
+        for (int slot = 0; slot < itemCount; ++slot) RedrawSlot(slot);
+        return selection;
+    }
+    FillItems(Page::Servers);
+    int target = 0;
+    if (kind == Kind::Game) {
+        const int game = coop_browser_menu::KeepGame(gameIds, gamesShown, id, arg);
+        target = game < 0 ? 0 : game + 1;   // row 0 is Refresh
+    } else {
+        for (int i = 0; i < itemCount; ++i)
+            if (items[i].kind == kind) { target = i; break; }
+    }
+    InterlockedIncrement(&gameRebuilds);
+    const DWORD openedAt = pageOpenedAt;
+    if (!OpenPage(Page::Servers, target)) return selection;
+    pageOpenedAt = openedAt;
+    return target < 0 || target >= itemCount || ItemLocked(target) ? 0 : target;   // as OpenPage picks it
+}
+// true: the press was the page's own (ExtraTick does nothing more with it). `selection` follows
+// the cursor when a new list rebuilds the page.
+bool GamesTick(DWORD now, int& selection, bool select, bool roll) {
+    static DWORD askedAt = 0, drawnAt = 0;
+    static LONG generation = -1;
+    const Page seen = gamesSeenPage;
+    gamesSeenPage = extraPage;
+    if (extraPage != Page::Servers) return false;
+    if (seen != Page::Servers) {   // the page just opened
+        InterlockedIncrement(&gamePageOpens);
+        generation = browser::MenuGeneration();
+        askedAt = now;
+        browser::MenuRefresh("online games page opened");
+        gate::Event("native settings: Extra: online games page opened (%d games listed, %d shown)", gamesListed, gamesShown);
+    }
+    if (now - askedAt >= kGamesRefreshMs) { askedAt = now; browser::MenuRefresh("online games page, every 15 s"); }
+    const LONG g = browser::MenuGeneration();
+    if (g != generation) {   // a new list: rebuild first, then the press goes to the row now under the cursor
+        generation = g;
+        selection = RebuildGames(selection);
+    }
+    if (now - drawnAt >= 1000) { drawnAt = now; RedrawSlot(0); }
+    using coop_browser_menu::RowKind;
+    RowKind row = RowKind::Other;
+    if (selection >= 0 && selection < itemCount)
+        switch (items[selection].kind) {
+        case Kind::GameRefresh: row = RowKind::Refresh; break;
+        case Kind::Game: row = RowKind::Game; break;
+        case Kind::GameCode: row = RowKind::Code; break;
+        case Kind::GameMore: row = RowKind::More; break;
+        default: break;
+        }
+    const bool fresh = pageOpenedAt && now - pageOpenedAt < 300;   // the press that opened the page
+    switch (coop_browser_menu::Decide(false, fresh, select, roll, row)) {   // busy: ExtraTick already returned
+    case coop_browser_menu::PagePress::Refresh:
+        askedAt = now;
+        browser::MenuRefresh(roll ? "X on the online games page" : "Enter / A on Refresh");
+        RedrawSlot(0);
+        return true;
+    case coop_browser_menu::PagePress::Join:
+        InterlockedIncrement(&gameJoins);
+        browser::MenuJoin(items[selection].arg);
+        RedrawSlot(0);
+        return true;
+    case coop_browser_menu::PagePress::JoinCode: browser::MenuJoinCode(); return true;
+    case coop_browser_menu::PagePress::OpenPanel: browser::MenuOpenPanel(); return true;
+    case coop_browser_menu::PagePress::Ignore: return true;
+    default: return false;
+    }
+}
+
 void ExtraTick(DWORD now) {
     static uintptr_t seenScreen = 0;
     static bool keyWas[256]{};
@@ -1122,6 +1274,7 @@ void ExtraTick(DWORD now) {
         // a new screen: whatever is down now (the press that opened it) does nothing until let go
         if (seedTyping && !screen) FinishSeed("the page closed");
         seenScreen = screen;
+        gamesSeenPage = Page::Count;   // 0.1.3.407: the Online Games page counts as opened again
         for (int vk = 1; vk < 256; ++vk) keyWas[vk] = screen && keyDown(vk);
         padWas = pad;
         lastSelection = -1;
@@ -1151,6 +1304,16 @@ void ExtraTick(DWORD now) {
     const bool back = pressed(VK_BACK), enter = pressed(VK_RETURN), xKey = pressed('X');
     const bool select = enter || (padEdge & kPadA);
     const bool roll = xKey || (padEdge & kPadX);
+    // 0.1.3.408: while the overlay panel, a field being typed in or the lobby-screen browser has
+    // the keys, this page leaves them alone (the presses above are still read, so none comes back
+    // as a new press once it closes). Before, Enter in the overlay's password box started the same
+    // join again from the Online Games row under it, and a seed row took the digits typed there.
+    if (coop_browser_menu::Decide(browser::MenuBusy(), false, select, roll, coop_browser_menu::RowKind::Other) == coop_browser_menu::PagePress::Ignore) {
+        if (!busySeen) { busySeen = true; InterlockedIncrement(&busyPauses); gate::Event("native settings: Extra: the browser panel has the keys, the page waits"); }
+        return;
+    }
+    busySeen = false;
+    if (GamesTick(now, selection, select, roll)) return;   // 0.1.3.407: the Online Games page
     if (selection != lastSelection) {
         if (seedTyping && (lastSelection < 0 || lastSelection >= itemCount || items[lastSelection].kind != Kind::Seed)) seedTyping = false;
         else if (seedTyping) FinishSeed("left the row");
