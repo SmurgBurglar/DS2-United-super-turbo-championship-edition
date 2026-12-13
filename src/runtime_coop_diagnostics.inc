@@ -31,6 +31,7 @@ void WriteDiagnostics(FILE* log) {
     difficulty::WriteDiagnostics(log);
     arenarec::WriteDiagnostics(log);
     camtools::WriteDiagnostics(log);
+    scenespeed::WriteDiagnostics(log);
     lifetime::WriteDiagnostics(log);
     arena::WriteDiagnostics(log);
     debugmenu::WriteDiagnostics(log);

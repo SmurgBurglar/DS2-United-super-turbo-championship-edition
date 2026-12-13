@@ -414,6 +414,7 @@ bool Install(FILE* log, const std::string& ini) {
     difficulty::Install(log, ini);
     arenarec::Install(log, ini);
     camtools::Install(log, ini);
+    scenespeed::Install(log, ini);
     lifetime::Install(log, ini);
     arena::Install(log, ini);
     debugmenu::Install(log, ini);

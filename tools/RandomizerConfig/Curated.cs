@@ -400,6 +400,17 @@ namespace DS2CoopConfig
             add(B(Coop, "Cutscene", "HidePartners", 1, "Hide partners in cutscenes",
                 "While your Isaac plays a scripted scene, partner bodies are hidden, so each screen shows one Isaac.")
                 .Under("Names and scenes"));
+            add(C(Coop, "CutsceneSpeed", "Mode", 1, 0, 2, "Cutscene fast-forward",
+                "0 off, 1 fast while the key or pad button below is held, 2 every cutscene plays fast. Only cinematics: a button prompt, a QTE or an aiming part plays at normal speed. The whole game runs faster meanwhile, spoken lines too, so they may overlap. In co-op every player in the scene runs it at the same speed, and anybody in it can hold the key."));
+            add(Dec(Coop, "CutsceneSpeed", "Speed", "3", 1.25, 8, "Cutscene fast-forward speed",
+                "How many times as fast (3 = three times)."));
+            add(Key(Coop, "CutsceneSpeed", "Key", 32, "Cutscene fast-forward key", "Held, it fast-forwards a cutscene (Space by default; Space is also the stomp, so a key still held when the scene ends stomps once).", null));
+            add(T(Coop, "CutsceneSpeed", "Pad", "Y", "Cutscene fast-forward pad button",
+                "Held on a controller, it fast-forwards a cutscene: A B X Y LB RB Back Start L3 R3 Up Down Left Right, joined with + for a combination, none for no button."));
+            add(B(Coop, "CutsceneSpeed", "AllInScene", 1, "Fast-forward only with everybody in the scene",
+                "Co-op: a cutscene only plays fast while every partner is in it. A partner elsewhere in the level would otherwise see the world around him run faster."));
+            add(B(Coop, "CutsceneSpeed", "ShowNote", 1, "Fast-forward note",
+                "A small FAST FORWARD note in the top left corner while a cutscene plays fast."));
             add(B(Coop, "Nameplate", "Enabled", 1, "Nameplates",
                 "Partners' and bots' names over their heads on the multiplayer maps. The campaign has none."));
             add(B(Coop, "Marks", "Enabled", 1, "Waypoints on screen",

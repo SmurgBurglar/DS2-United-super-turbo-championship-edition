@@ -45,6 +45,7 @@
 #include "coop_strips.h"
 #include "coop_arena.h"
 #include "coop_camtools.h"
+#include "coop_scenespeed.h"
 #include "coop_debug.h"
 #include "coop_voices.h"
 #include "coop_voip.h"          // proximity voice chat (runtime_coop_voip.inc)
@@ -2523,6 +2524,7 @@ namespace mirror { void OnRestart(); }         // runtime_coop_mirror.inc
 namespace necro { void OnRestart(); }          // runtime_coop_necro.inc: Isaac back in slot 0 before the restart tears down
 namespace worldcalls { void OnRestart(); bool DoorSide(uint32_t door, uint32_t actor, bool& out); extern float doorReach; extern bool doorSideOk; }     // runtime_coop_worldcalls.inc
 namespace cutscene { void OnWorldReset(); bool Following(); bool FollowsSlot(unsigned slot); bool InFollowedChain(DWORD now); bool Leading(); DWORD FollowingSince(); void NoteSuppressed(uint32_t hash); bool SequenceRunningNow(); void NoteReplay(unsigned author, bool started, bool direct, DWORD now); void NotePartnerScene(unsigned slot, uint32_t sequenceAgoMs, DWORD now); bool PartnerInScene(unsigned slot, DWORD now); }   // runtime_coop_cutscene.inc
+namespace scenespeed { bool OnBytes(const void* data, int size, unsigned slot, DWORD now); }   // runtime_coop_scenespeed.inc
 #include "runtime_coop_checkpoint.inc"
 extern bool fromEnvironmentRole;   // below: DS2COOP set the role at start
 #include "runtime_coop_level.inc"
@@ -2698,6 +2700,9 @@ void ExchangePlayerState() {
         if (got == static_cast<int>(sizeof(necro::PoolPacket))) std::memcpy(&poolMagic, buffer, 4);
         if (story_objects::Receive(buffer, got, slot)) {
             accepted = true;
+        } else if (scenespeed::OnBytes(buffer, got, slot, now)) {
+            accepted = true;   // a partner's cutscene speed ([CutsceneSpeed])
+            RelayToOthers(buffer, got, slot);
         } else if (missionboard::Receive(buffer, got)) {
             accepted = true;   // a player's stats for the RIG's mission page (checked there); the host passes them on
             RelayToOthers(buffer, got, slot);
@@ -3981,6 +3986,7 @@ void LoadingTick(DWORD now) {
 #include "runtime_coop_mpsuit.inc"
 #include "runtime_coop_arenarec.inc"
 #include "runtime_coop_camtools.inc"
+#include "runtime_coop_scenespeed.inc"   // [CutsceneSpeed]: fast-forward in cinematics
 #include "runtime_coop_lifetime.inc"
 #include "runtime_coop_zoneobj.inc"
 #include "runtime_coop_objonce.inc"
@@ -4216,6 +4222,7 @@ void Poll() {
         voices::ReadPlaybackSettings(ini);
         regen::ReadSettings(ini);
         bot::ReloadSettings(ini);
+        scenespeed::ReadSettings(ini);   // [CutsceneSpeed]
         buffs::lineLasers::ReloadMineSettings(ini);   // 0.1.3.391: [Loadout] LineGunMineLifeFull, LineGunField, LineGunFieldHeight
         bot::SetNoDamageToHumans(GetPrivateProfileIntA("Bot", "NoDamageToHumans", 1, ini.c_str()) != 0 && cutscene::damageHooked);
         gate::Event("live settings: reloaded controls, HUD, markers, voice playback, Ubermorph rules and the bots' plain settings");
@@ -4243,6 +4250,7 @@ void Poll() {
     lights::Tick(GetTickCount());
     scenepartner::Tick(GetTickCount());   // before the cutscene module hides the partners
     cutscene::Tick(GetTickCount());
+    scenespeed::Tick(GetTickCount());   // [CutsceneSpeed]: after the scene kind and the cutscene roles
     reghost::Poll();
     aimguard::Tick(GetTickCount());   // drop aiming entries whose objects were freed without their destructor
     disconnect::Poll(GetTickCount());   // a partner silent past the deadline loses its seat, and the engine its connection
