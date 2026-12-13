@@ -32,6 +32,7 @@ int main() {
     // a vent context outranks a direct one on the same record: it is still a vent
     assert(areaEngineScore(true, true, true) == vent);
     assert(kAreaEngineMisses == 2);
+    assert(kAreaEngineTries >= 2);   // 0.1.3.414: at least one other spawner is tried
     std::puts("Area placement rules passed: looks, reach, off, ranking");
     return 0;
 }

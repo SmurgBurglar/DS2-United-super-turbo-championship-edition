@@ -40,6 +40,10 @@ inline bool areaPlaceOff(const float spot[3], const float position[3], unsigned 
 // again this run (the survival director retires its engines the same way).
 constexpr unsigned kAreaEngineMisses = 2;
 
+// 0.1.3.414: a spawn the spawner itself spoiled retires it at once and the next spawner is
+// tried, at most this many in one go.
+constexpr unsigned kAreaEngineTries = 4;
+
 // How the area spawner picker ranks a spawner by its own target. A vent is the
 // last resort; a target the enemy catalog does not know used to rank first (a
 // prop: nothing of its arrival applies), but the Pack spawner in ds_2 was

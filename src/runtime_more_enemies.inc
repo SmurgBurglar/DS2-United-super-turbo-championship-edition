@@ -1219,13 +1219,17 @@ void WatchAreaSpawn(uintptr_t spawner, const ds2::ExtraSpawnRule& rule, const st
 
 // Counts an enemy that did not stay against the spawner it came from. True when that
 // retires the spawner.
+void RetireAreaEngine(uintptr_t spawner) {
+    if (EngineAvoided(spawner)) return;
+    avoidedEngines.push_back(spawner);
+    areaRetiredEngines.push_back(spawner);
+    InterlockedIncrement(&areaEnginesRetired);
+}
 bool NoteAreaEngineMiss(uintptr_t spawner) {
     auto entry = std::find_if(areaEngineMisses.begin(), areaEngineMisses.end(), [spawner](const AreaEngineMisses& e) { return e.spawner == spawner; });
     if (entry == areaEngineMisses.end()) entry = areaEngineMisses.insert(areaEngineMisses.end(), AreaEngineMisses{spawner, 0});
     if (++entry->misses != ds2::kAreaEngineMisses || EngineAvoided(spawner)) return false;
-    avoidedEngines.push_back(spawner);
-    areaRetiredEngines.push_back(spawner);
-    InterlockedIncrement(&areaEnginesRetired);
+    RetireAreaEngine(spawner);
     return true;
 }
 
@@ -1365,6 +1369,42 @@ uintptr_t SpawnerForAreaRule(bool (*prefer)(uintptr_t) = nullptr) {
     return best;
 }
 
+// 0.1.3.414: one forced spawn for an area enemy (a point, the Spawn Editor's TEST, a spawn
+// point that comes back). In ds_2 (14.12., 0.1.3.412) the picker's spawner 31CB2A00-244B93DE
+// made nothing for any kind: its own packet was invalid (selection invalid_original_packet,
+// creation_failed), and every point and TEST went through it. A spawner that spoils a spawn
+// itself (its own packet invalid, or the selection hook never reached) is not borrowed again
+// on this level and the next one is tried; a donor's failure leaves the spawner alone.
+// `spawner` becomes the one used last (0 when none is left).
+volatile LONG areaEngineRefusals = 0;
+bool DriveAreaSpawn(uintptr_t& spawner, const ds2::ExtraSpawnRule& rule, size_t donor, const std::string& kind, const char* label) {
+    for (unsigned tries = 0; spawner && tries < ds2::kAreaEngineTries; ++tries) {
+        lastForcedStatus = static_cast<unsigned>(ds2::SelectionStatus::Count);
+        if (DriveForcedSpawn(spawner, rule, donor)) {
+            WatchAreaSpawn(spawner, rule, kind, label);
+            return true;
+        }
+        const unsigned status = lastForcedStatus;
+        const bool engineFault = status == static_cast<unsigned>(ds2::SelectionStatus::Count) ||
+                                 status == static_cast<unsigned>(ds2::SelectionStatus::InvalidOriginal);
+        if (!engineFault) return false;
+        Guid sid{};
+        Read(spawner + 0x24, sid.data(), 16);
+        RetireAreaEngine(spawner);
+        InterlockedIncrement(&areaEngineRefusals);
+        spawner = SpawnerForAreaRule();
+        Guid next{};
+        if (spawner) Read(spawner + 0x24, next.data(), 16);
+        char text[300];
+        std::snprintf(text, sizeof(text), "area_engine %s kind=%s: spawner %08X-%08X made nothing (%s): not borrowed again on this level; %s %08X-%08X",
+                      label && *label ? label : "-", kind.c_str(), sid[0], sid[1],
+                      status < static_cast<unsigned>(ds2::SelectionStatus::Count) ? ds2::statusName(status) : "the selection hook never ran",
+                      spawner ? "trying" : "no other spawner left", next[0], next[1]);
+        placement::Queue(text);
+    }
+    return false;
+}
+
 // ReenableSpawns (0.1.3.276 (restored from the user's earlier fixed9 build); the user: "leave the vents option off": direct
 // arrivals only, ReenableVents is not brought back): spawn points that come back. Every authored
 // direct arrival that made a plain enemy is remembered as a spot (where it arrived, which way it
@@ -1501,7 +1541,7 @@ void ReenableTick() {
         settle(false, false);
         return;
     }
-    const uintptr_t spawner = SpawnerForAreaRule();
+    uintptr_t spawner = SpawnerForAreaRule();
     if (!spawner) {
         InterlockedIncrement(&reenableNoSpawner);
         settle(false, true);
@@ -1515,8 +1555,8 @@ void ReenableTick() {
     rule.hasYaw = true;
     rule.yaw = due.spot.yaw;
     rule.arrival = ds2::ExtraArrival::Direct;
-    const bool made = DriveForcedSpawn(spawner, rule, donor);
-    if (made) { InterlockedIncrement(&reenableMadeCount); WatchAreaSpawn(spawner, rule, due.family, "reenable"); }
+    const bool made = DriveAreaSpawn(spawner, rule, donor, due.family, "reenable");
+    if (made) InterlockedIncrement(&reenableMadeCount);
     settle(made, false);
     std::snprintf(text, sizeof(text), "reenable family=%s donor=%s at (%.1f %.1f %.1f) round=%u made=%d",
                   due.family.c_str(), pool[donor].family.c_str(), due.spot.position[0], due.spot.position[1],
@@ -1814,13 +1854,14 @@ void ReadExtraLevel(DWORD now) {
     }
 }
 // 0.1.3.409: make one owed firing through `spawner`. False when its kinds have no donor.
-unsigned SpawnOwed(uintptr_t spawner, const ExtraOwed& owed) {
+unsigned SpawnOwed(uintptr_t& spawner, const ExtraOwed& owed) {
     const auto kinds = ExtraFiringKinds(owed.rule, owed.identity, 0);
     unsigned made = 0, noDonor = 0;
     for (const auto& kind : kinds) {
         const size_t donor = DonorForKind(kind);
         if (donor == SIZE_MAX) { ++noDonor; continue; }
-        if (DriveForcedSpawn(spawner, owed.rule, donor)) { ++made; WatchAreaSpawn(spawner, owed.rule, kind, owed.rule.id.c_str()); }
+        if (!spawner) break;
+        if (DriveAreaSpawn(spawner, owed.rule, donor, kind, owed.rule.id.c_str())) ++made;
     }
     if (noDonor) InterlockedExchangeAdd(&extraAreasNoDonor, static_cast<LONG>(noDonor));
     InterlockedIncrement(&extraAreasFired);
@@ -1896,7 +1937,7 @@ void ExtraAreaTick() {
         if (extraOwedRetryAt && static_cast<LONG>(now - extraOwedRetryAt) < 0) return;
         owed.swap(extraOwed);
     }
-    const uintptr_t spawner = SpawnerForAreaRule();
+    uintptr_t spawner = SpawnerForAreaRule();
     if (!spawner) {
         std::lock_guard<std::mutex> guard(extraLock);
         for (auto& item : owed) {
@@ -1917,7 +1958,19 @@ void ExtraAreaTick() {
         std::lock_guard<std::mutex> guard(extraLock);
         extraOwedRetryAt = 0;
     }
-    for (const auto& item : owed) SpawnOwed(spawner, item);
+    // 0.1.3.414: a refusing spawner is replaced inside SpawnOwed; with none left, the rest wait
+    // for the retry like any firing that found no spawner
+    std::vector<ExtraOwed> waiting;
+    for (auto& item : owed) {
+        if (spawner && SpawnOwed(spawner, item)) continue;
+        if (!spawner) { ++item.misses; waiting.push_back(item); }
+    }
+    if (!waiting.empty()) {
+        std::lock_guard<std::mutex> guard(extraLock);
+        waiting.insert(waiting.end(), extraOwed.begin(), extraOwed.end());
+        extraOwed.swap(waiting);
+        extraOwedRetryAt = (now + kExtraAreaRetryMs) | 1;
+    }
 }
 
 // 0.1.3.409: the Spawn Editor's TEST: `count` enemies of `kind` (or random) at a spot, now,
@@ -1934,7 +1987,7 @@ void SpawnEditorTick() {
         std::snprintf(extraTestResult, sizeof(extraTestResult), format, args...);
     };
     if (!selectionHook || CoopClient()) { result("%s", "Test refused: the host spawns enemies"); return; }
-    const uintptr_t spawner = SpawnerForAreaRule();
+    uintptr_t spawner = SpawnerForAreaRule();
     if (!spawner) { result("%s", "Test: no live spawner in this area yet; walk on and try again"); return; }
     for (const auto& test : tests) {
         ds2::ExtraSpawnRule rule;
@@ -1951,7 +2004,7 @@ void SpawnEditorTick() {
         for (const auto& kind : kinds) {
             const size_t donor = DonorForKind(kind);
             if (donor == SIZE_MAX) { ++noDonor; continue; }
-            if (DriveForcedSpawn(spawner, rule, donor)) { ++made; WatchAreaSpawn(spawner, rule, kind, "test"); }
+            if (spawner && DriveAreaSpawn(spawner, rule, donor, kind, "test")) ++made;
         }
         result("Test %s: %u of %zu made%s", test.kind.c_str(), made, kinds.size(), noDonor ? ", a kind is not in this run's pool" : "");
         char text[240];
@@ -2535,12 +2588,14 @@ void WriteMoreEnemiesDiagnostics(FILE* log, LONG& flushed) {
     }
     static LONG lastPlaced = -1;
     const LONG placedNow = InterlockedCompareExchange(&areaPlaceStayed, 0, 0) + InterlockedCompareExchange(&areaPlaceReplacedStayed, 0, 0) +
-                           InterlockedCompareExchange(&areaPlaceOff, 0, 0) + InterlockedCompareExchange(&areaPlaceGone, 0, 0);
+                           InterlockedCompareExchange(&areaPlaceOff, 0, 0) + InterlockedCompareExchange(&areaPlaceGone, 0, 0) +
+                           InterlockedCompareExchange(&areaEngineRefusals, 0, 0);
     if (placedNow != lastPlaced) {
-        std::fprintf(log, "area_place stayed=%ld stayed_after_placed_again=%ld off=%ld gone=%ld teleport_not_done=%ld spawners_retired=%ld\n",
+        std::fprintf(log, "area_place stayed=%ld stayed_after_placed_again=%ld off=%ld gone=%ld teleport_not_done=%ld spawners_retired=%ld spawner_refusals=%ld\n",
                      InterlockedCompareExchange(&areaPlaceStayed, 0, 0), InterlockedCompareExchange(&areaPlaceReplacedStayed, 0, 0),
                      InterlockedCompareExchange(&areaPlaceOff, 0, 0), InterlockedCompareExchange(&areaPlaceGone, 0, 0),
-                     InterlockedCompareExchange(&areaPlaceNoTeleport, 0, 0), InterlockedCompareExchange(&areaEnginesRetired, 0, 0));
+                     InterlockedCompareExchange(&areaPlaceNoTeleport, 0, 0), InterlockedCompareExchange(&areaEnginesRetired, 0, 0),
+                     InterlockedCompareExchange(&areaEngineRefusals, 0, 0));
         lastPlaced = placedNow;
     }
     static LONG lastAreas = -1;
