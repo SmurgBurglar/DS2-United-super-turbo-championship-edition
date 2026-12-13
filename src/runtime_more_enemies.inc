@@ -840,15 +840,28 @@ bool HasExtraSpawns(uintptr_t spawner) {
 }
 
 // The pool record for a rule's kind: a family name or a pool package name.
-size_t DonorForKind(const std::string& kind) {
+size_t DonorForKind(const std::string& kind, bool placed = true) {
     for (const auto& row : ::ds2::kGlobalTargets) {
         if (kind != row.package) continue;
         const auto it = std::lower_bound(pool.begin(), pool.end(), row.guid,
             [](const auto& record, const Guid& guid) { return record.guid < guid; });
         if (it != pool.end() && it->guid == row.guid) return static_cast<size_t>(it - pool.begin());
     }
+    // 0.1.3.416: a template that arrives plainly first. In ds_2 (14.12., 0.1.3.414) the first
+    // Leaper, Lurker and Exploder templates were vent ones (SPAWNMODE_VENT|Wall, |Ceiling): put on
+    // the spot, they stayed in DeadSpaceNPCExitVentSM, unseen and not to be hit, heard only, until
+    // the watchdog killed them at 90 s. The survival director picks its direct donors the same way
+    // (BuildDonors). Then any that is no vent one, then the first as before.
+    const auto usable = [&](size_t i) {
+        return pool[i].privateTemplate && pool[i].family == kind && pool[i].variantName.empty() && !pool[i].passive;
+    };
+    // `placed` false: a spawner row left where its spawner puts it (arrival here), the first as before.
+    for (size_t i = 0; placed && i < pool.size(); ++i)
+        if (usable(i) && pool[i].model != Guid{} && ds2::directContext(pool[i].context)) return i;
+    for (size_t i = 0; placed && i < pool.size(); ++i)
+        if (usable(i) && !ds2::ventContext(pool[i].context)) return i;
     for (size_t i = 0; i < pool.size(); ++i)
-        if (pool[i].privateTemplate && pool[i].family == kind && pool[i].variantName.empty() && !pool[i].passive) return i;
+        if (usable(i)) return i;
     return SIZE_MAX;
 }
 
@@ -946,7 +959,7 @@ unsigned RunExtraSpawns(uintptr_t spawner, uint32_t attributes, uint32_t trigger
         std::snprintf(identity, sizeof(identity), "%08X-%08X-%08X-%08X#%u", guid[0], guid[1], guid[2], guid[3], static_cast<unsigned>(r));
         const auto kinds = ExtraFiringKinds(rule, identity, static_cast<uint32_t>(authoredCount));
         for (const auto& kind : kinds) {
-            const size_t donor = DonorForKind(kind);
+            const size_t donor = DonorForKind(kind, rule.arrival == ds2::ExtraArrival::Direct);
             if (donor == SIZE_MAX) { InterlockedIncrement(&extraSpawnsNoDonor); continue; }
             int parked = kMoreEnemiesCountSentinel;
             if (!WriteBytes(spawner + kFuncSpawnCount, &parked, sizeof(parked))) break;
