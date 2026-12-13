@@ -23,6 +23,7 @@
 #include "settings/ini_watch.h"
 #include "spawner_rules.h"
 #include "extra_spawns.h"
+#include "area_placement.h"   // 0.1.3.412: did an area enemy stay on its spot?
 #include "spawn_editor_api.h"   // 0.1.3.409: the co-op half's Spawn Editor
 #include "more_enemies.h"
 #include "reenable.h"          // 0.1.3.276 (restored from the user's earlier fixed9 build): ReenableSpawns
