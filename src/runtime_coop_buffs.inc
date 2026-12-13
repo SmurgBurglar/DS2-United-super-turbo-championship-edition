@@ -1331,6 +1331,8 @@ void QueueClear() {
 }
 void QueueTick(DWORD now) {
     boxq::Item it{};
+    // 0.1.3.404: the boxes waiting (the campaign curse's card at a level's start) come after the loading screen
+    if (overlay::LoadingScreenUp()) return;
     AcquireSRWLockExclusive(&boxq::lock);
     const bool due = boxq::count && (!boxq::nextAt || static_cast<LONG>(now - boxq::nextAt) >= 0);
     if (due) {

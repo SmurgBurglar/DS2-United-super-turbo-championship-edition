@@ -366,6 +366,7 @@ struct Screen { uint32_t id; uint32_t seq; };
 Screen open[16]{};
 uint32_t seq = 0;
 volatile LONG topId = 0;
+volatile LONG loadingOpen = 0;   // 0.1.3.404: the loading screen SP99 shown (ShowInfo) and not closed yet
 uint32_t blocked[32]{};
 int blockedCount = 0;
 uint32_t Id(const char* s4) { uint32_t v = 0; std::memcpy(&v, s4, 4); return v; }
@@ -392,6 +393,8 @@ void NoteScreen(const char* name, const char* screen) {
     int top = -1;
     for (int i = 0; i < 16; ++i) if (open[i].id && (top < 0 || open[i].seq > open[top].seq)) top = i;
     InterlockedExchange(&topId, top < 0 ? 0 : static_cast<LONG>(open[top].id));
+    // 0.1.3.404: the loading screen (SP99) open or not, whatever is on top of it (overlay::LoadingScreenUp)
+    if (id == Id("SP99")) InterlockedExchange(&loadingOpen, show ? 1 : 0);
 }
 // The top screen as text ("" for none).
 void TopName(char out[5]) {
@@ -400,6 +403,7 @@ void TopName(char out[5]) {
     out[4] = 0;
 }
 bool TopIs(const char* s4) { return static_cast<uint32_t>(InterlockedCompareExchange(&topId, 0, 0)) == Id(s4); }
+bool LoadingOpen() { return InterlockedCompareExchange(&loadingOpen, 0, 0) != 0; }
 bool TopBlocked() {
     const uint32_t id = static_cast<uint32_t>(InterlockedCompareExchange(&topId, 0, 0));
     for (int i = 0; i < blockedCount; ++i) if (blocked[i] == id) return true;

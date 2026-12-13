@@ -305,7 +305,10 @@ void Scan(volatile LONG* keyPtr, volatile LONG* ownedPtr, ScanState& st,
     const bool changed = InterlockedExchange(ownedPtr, int(bought)) != int(bought);
     if (valid && (changed || st.shown != tree)) {
         gate::Event("bench special: %s %s", title, bought ? "active" : "unfilled");
-        if (notice) overlay::ShowCornerNotice(title, bought ? activeText : hint, color, 5500);
+        // 0.1.3.404 (the user: "disable the rig special and other similar messages in loading
+        // screens"): no reminder each time a level loads (a new tree), only a change seen while
+        // playing the same level: the SP filled at the bench, or taken away
+        if (notice && changed && st.shown == tree) overlay::ShowCornerNotice(title, bought ? activeText : hint, color, 5500);
     }
     st.shown = valid ? tree : 0;
 }

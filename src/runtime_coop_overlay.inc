@@ -501,10 +501,71 @@ void DrawView(int W, int H) {
     TextFit(left, l.hintY, view.hint, right - left, kHint);
 }
 
+// 0.1.3.404 (the user: "disable the rig special and other similar messages in loading screens"):
+// while the game's own loading screen is up, the mod's messages stay off it: the power-up and
+// RIG Special notices (top right), the band across the middle, the top left note, the hint and
+// info cards, the pages, the curse icons and the power-up timers. A message raised under the
+// loading screen waits and comes up for its full time once the loading screen is gone; one that
+// was already up when the loading screen came just runs out unseen. The panels (debug menu, server
+// browser), the chat and the curtain are not messages and keep drawing.
+// The loading screen is up while the level manager loads or waits at OkToStart (state 1 to 15),
+// and after RUNNING while the Flash loading screen SP99 is still open (it closes when the camera is
+// back on Isaac), at most kLoadingTailMs after RUNNING (a missed CloseScreen keeps nothing away).
+constexpr DWORD kLoadingTailMs = 10000;
+volatile LONG loadingNow = 0;      // render thread, each frame: the loading screen is up
+volatile LONG loadingGen = 0;      // +1 when a loading screen comes (0: none seen yet)
+volatile LONG loadingEndAt = 0;    // when the last one went (GetTickCount | 1)
+volatile LONG loadingScreens = 0, loadingHeld = 0, loadingHidden = 0;
+DWORD loadingRunningSince = 0;   // render thread: when the level manager reached RUNNING
+bool loadingRunning = false;
+bool LoadingScreenUp() { return InterlockedCompareExchange(&loadingNow, 0, 0) != 0; }
+// Render thread, once a frame before the messages are taken.
+void NoteLoadingScreen(DWORD now) {
+    const uint32_t state = mpmap::LmState(nullptr);
+    bool up = false;
+    if (state >= 1 && state < coop_mpmap::kRunning) {
+        up = true;
+        loadingRunning = false;
+    } else if (state == coop_mpmap::kRunning) {
+        if (!loadingRunning) { loadingRunning = true; loadingRunningSince = now; }
+        up = focusrate::padhold::LoadingOpen() && now - loadingRunningSince < kLoadingTailMs;
+    } else {
+        loadingRunning = false;
+    }
+    const bool was = InterlockedCompareExchange(&loadingNow, 0, 0) != 0;
+    if (up && !was) {
+        InterlockedIncrement(&loadingGen);
+        InterlockedIncrement(&loadingScreens);
+    } else if (!up && was) {
+        InterlockedExchange(&loadingEndAt, static_cast<LONG>(now | 1));
+    }
+    InterlockedExchange(&loadingNow, up ? 1 : 0);
+}
+// Any thread, as a message is raised: the loading screen it waits for (0: it shows at once).
+LONG HoldForLoading() {
+    if (!LoadingScreenUp()) return 0;
+    InterlockedIncrement(&loadingHeld);
+    const LONG gen = InterlockedCompareExchange(&loadingGen, 0, 0);
+    return gen ? gen : 1;
+}
+// Render thread, as a message is taken: its time on screen. Under the loading screen nothing; a
+// message that waited for it from the loading screen's end; one that waited for an older loading
+// screen is over.
+DWORD UntilAfterLoading(LONG held, DWORD ms, DWORD until) {
+    if (LoadingScreenUp()) {
+        if (until) InterlockedIncrement(&loadingHidden);
+        return 0;
+    }
+    if (!held || !until) return until;
+    if (held != InterlockedCompareExchange(&loadingGen, 0, 0)) return 0;
+    const DWORD at = static_cast<DWORD>(InterlockedCompareExchange(&loadingEndAt, 0, 0)) + (ms ? ms : 1);
+    return at ? at : 1;
+}
+
 // A band across the middle of the screen (the respawn countdown). It is drawn
 // over everything the game draws, death camera and blood screen included, where
 // the RIG notices do not show.
-struct Banner { char title[48]; char line[96]; DWORD until; };
+struct Banner { char title[48]; char line[96]; DWORD until, ms; LONG held; };
 SRWLOCK bannerLock = SRWLOCK_INIT;
 Banner bannerShared{}, bannerView{};
 volatile LONG bannerFrames = 0, bannerShows = 0;
@@ -514,6 +575,8 @@ void ShowBanner(const char* title, const char* line, DWORD ms) {
     std::snprintf(bannerShared.line, sizeof(bannerShared.line), "%s", line ? line : "");
     bannerShared.until = GetTickCount() + ms;
     if (!bannerShared.until) bannerShared.until = 1;
+    bannerShared.ms = ms;
+    bannerShared.held = HoldForLoading();   // 0.1.3.404
     ReleaseSRWLockExclusive(&bannerLock);
     InterlockedIncrement(&bannerShows);
 }
@@ -527,12 +590,13 @@ bool TakeBanner() {
     AcquireSRWLockShared(&bannerLock);
     bannerView = bannerShared;
     ReleaseSRWLockShared(&bannerLock);
+    bannerView.until = UntilAfterLoading(bannerView.held, bannerView.ms, bannerView.until);
     return bannerView.until && static_cast<LONG>(bannerView.until - GetTickCount()) > 0;
 }
 constexpr uint32_t kBannerBand = 0xB4000000, kBannerTitle = 0xFFFF5A48;
 // A power-up's notice in the top right corner, above its timer ([Buffs] Notice=1): the band
 // across the middle (ShowBanner) was in the way of the fight (user, 25.11.).
-struct CornerNotice { char title[48]; char line[96]; uint32_t color; DWORD until, ms; };
+struct CornerNotice { char title[48]; char line[96]; uint32_t color; DWORD until, ms; LONG held; };
 SRWLOCK cornerLock = SRWLOCK_INIT;
 CornerNotice cornerShared{}, cornerView{};
 volatile LONG cornerShows = 0;
@@ -544,6 +608,7 @@ void ShowCornerNotice(const char* title, const char* line, uint32_t color, DWORD
     cornerShared.ms = ms ? ms : 1;
     cornerShared.until = GetTickCount() + cornerShared.ms;
     if (!cornerShared.until) cornerShared.until = 1;
+    cornerShared.held = HoldForLoading();   // 0.1.3.404
     ReleaseSRWLockExclusive(&cornerLock);
     InterlockedIncrement(&cornerShows);
 }
@@ -551,11 +616,12 @@ bool TakeCornerNotice() {
     AcquireSRWLockShared(&cornerLock);
     cornerView = cornerShared;
     ReleaseSRWLockShared(&cornerLock);
+    cornerView.until = UntilAfterLoading(cornerView.held, cornerView.ms, cornerView.until);
     return cornerView.until && static_cast<LONG>(cornerView.until - GetTickCount()) > 0;
 }
 // A one-line note in the top left corner for the trailer camera's speed and state changes:
 // a new note replaces the last one at once, so stepping through values never stacks up.
-struct CornerNote { char text[64]; DWORD until; };
+struct CornerNote { char text[64]; DWORD until, ms; LONG held; };
 SRWLOCK noteLock = SRWLOCK_INIT;
 CornerNote noteShared{}, noteView{};
 volatile LONG noteShows = 0;
@@ -564,6 +630,8 @@ void ShowNote(const char* text, DWORD ms) {
     std::snprintf(noteShared.text, sizeof(noteShared.text), "%s", text ? text : "");
     noteShared.until = GetTickCount() + ms;
     if (!noteShared.until) noteShared.until = 1;
+    noteShared.ms = ms;
+    noteShared.held = HoldForLoading();   // 0.1.3.404
     ReleaseSRWLockExclusive(&noteLock);
     InterlockedIncrement(&noteShows);
 }
@@ -571,6 +639,7 @@ bool TakeNote() {
     AcquireSRWLockShared(&noteLock);
     noteView = noteShared;
     ReleaseSRWLockShared(&noteLock);
+    noteView.until = UntilAfterLoading(noteView.held, noteView.ms, noteView.until);
     return noteView.until && static_cast<LONG>(noteView.until - GetTickCount()) > 0;
 }
 void DrawNote() {
@@ -594,7 +663,7 @@ void DrawBanner(int W, int H) {
 // A hint card low in the middle of the screen, menus included: what happened (the
 // button's or the notice's own words), why, and the fix. A refused join or launch says
 // more than its button label can hold ([Notice] OverlayHints).
-struct HintCard { char what[96]; char why[240]; char fix[200]; DWORD until; bool info; };
+struct HintCard { char what[96]; char why[240]; char fix[200]; DWORD until, ms; LONG held; bool info; };
 SRWLOCK hintLock = SRWLOCK_INIT;
 HintCard hintShared{}, hintView{};
 bool hintsOn = true;
@@ -607,8 +676,10 @@ void ShowHint(const char* what, const char* why, const char* fix, DWORD ms) {
     std::snprintf(hintShared.what, sizeof(hintShared.what), "%s", what ? what : "");
     std::snprintf(hintShared.why, sizeof(hintShared.why), "%s", why ? why : "");
     std::snprintf(hintShared.fix, sizeof(hintShared.fix), "%s", fix ? fix : "");
-    hintShared.until = GetTickCount() + (hintMaxMs && ms > hintMaxMs ? hintMaxMs : ms);
+    hintShared.ms = hintMaxMs && ms > hintMaxMs ? hintMaxMs : ms;
+    hintShared.until = GetTickCount() + hintShared.ms;
     if (!hintShared.until) hintShared.until = 1;
+    hintShared.held = HoldForLoading();   // 0.1.3.404
     hintShared.info = false;
     ReleaseSRWLockExclusive(&hintLock);
     InterlockedIncrement(&hintShows);
@@ -629,6 +700,8 @@ void ShowNotice(const char* title, const char* line1, const char* line2, DWORD m
     std::snprintf(hintShared.fix, sizeof(hintShared.fix), "%s", line2);
     hintShared.until = GetTickCount() + ms;
     if (!hintShared.until) hintShared.until = 1;
+    hintShared.ms = ms;
+    hintShared.held = HoldForLoading();   // 0.1.3.404
     hintShared.info = true;
     ReleaseSRWLockExclusive(&hintLock);
     InterlockedIncrement(&hintShows);
@@ -638,6 +711,7 @@ bool TakeHint() {
     AcquireSRWLockShared(&hintLock);
     hintView = hintShared;
     ReleaseSRWLockShared(&hintLock);
+    hintView.until = UntilAfterLoading(hintView.held, hintView.ms, hintView.until);
     return hintView.until && static_cast<LONG>(hintView.until - GetTickCount()) > 0;
 }
 // Words onto at most `cap` lines of maxWidth; the last one is cut to fit.
@@ -759,7 +833,7 @@ void DrawChat(int W, int H) {
 // A page card in the middle of the screen: a title and up to 16 lines, each wrapped to
 // two at most (the Multiplayer screen's records, how to play and about). The same page
 // again closes it, so does its time running out.
-struct PageCard { char title[96]; char lines[16][200]; int count; DWORD until; };
+struct PageCard { char title[96]; char lines[16][200]; int count; DWORD until, ms; LONG held; };
 SRWLOCK pageLock = SRWLOCK_INIT;
 PageCard pageShared{}, pageView{};
 volatile LONG pageShows = 0, pageFrames = 0;
@@ -775,6 +849,8 @@ bool ShowPage(const char* title, const char* const* lines, int count, DWORD ms) 
         for (int i = 0; i < pageShared.count; ++i) std::snprintf(pageShared.lines[i], sizeof(pageShared.lines[i]), "%s", lines[i] ? lines[i] : "");
         pageShared.until = GetTickCount() + ms;
         if (!pageShared.until) pageShared.until = 1;
+        pageShared.ms = ms;
+        pageShared.held = HoldForLoading();   // 0.1.3.404
     }
     ReleaseSRWLockExclusive(&pageLock);
     if (!same) InterlockedIncrement(&pageShows);
@@ -784,6 +860,7 @@ bool TakePage() {
     AcquireSRWLockShared(&pageLock);
     pageView = pageShared;
     ReleaseSRWLockShared(&pageLock);
+    pageView.until = UntilAfterLoading(pageView.held, pageView.ms, pageView.until);
     return pageView.until && static_cast<LONG>(pageView.until - GetTickCount()) > 0;
 }
 void DrawPage(int W, int H) {
@@ -1465,7 +1542,7 @@ void SetBuffTimers(const BuffTimers& t) {
 }
 void HideBuffTimers() { InterlockedExchange(&buffTimersVisible, 0); }
 bool TakeBuffTimers() {
-    if (!InterlockedCompareExchange(&buffTimersVisible, 0, 0)) return false;
+    if (!InterlockedCompareExchange(&buffTimersVisible, 0, 0) || LoadingScreenUp()) return false;   // 0.1.3.404
     AcquireSRWLockShared(&buffTimerLock);
     buffTimerView = buffTimerShared;
     ReleaseSRWLockShared(&buffTimerLock);
@@ -1650,7 +1727,8 @@ void DrawMarks(int W, int H) {
 struct CurseIconView {
     int curses[curse_icon_atlas::kCount]{};
     int count = 0;
-    DWORD until = 0;
+    DWORD until = 0, ms = 0;
+    LONG held = 0;
     uint32_t serial = 0;
 };
 SRWLOCK curseIconLock = SRWLOCK_INIT;
@@ -1664,6 +1742,8 @@ void ShowCurseIcons(const int* curses, int count, DWORD ms, bool gallery) {
     for (int i = 0; i < count && next.count < curse_icon_atlas::kCount; ++i)
         if (survival_curses::Valid(curses[i])) next.curses[next.count++] = curses[i];
     next.until = GetTickCount() + ms;
+    next.ms = ms;
+    if (!gallery) next.held = HoldForLoading();   // 0.1.3.404
     AcquireSRWLockExclusive(&curseIconLock);
     next.serial = ++curseIconSerial;
     (gallery ? curseGallery : curseCard) = next;
@@ -1676,6 +1756,7 @@ bool TakeCurseIcons(DWORD now) {
     curseIconPreview = curseGallery.count && static_cast<LONG>(curseGallery.until - now) > 0;
     curseIconView = curseIconPreview ? curseGallery : curseCard;
     ReleaseSRWLockShared(&curseIconLock);
+    if (!curseIconPreview) curseIconView.until = UntilAfterLoading(curseIconView.held, curseIconView.ms, curseIconView.until);
     if (InterlockedCompareExchange(&curseStorePreview, 0, 0)) {
         curseIconPreview = true;
         curseIconView = {};
@@ -2005,6 +2086,7 @@ void OnEndScene(safetyhook::Context& ctx) {
         InterlockedExchange(&disabled, 0);
         Line("drawing again after a 30 s pause (%s)", disabledWhy);
     }
+    NoteLoadingScreen(GetTickCount());   // 0.1.3.404: before the messages are taken
     const bool banner = TakeBanner() | TakeNote() | TakeCornerNotice();
     const bool hintUp = TakeHint();
     const bool pageUp = TakePage();
@@ -2250,6 +2332,10 @@ void WriteDiagnostics(FILE* log) {
                  InterlockedCompareExchange(&backBufferDraws, 0, 0), InterlockedCompareExchange(&backBufferFailures, 0, 0), backBufferFix ? 1 : 0);
     std::fprintf(log, "shop overlay hints on=%d shows=%ld frames=%ld\n", hintsOn ? 1 : 0, InterlockedCompareExchange(&hintShows, 0, 0),
                  InterlockedCompareExchange(&hintFrames, 0, 0));
+    // 0.1.3.404: the mod's messages kept off the game's loading screen
+    std::fprintf(log, "shop overlay loading screens seen=%ld up=%ld messages_waited=%ld frames_hidden=%ld (no messages over the loading screen; one raised there comes after it)\n",
+                 InterlockedCompareExchange(&loadingScreens, 0, 0), InterlockedCompareExchange(&loadingNow, 0, 0),
+                 InterlockedCompareExchange(&loadingHeld, 0, 0), InterlockedCompareExchange(&loadingHidden, 0, 0));
     std::fprintf(log, "shop overlay marks shows=%ld frames=%ld no_camera=%ld on_screen=%ld at_edge=%ld fov=%.3f aspect=%.3f draw_thread=%ld\n",
                  InterlockedCompareExchange(&marksShows, 0, 0), InterlockedCompareExchange(&marksFrames, 0, 0), InterlockedCompareExchange(&marksNoCamera, 0, 0),
                  InterlockedCompareExchange(&marksOnScreen, 0, 0), InterlockedCompareExchange(&marksAtEdge, 0, 0),
