@@ -29,6 +29,7 @@ Enabled = 1
 
 [Hud]
 Enabled = 1
+BlockTutorials = 1
 
 [Survival]
 Notices = 1

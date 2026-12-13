@@ -25,11 +25,11 @@ float fast = coop_scenespeed::kDefaultFast;
 int key = VK_SPACE;
 coop_camtools::PadBind pad;
 std::string padText = "Y";
-bool allInScene = true, showNote = true, installed = false, speedOk = false;
+bool allInScene = true, installed = false, speedOk = false;
 
 constexpr uint32_t kSpeedReadRva = 0x36FA14, kSpeedRva = 0x1AC51F0;
 const unsigned char kSpeedReadBytes[] = {0xF3, 0x0F, 0x10, 0x05, 0xF0, 0x51, 0xEC, 0x01};   // movss xmm0,[0x01EC51F0]
-constexpr DWORD kSendMs = 100, kFreshMs = 400, kAfterSceneMs = 1000, kPausedMs = 300, kNoteMs = 700, kNoteEveryMs = 400;
+constexpr DWORD kSendMs = 100, kFreshMs = 400, kAfterSceneMs = 1000, kPausedMs = 300;
 
 // What the partners said last (filed by the token's slot).
 struct PartnerState { DWORD at; uint32_t token, sequence, followsToken; float applied; bool inScene, wants, cinematic; };
@@ -43,7 +43,7 @@ float applied = 1.0f;     // the speed this machine runs at now (sent to the par
 bool localWants = false;
 coop_scenespeed::Why blockedWhy = coop_scenespeed::Why::Off;
 uint32_t sendSequence = 0;
-DWORD lastSendAt = 0, sceneSeenAt = 0, noteAt = 0;
+DWORD lastSendAt = 0, sceneSeenAt = 0;
 uint32_t lastSim = 0;
 DWORD simStillSince = 0;
 bool wasPaused = false;
@@ -143,11 +143,6 @@ bool OnBytes(const void* data, int size, unsigned slot, DWORD now) {
     return true;
 }
 
-void Note(const char* text) {
-    if (!showNote) return;
-    overlay::ShowNote(text, kNoteMs);
-}
-
 // Game thread, from Poll (after scenekind and the cutscene module).
 void Tick(DWORD now) {
     if (!installed) return;
@@ -216,7 +211,6 @@ void Tick(DWORD now) {
                 gate::Event("scene speed: held at normal speed: %s", coop_scenespeed::WhyName(d.why));
         }
     }
-    if (blocked && d.why == coop_scenespeed::Why::PartnerOutside) Note("FAST FORWARD: A PARTNER IS NOT IN THIS SCENE");
     if (!inScene) blockedWhy = coop_scenespeed::Why::Off;
 
     const bool camtoolsBusy = camtools::speedTouched;
@@ -233,12 +227,7 @@ void Tick(DWORD now) {
         if (!fastRealFrom) { fastRealFrom = now ? now : 1; fastSimFrom = sim; }
         if (applied > fastMax) fastMax = applied;
         sceneWasFast = true;
-        if (showNote && now - noteAt >= kNoteEveryMs) {
-            noteAt = now;
-            char text[48];
-            std::snprintf(text, sizeof(text), "FAST FORWARD x%.3g", applied);
-            Note(text);
-        }
+        // 0.1.3.413: no overlay note any more (the user: "remove the overlay message"); the log keeps the measurement
     } else if (fastRealFrom) {
         fastRealMs += now - fastRealFrom;
         fastSimMs += sim - fastSimFrom;
@@ -271,7 +260,6 @@ void ReadSettings(const std::string& ini) {
     if (!coop_camtools::ParseBind(text, pad)) { coop_camtools::ParseBind("Y", pad); padText = "Y (the ini's value is no button name)"; }
     else padText = text;
     allInScene = GetPrivateProfileIntA("CutsceneSpeed", "AllInScene", 1, f) != 0;
-    showNote = GetPrivateProfileIntA("CutsceneSpeed", "ShowNote", 1, f) != 0;
     if (mode == coop_scenespeed::kOff) Restore("[CutsceneSpeed] Mode=0");
 }
 void Install(FILE* log, const std::string& ini) {
@@ -279,8 +267,8 @@ void Install(FILE* log, const std::string& ini) {
     unsigned char seen[sizeof(kSpeedReadBytes)]{};
     speedOk = Read(base + kSpeedReadRva, seen, sizeof(seen)) && std::memcmp(seen, kSpeedReadBytes, sizeof(kSpeedReadBytes)) == 0;
     installed = true;
-    std::fprintf(log, "scene speed: mode %d (0 off, 1 hold, 2 every cinematic), x%.2f, key %d, pad %s, all in scene %d, note %d; speed float %s\n",
-                 static_cast<int>(mode), fast, key, padText.c_str(), allInScene ? 1 : 0, showNote ? 1 : 0,
+    std::fprintf(log, "scene speed: mode %d (0 off, 1 hold, 2 every cinematic), x%.2f, key %d, pad %s, all in scene %d; speed float %s\n",
+                 static_cast<int>(mode), fast, key, padText.c_str(), allInScene ? 1 : 0,
                  speedOk ? "ok" : "MISMATCH (no fast-forward: the frame timer is not where it was)");
 }
 void WriteDiagnostics(FILE* log) {

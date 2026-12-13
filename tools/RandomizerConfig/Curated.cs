@@ -409,8 +409,6 @@ namespace DS2CoopConfig
                 "Held on a controller, it fast-forwards a cutscene: A B X Y LB RB Back Start L3 R3 Up Down Left Right, joined with + for a combination, none for no button."));
             add(B(Coop, "CutsceneSpeed", "AllInScene", 1, "Fast-forward only with everybody in the scene",
                 "Co-op: a cutscene only plays fast while every partner is in it. A partner elsewhere in the level would otherwise see the world around him run faster."));
-            add(B(Coop, "CutsceneSpeed", "ShowNote", 1, "Fast-forward note",
-                "A small FAST FORWARD note in the top left corner while a cutscene plays fast."));
             add(B(Coop, "Nameplate", "Enabled", 1, "Nameplates",
                 "Partners' and bots' names over their heads on the multiplayer maps. The campaign has none."));
             add(B(Coop, "Marks", "Enabled", 1, "Waypoints on screen",
@@ -861,7 +859,7 @@ namespace DS2CoopConfig
             add(C(Survival, "Cleanup", "MaxPickups", 40, 5, 400, "Items on the map",
                 "How many drops may lie around before the oldest fade away.")
                 .Adjust(v => v < 5 || v > 400 ? 40 : v));
-            add(B(Survival, "Hud", "BlockTutorials", 1, "Block the game's tutorials",
+            add(B(Survival, "Hud", "BlockTutorials", 0, "Block the game's tutorials",
                 "On: the game's own tutorial messages (\"Hold [Run]\" and the like) never show. The mod's boxes for waves and power-ups still do."));
             add(B(Survival, "Hud", "Enabled", 0, "Status line",
                 "Wave, enemies left and the break's countdown as one small line at the top of the screen. The status line and its appearance settings apply live."));

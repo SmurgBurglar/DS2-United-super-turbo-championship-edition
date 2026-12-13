@@ -1752,7 +1752,7 @@ void Install(FILE* log) {
 // update (0x010CE790, thiscall(message, time, parent, &offset), ret 0Ch, a state machine on +0x64
 // whose states 5 and 6 are "over") is answered with "over" before it shows anything. The mod's own
 // boxes (tbox) spawn their effect directly and are not tutorial messages.
-bool blockTutorials = true;
+bool blockTutorials = false;
 safetyhook::InlineHook tutorialHook;
 volatile LONG tutorialsBlocked = 0;
 void __fastcall OnTutorialUpdate(void* message, void*, uint32_t time, uint32_t parent, void* offset) {
@@ -1841,7 +1841,7 @@ void Install(FILE* log, const std::string& ini) {
     skcolor::Install(log, file);   // 0.1.3.238: [Buffs] SuperKinesisRed
     cystmine::Install(ini);   // 0.1.3.240: the cyst mine probe (DS2CystMine.txt)
     bot::EnsureTkAttack(log);   // Super Kinesis's grab after a kill aims at the body (superk::RegrabAim)
-    blockTutorials = GetPrivateProfileIntA("Hud", "BlockTutorials", 1, ini.c_str()) != 0;
+    blockTutorials = GetPrivateProfileIntA("Hud", "BlockTutorials", 0, ini.c_str()) != 0;
     if (blockTutorials) {
         // push ebp / push esi / mov esi,ecx / mov eax,[esi+64h] / mov ebp,[esi+0Ch]
         static const unsigned char kTutorialHead[] = {0x55, 0x56, 0x8B, 0xF1, 0x8B, 0x46, 0x64, 0x8B, 0x6E, 0x0C};
