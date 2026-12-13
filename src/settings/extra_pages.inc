@@ -546,7 +546,7 @@ char gameIds[kExtraSlots][17]{};   // the id of the game on each row shown (kept
 char gameMoreLabel[40] = "";
 int gamesShown = 0, gamesListed = 0;
 constexpr DWORD kGamesRefreshMs = 15000;
-volatile LONG gamePageOpens = 0, gameJoins = 0, gameRebuilds = 0, busyPauses = 0;   // busyPauses: 0.1.3.408
+volatile LONG gamePageOpens = 0, gameJoins = 0, gameRebuilds = 0, busyPauses = 0, gameLost = 0;   // busyPauses: 0.1.3.408, gameLost: 0.1.3.411
 bool busySeen = false;
 
 // --- Pages -----------------------------------------------------------------------------------
@@ -1226,9 +1226,18 @@ bool GamesTick(DWORD now, int& selection, bool select, bool roll) {
     }
     if (now - askedAt >= kGamesRefreshMs) { askedAt = now; browser::MenuRefresh("online games page, every 15 s"); }
     const LONG g = browser::MenuGeneration();
+    bool moved = false;
     if (g != generation) {   // a new list: rebuild first, then the press goes to the row now under the cursor
         generation = g;
+        // 0.1.3.411: unless the cursor was on a game that has left: KeepGame then puts it on the
+        // game that took its row, and the press would join that one
+        char before[17] = "";
+        if (selection >= 0 && selection < itemCount && items[selection].kind == Kind::Game && items[selection].arg >= 0 && items[selection].arg < kExtraSlots)
+            std::snprintf(before, sizeof(before), "%s", gameIds[items[selection].arg]);
         selection = RebuildGames(selection);
+        const char* after = selection >= 0 && selection < itemCount && items[selection].kind == Kind::Game && items[selection].arg >= 0 && items[selection].arg < kExtraSlots
+                                ? gameIds[items[selection].arg] : "";
+        moved = coop_browser_menu::GameMoved(before, after);
     }
     if (now - drawnAt >= 1000) { drawnAt = now; RedrawSlot(0); }
     using coop_browser_menu::RowKind;
@@ -1242,7 +1251,12 @@ bool GamesTick(DWORD now, int& selection, bool select, bool roll) {
         default: break;
         }
     const bool fresh = pageOpenedAt && now - pageOpenedAt < 300;   // the press that opened the page
-    switch (coop_browser_menu::Decide(false, fresh, select, roll, row)) {   // busy: ExtraTick already returned
+    switch (coop_browser_menu::Decide(false, fresh, select, roll, row, moved)) {   // busy: ExtraTick already returned
+    case coop_browser_menu::PagePress::Lost:   // 0.1.3.411
+        InterlockedIncrement(&gameLost);
+        browser::MenuLost();
+        RedrawSlot(0);
+        return true;
     case coop_browser_menu::PagePress::Refresh:
         askedAt = now;
         browser::MenuRefresh(roll ? "X on the online games page" : "Enter / A on Refresh");

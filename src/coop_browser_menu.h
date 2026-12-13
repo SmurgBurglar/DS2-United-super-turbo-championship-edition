@@ -117,16 +117,21 @@ inline void TopValue(const ListState& st, char* out, size_t size) {
 //         does nothing with them (0.1.3.408: Enter used to start the same join again and empty
 //         the password box);
 //  fresh: the press that opened the page (the Extra page's own 300 ms guard handles it).
+//  moved: 0.1.3.411: a new list came in the same tick and the game the cursor was on is not the
+//         one under it now (it left the list): Enter / A is dropped, so it never joins a game the
+//         player did not pick. X still refreshes.
 enum class RowKind { Refresh, Game, Code, More, Other };
 enum class PagePress {
     Ignore,     // the page and the Extra page leave the press alone
     Pass,       // not the page's: the Extra page's own handling
     Refresh, Join, JoinCode, OpenPanel,
+    Lost,       // 0.1.3.411: Enter / A on a game that just left the list: dropped, and the page says so
 };
-inline PagePress Decide(bool busy, bool fresh, bool select, bool roll, RowKind row) {
+inline PagePress Decide(bool busy, bool fresh, bool select, bool roll, RowKind row, bool moved = false) {
     if (busy) return PagePress::Ignore;
     if (fresh || (!select && !roll)) return PagePress::Pass;
     if (roll) return PagePress::Refresh;
+    if (moved) return PagePress::Lost;
     switch (row) {
     case RowKind::Refresh: return PagePress::Refresh;
     case RowKind::Game: return PagePress::Join;
@@ -134,6 +139,14 @@ inline PagePress Decide(bool busy, bool fresh, bool select, bool roll, RowKind r
     case RowKind::More: return PagePress::OpenPanel;
     default: return PagePress::Pass;
     }
+}
+
+// 0.1.3.411: after a new list, did the cursor leave the game it was on? `before` is the id of the
+// game under it before the list came ("" when it was on another row), `after` the id under it now
+// ("" when it is on another row). Only a game the cursor was on can be lost.
+inline bool GameMoved(const char* before, const char* after) {
+    if (!before || !before[0]) return false;
+    return !after || std::strcmp(before, after) != 0;
 }
 
 // After a new list: the row of the game with `id` among the `shown` ids, else `fallback` cut to

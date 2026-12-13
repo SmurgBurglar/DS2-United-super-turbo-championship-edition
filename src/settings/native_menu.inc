@@ -10,6 +10,7 @@ namespace browser {
 bool MenuAvailable(); LONG MenuGeneration(); int MenuCount(); const coop_browser::Server* MenuServer(int i); const char* MenuBuild();
 void MenuRefresh(const char* why); void MenuState(coop_browser_menu::ListState& st, DWORD now); void MenuJoin(int index); void MenuJoinCode(); void MenuOpenPanel();
 bool MenuBusy();   // 0.1.3.408
+void MenuLost();   // 0.1.3.411
 }
 namespace native_settings {
 #include "options.inc"

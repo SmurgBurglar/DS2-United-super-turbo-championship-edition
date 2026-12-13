@@ -1,5 +1,5 @@
 // Dead Space 2 United by Richard Hafer.
-// 0.1.3.407 / 0.1.3.408: the Online Games page's text (src/coop_browser_menu.h) and the game type /
+// 0.1.3.407 / 0.1.3.408 / 0.1.3.411: the Online Games page's text (src/coop_browser_menu.h) and the game type /
 // difficulty fields of the listing, registration and heartbeat (src/coop_browser.h).
 //   coop_browser_menu_tests                 the checks below
 //   coop_browser_menu_tests --bodies        prints a registration and a heartbeat body, one a line
@@ -16,7 +16,7 @@
 using namespace coop_browser;
 using namespace coop_browser_menu;
 
-static const char kOurs[] = "DS2 United 0.1.3.408 #0011223344556677";
+static const char kOurs[] = "DS2 United 0.1.3.411 #0011223344556677";
 
 static Server Game(const char* name, int players, int max, bool locked, const char* mode, const char* difficulty, const char* build = kOurs) {
     Server s;
@@ -212,6 +212,42 @@ static void Presses() {
     assert(Decide(true, false, false, false, RowKind::Other) == PagePress::Ignore);
 }
 
+// 0.1.3.411: Enter on a game in the tick a new list arrives. The page is rebuilt first and the
+// cursor kept on the same game by its id; when that game has left the list, KeepGame puts the
+// cursor on the game that took its row, and the press must not join that one.
+static void LostGame() {
+    // what GamesTick does: the id under the cursor before and after the rebuild, then Decide
+    auto press = [](const char (*before)[17], int row, const char (*now)[17], int shown, bool select, bool roll) {
+        const char* was = before[row];
+        const int at = KeepGame(now, shown, was, row);
+        const char* under = at >= 0 ? now[at] : "";
+        return Decide(false, false, select, roll, at >= 0 ? RowKind::Game : RowKind::Refresh, GameMoved(was, under));
+    };
+    const char before[3][17] = {"aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb", "cccccccccccccccc"};
+    // B left: the cursor lands on C, which took B's row: Enter joins nothing
+    const char gone[2][17] = {"aaaaaaaaaaaaaaaa", "cccccccccccccccc"};
+    assert(press(before, 1, gone, 2, true, false) == PagePress::Lost);
+    // B moved up a row but is still listed: the cursor follows it and Enter joins it
+    const char moved[3][17] = {"bbbbbbbbbbbbbbbb", "aaaaaaaaaaaaaaaa", "cccccccccccccccc"};
+    assert(press(before, 1, moved, 3, true, false) == PagePress::Join);
+    // the list is empty now: the cursor is on Refresh, and Enter there does not refresh either
+    assert(press(before, 1, moved, 0, true, false) == PagePress::Lost);
+    // X still refreshes, and no press is no press
+    assert(press(before, 1, gone, 2, false, true) == PagePress::Refresh);
+    assert(press(before, 1, gone, 2, false, false) == PagePress::Pass);
+    // the box has the keys: still Ignore before anything else
+    assert(Decide(true, false, true, false, RowKind::Game, true) == PagePress::Ignore);
+
+    assert(!GameMoved("", "aaaaaaaaaaaaaaaa"));                   // the cursor was not on a game
+    assert(!GameMoved(nullptr, ""));
+    assert(!GameMoved("aaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaa"));
+    assert(GameMoved("aaaaaaaaaaaaaaaa", "cccccccccccccccc"));
+    assert(GameMoved("aaaaaaaaaaaaaaaa", ""));                     // now on Refresh or Back
+    assert(GameMoved("aaaaaaaaaaaaaaaa", nullptr));
+    // a press with no list change is as before
+    assert(Decide(false, false, true, false, RowKind::Game) == PagePress::Join);
+}
+
 static int CheckListing(const char* path) {
     std::ifstream in(path, std::ios::binary);
     std::stringstream ss;
@@ -254,6 +290,7 @@ int main(int argc, char** argv) {
     Rows();
     Wire();
     Presses();
+    LostGame();
     std::printf("coop_browser_menu_tests: all passed\n");
     return 0;
 }

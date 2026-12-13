@@ -1107,6 +1107,9 @@ void MenuStatus(uint8_t kind, const char* text) {
 // 0.1.3.408: the overlay panel, a field being typed in, or the lobby-screen browser has the keys,
 // so the Extra page leaves them alone (Enter there submits a password or an invite code).
 bool MenuBusy() { return open || editing != Field::None || nativelobby::Browsing(); }
+// 0.1.3.411: Enter / A came as a new list took the game under the cursor away: nothing is joined
+// (the cursor now sits on another game), and the top row says why.
+void MenuLost() { MenuStatus(coop_shop::kStatusBad, "That game just left the list: pick again"); }
 void MenuJoin(int index) {
     const coop_browser::Server* s = MenuServer(index);
     if (!installed) return;
