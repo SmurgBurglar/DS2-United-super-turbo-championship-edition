@@ -5755,74 +5755,107 @@ void SafeTick(DWORD now) {
 // in the VFX manager's table by the first 16 bytes of its buffer (the packed name, as the .vfb file
 // starts: "plyhurt_shockchd"). Logged: "script fx: ...". This machine only (a test).
 namespace scriptfx {
-bool on = false;
-constexpr DWORD kEveryMs = 2000;
-const uint8_t kKey[16] = {'p', 'l', 'y', 'h', 'u', 'r', 't', '_', 's', 'h', 'o', 'c', 'k', 'c', 'h', 'd'};
+// 0.1.3.432 (the user: only his left hand showed the arcs, "can effect 10 be used instead?", "could
+// the effect be duplicated and modified separately?"): effect 10 of the effect test is stasis_body
+// (9E70B9F2-249DA0F5), the stasis shell over the whole body: one 'rcs.' record whose 16-byte
+// texture slot is empty (the death screen's names vignette_fade01 there) and whose colour is the
+// stasis blue. research\dsmod\unitology-script\build_shell_test.py adds four copies under ids of
+// their own (stock stasis_body untouched) and a 256x256 texture of Unitology letters, ds2u_script01:
+//  a a plain copy (does a copy load and play?), b its texture slot litng1 (the letters strip),
+//  c the slot ds2u_script01, d the slot ds2u_script01 and the colour white.
+// The row steps: 1 stock stasis_body, 2-5 the copies a-d, 6 the electrocution (0.1.3.431), off.
+// Each step stops what played, holds the new effect back kLeadMs while the overlay's texture probe
+// watches without it (window A), then plays it on this Isaac (bone 0xFFFF) every kEveryMs, up to
+// 4 at once; the probe's window B sees it: "shell probe: ..." lists what was bound only (or far
+// more often) with it on, with its first bytes, to find the texture the shell draws with.
+// Each step logs whether its effect is loaded ("script fx: ...").
+int mode = 0;
+constexpr int kModes = 6;
+constexpr DWORD kEveryMs = 2000, kLeadMs = 1500;
+struct Fx { const char* name; uint32_t g0, g3; };
+const Fx kFx[kModes + 1] = {{"off", 0, 0},
+                            {"stock stasis_body (effect 10)", 0x9E70B9F2u, 0x249DA0F5u},
+                            {"copy a (plain)", 0xD5D20001u, 0x5C21D001u},
+                            {"copy b (slot litng1)", 0xD5D20002u, 0x5C21D002u},
+                            {"copy c (slot ds2u_script01)", 0xD5D20003u, 0x5C21D003u},
+                            {"copy d (slot ds2u_script01, white)", 0xD5D20004u, 0x5C21D004u},
+                            {"electrocution (plyhurt_shockchd)", 0, 0}};
+const uint8_t kShockKey[16] = {'p', 'l', 'y', 'h', 'u', 'r', 't', '_', 's', 'h', 'o', 'c', 'k', 'c', 'h', 'd'};
 uint32_t guid[4]{};
-bool have = false;
 limbglow::Glow fx[4]{};
 int next = 0;
-DWORD lastAt = 0;
+DWORD playAt = 0;
 volatile LONG plays = 0, fails = 0;
-__declspec(noinline) bool Find() {
+// the effect in the VFX manager's table: by its id, or (key) by the first 16 bytes of its buffer
+__declspec(noinline) bool Find(const uint32_t* want, const uint8_t* key, uint32_t* out, char* name) {
     uint32_t mgr = 0, table = 0, n = 0;
     if (!Read(base + fxcolor::kVfxManagerRva, &mgr, 4) || !mgr || !Read(mgr, &table, 4) || !table || !Read(mgr + 4, &n, 4) || !n || n > (1u << 20)) return false;
-    unsigned effects = 0;
-    for (uint32_t b = 0; b < n && !have; ++b) {
+    for (uint32_t b = 0; b < n; ++b) {
         uint32_t node = 0;
         if (!Read(table + b * 4, &node, 4)) break;
-        for (unsigned guard = 0; node && guard < 256 && !have; ++guard) {
+        for (unsigned guard = 0; node && guard < 256; ++guard) {
             uint32_t data = 0, gp = 0, g[4]{};
-            uint8_t key[16]{};
-            if (Read(node, &data, 4) && data && Read(data, key, 16)) {
-                ++effects;
-                if (!std::memcmp(key, kKey, 16) && Read(data + 0x10, &gp, 4) && gp && Read(gp, g, 16)) {
-                    std::memcpy(guid, g, 16);
-                    have = true;
-                }
+            uint8_t k[16]{};
+            if (Read(node, &data, 4) && data && Read(data, k, 16) && Read(data + 0x10, &gp, 4) && gp && Read(gp, g, 16) &&
+                (key ? !std::memcmp(k, key, 16) : (g[0] == want[0] && g[3] == want[3]))) {
+                std::memcpy(out, g, 16);
+                for (int i = 0; i < 16; ++i) name[i] = (k[i] >= 32 && k[i] < 127) ? static_cast<char>(k[i]) : (k[i] ? '?' : 0);
+                name[16] = 0;
+                return true;
             }
             if (!Read(node + 4, &node, 4)) break;
         }
     }
-    if (have) gate::Event("script fx: plyhurt_shockchd is %08X-%08X-%08X-%08X (%u effects looked at)", guid[0], guid[1], guid[2], guid[3], effects);
-    else gate::Event("script fx: plyhurt_shockchd is NOT loaded (%u effects looked at)", effects);
-    return have;
+    return false;
 }
 void StopAll() {
     for (limbglow::Glow& g : fx) if (g.slot) limbglow::Stop(g);
     for (limbglow::Glow& g : fx) g = limbglow::Glow{};
 }
 const char* Toggle(char* out, size_t size) {
-    on = !on;
-    if (!on) {
-        StopAll();
+    StopAll();
+    mode = mode >= kModes ? 0 : mode + 1;
+    if (!mode) {
         gate::Event("script fx: off (%ld played, %ld failed)", plays, fails);
         std::snprintf(out, size, "Unitology script test off");
         return out;
     }
-    have = false;
-    __try { Find(); } __except (EXCEPTION_EXECUTE_HANDLER) { have = false; }
-    if (!have) { on = false; std::snprintf(out, size, "The electrocution effect is not loaded (see the log)"); return out; }
-    lastAt = 0;
-    std::snprintf(out, size, "Unitology script on Isaac every %lu s", static_cast<unsigned long>(kEveryMs / 1000));
+    // a step whose effect is not loaded is skipped (logged)
+    for (; mode && mode <= kModes; mode = mode >= kModes ? 0 : mode + 1) {
+        const Fx& f = kFx[mode];
+        const uint32_t want[4] = {f.g0, f.g0, f.g0, f.g3};
+        char name[17] = "";
+        bool found = false;
+        __try { found = Find(f.g0 ? want : nullptr, f.g0 ? nullptr : kShockKey, guid, name); } __except (EXCEPTION_EXECUTE_HANDLER) { found = false; }
+        gate::Event("script fx: step %d, %s: %s%s (%08X-%08X)", mode, f.name, found ? "loaded as " : "NOT loaded", found ? name : "", f.g0 ? f.g0 : guid[0], f.g0 ? f.g3 : guid[3]);
+        if (found) break;
+        if (mode >= kModes) { mode = 0; break; }
+    }
+    if (!mode) { std::snprintf(out, size, "Unitology script test off (effects not loaded: see the log)"); return out; }
+    playAt = GetTickCount() + kLeadMs;
+    overlay::buttonswap::AskShell(mode);
+    std::snprintf(out, size, "Script test %d: %s", mode, kFx[mode].name);
     return out;
 }
-const char* State() { return on ? "ON" : "OFF"; }
+const char* State() {   // the row's right column (23 characters)
+    static const char* const kShort[kModes + 1] = {"OFF", "1 STOCK SHELL", "2 COPY A", "3 COPY B LITNG1", "4 COPY C SCRIPT", "5 COPY D WHITE", "6 ELECTROCUTION"};
+    return kShort[mode >= 0 && mode <= kModes ? mode : 0];
+}
 void Tick(DWORD now) {
-    if (!on) return;
+    if (!mode) return;
     const uint32_t me = LocalCampaignPlayer();
-    if (!me) { StopAll(); on = false; gate::Event("script fx: no Isaac (the level stopped): off"); return; }
-    if (lastAt && now - lastAt < kEveryMs) return;
-    lastAt = now;
+    if (!me) { StopAll(); mode = 0; gate::Event("script fx: no Isaac (the level stopped): off"); return; }
+    if (static_cast<LONG>(now - playAt) < 0) return;
+    playAt = now + kEveryMs;
     limbglow::Glow& g = fx[next];
     next = (next + 1) % 4;
     if (g.slot) limbglow::Stop(g);
     const bool ok = limbbomb::FxOn(g, me, 0xFFFFu, guid);
     const LONG n = InterlockedIncrement(ok ? &plays : &fails);
-    if (n <= 5 || (n % 50) == 0) gate::Event("script fx: played on Isaac %08X: %s (slot %08X; %ld played, %ld failed)", me, ok ? "ok" : "FAILED", g.slot, plays, fails);
+    if (n <= 8 || (n % 50) == 0) gate::Event("script fx: step %d played on Isaac %08X: %s (slot %08X; %ld played, %ld failed)", mode, me, ok ? "ok" : "FAILED", g.slot, plays, fails);
 }
 void SafeTick(DWORD now) {
-    __try { Tick(now); } __except (EXCEPTION_EXECUTE_HANDLER) { on = false; gate::Event("script fx: a fault: off"); }
+    __try { Tick(now); } __except (EXCEPTION_EXECUTE_HANDLER) { mode = 0; gate::Event("script fx: a fault: off"); }
 }
 }  // namespace scriptfx
 // 0.1.3.386 (the user: "add a blue glowing spot to enemys effected by the twitchy curse that when

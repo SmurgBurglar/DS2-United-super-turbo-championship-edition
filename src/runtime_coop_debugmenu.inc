@@ -1582,7 +1582,7 @@ void RowText(int row, uint32_t player, coop_shop::Row& r, char* detail, size_t d
         std::snprintf(r.label, sizeof(r.label), "%s", "Unitology script on Isaac (test)");
         std::snprintf(r.right, sizeof(r.right), "%s", buffs::scriptfx::State());
         if (!player) r.style = coop_shop::kRowUnavailable;
-        std::snprintf(detail, detailSize, "%s", "Plays the electrocution effect on Isaac every 2 s; its arcs are Unitology letters with research\\dsmod\\unitology-script installed");
+        std::snprintf(detail, detailSize, "%s", "Each press: the next effect on Isaac every 2 s (stock stasis shell, its copies a-d, electrocution), then off; the log gets its textures");
         return;
     }
     if (row == kSpawnEditorRow) {   // 0.1.3.409

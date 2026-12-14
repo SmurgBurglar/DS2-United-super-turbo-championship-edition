@@ -2425,27 +2425,43 @@ void* SlotOf(uint32_t device) {
         return nullptr;
     }
 }
+// 0.1.3.432: the Unitology script test's shell probe (shell::Ask, below) hooks it too
+volatile LONG shellAsked = 0;   // game thread: the shell test's mode to probe (0 none)
+int shellMode = 0;              // render thread: the mode the windows run for (0: the grab icon)
 void Install(uint32_t device) {
-    if (tried || !probeWanted || !device) return;
+    if (tried || (!probeWanted && !InterlockedCompareExchange(&shellAsked, 0, 0)) || !device) return;
     tried = true;
     void* fn = SlotOf(device);
     if (fn) hook = safetyhook::create_inline(fn, reinterpret_cast<void*>(OnSetTexture));
-    gate::Event("grab icon probe: SetTexture (%08X) %s", static_cast<unsigned>(reinterpret_cast<uintptr_t>(fn)), hook ? "watched during the first 3 grabs" : "NOT hooked");
+    gate::Event("texture probe: SetTexture (%08X) %s", static_cast<unsigned>(reinterpret_cast<uintptr_t>(fn)), hook ? "hooked (grab icon: the first 3 grabs; shell test: each of its effects)" : "NOT hooked");
 }
 // render thread: a grab asked for a picture (face != 0)
-void Start(DWORD now) {
-    if (!hook || probes >= 3 || phase) return;
-    ++probes;
+void Clear() {
     AcquireSRWLockExclusive(&lock);
     std::memset(table, 0, sizeof(table));
     used = 0;
     calls = 0;
     ReleaseSRWLockExclusive(&lock);
+}
+void Start(DWORD now) {
+    if (!hook || !probeWanted || probes >= 3 || phase) return;
+    ++probes;
+    shellMode = 0;
+    Clear();
+    phaseEnds = now + 1500;
+    InterlockedExchange(&phase, 1);
+}
+// 0.1.3.432: the shell test: window A without the effect (the game thread holds it back
+// shell::kLeadMs), window B with it; what is bound only in B, or far more in B, is the effect's
+void StartShell(DWORD now, int mode) {
+    if (!hook || phase) return;
+    shellMode = mode;
+    Clear();
     phaseEnds = now + 1500;
     InterlockedExchange(&phase, 1);
 }
 void Describe(const Seen& s, bool button, const char* what) {
-    char desc[160] = "unread";
+    char desc[160] = "unread", bytes[80] = "";
     __try {
         void* tex = reinterpret_cast<void*>(s.p);
         const uint32_t type = VCall<uint32_t>(tex, 10);
@@ -2458,13 +2474,21 @@ void Describe(const Seen& s, bool button, const char* what) {
                 else std::snprintf(fmt, sizeof(fmt), "%u", d.format);
                 std::snprintf(desc, sizeof(desc), "%ux%u %s, %u level(s), pool %u, usage %X%s", d.width, d.height, fmt, levels, d.pool, d.usage,
                               (d.usage & 1) ? " (render target)" : "");
+                // 0.1.3.432: its first 24 bytes (read-only lock; a managed texture's copy), to find its file
+                LockedRect r{};
+                if (shellMode && d.pool == 1 && VCall<HRESULT>(tex, kTextureLockRect, 0u, &r, static_cast<const RECT*>(nullptr), 0x10ul) == 0 && r.bits) {
+                    const unsigned char* b = static_cast<const unsigned char*>(r.bits);
+                    size_t at = std::snprintf(bytes, sizeof(bytes), ", data");
+                    for (int i = 0; i < 24 && at + 4 < sizeof(bytes); ++i) at += std::snprintf(bytes + at, sizeof(bytes) - at, " %02X", b[i]);
+                    VCall<HRESULT>(tex, kTextureUnlockRect, 0u);
+                }
             }
         } else std::snprintf(desc, sizeof(desc), "resource type %u (not a 2D texture)", type);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         std::snprintf(desc, sizeof(desc), "fault reading it");
     }
-    gate::Event("grab icon probe:   %s %08X bound %u times in A, %u in B, stages %X: %s%s", what, static_cast<unsigned>(s.p), s.a, s.b, s.stages, desc,
-                button ? " - THE BUTTON TEXTURE" : "");
+    gate::Event("%s:   %s %08X bound %u times in A, %u in B, stages %X: %s%s%s", shellMode ? "shell probe" : "grab icon probe", what, static_cast<unsigned>(s.p), s.a, s.b,
+                s.stages, desc, bytes, button ? " - THE BUTTON TEXTURE" : "");
 }
 // render thread, every frame
 void Tick(DWORD now, const std::vector<uintptr_t>& buttons) {
@@ -2479,6 +2503,17 @@ void Tick(DWORD now, const std::vector<uintptr_t>& buttons) {
     ReleaseSRWLockExclusive(&lock);
     int onlyA = 0;
     for (const Seen& s : all) onlyA += s.a && !s.b;
+    if (shellMode) {   // 0.1.3.432: the effect is on in B
+        int onlyB = 0, moreB = 0;
+        for (const Seen& s : all) { onlyB += s.b && !s.a; moreB += s.a && s.b >= 2 * s.a + 20; }
+        gate::Event("shell probe: mode %d: %ld SetTexture calls, %d textures; %d bound only with the effect on, %d far more often with it:", shellMode, n,
+                    static_cast<int>(all.size()), onlyB, moreB);
+        int listed = 0;
+        for (const Seen& s : all)
+            if (listed < 24 && ((s.b && !s.a) || (s.a && s.b >= 2 * s.a + 20))) { Describe(s, false, s.a ? "more-B" : "only-B"); ++listed; }
+        shellMode = 0;
+        return;
+    }
     gate::Event("grab icon probe: grab %d: %ld SetTexture calls, %d textures, %d bound only while the icon was up:", probes, n, static_cast<int>(all.size()), onlyA);
     int listed = 0;
     for (const Seen& s : all) {
@@ -2494,6 +2529,7 @@ void Tick(DWORD now, const std::vector<uintptr_t>& buttons) {
 }
 }  // namespace iconprobe
 
+void AskShell(int mode) { InterlockedExchange(&iconprobe::shellAsked, mode); }   // 0.1.3.432: game thread
 void AskFace(int slot) {
     const LONG was = InterlockedExchange(&faceWanted, slot);
     InterlockedExchange(&faceAskedAt, static_cast<LONG>(GetTickCount()));
@@ -2510,6 +2546,11 @@ void AskFace(int slot) {
 struct Perf { DWORD since = 0; LONG frames = 0; double workMs = 0, worstMs = 0, addMs = 0; int lines = 0; } perf;
 void TickBody(uint32_t device);
 void Tick(uint32_t device) {
+    if (const LONG m = InterlockedCompareExchange(&iconprobe::shellAsked, 0, 0)) {   // 0.1.3.432
+        iconprobe::Install(device);
+        if (!iconprobe::phase) { InterlockedCompareExchange(&iconprobe::shellAsked, 0, m); iconprobe::StartShell(GetTickCount(), static_cast<int>(m)); }
+    }
+    if (!loaded || !usable || !device) iconprobe::Tick(GetTickCount(), std::vector<uintptr_t>{});   // else TickBody runs it
     LARGE_INTEGER a{}, b{};
     QueryPerformanceCounter(&a);
     TickBody(device);
