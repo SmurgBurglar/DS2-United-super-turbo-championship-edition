@@ -1044,6 +1044,8 @@ bool __cdecl OnInputFilter() {
     padtrace::Step("the Detonator", pt);
     if (rivetShotgunPad) rivetShotgunPad();   // Rivet Gun: aimed alt fire charges a shotgun blast (runtime_rivet_shotgun.inc)
     padtrace::Step("the Rivet shotgun", pt);
+    if (ds3SpecialPad) ds3SpecialPad();   // DS3 weapons: the trigger fires their shot, not the donor gun (runtime_ds3_weapons_pad.inc)
+    padtrace::Step("the DS3 weapons", pt);
     player_controls::QuickTurnInput();
     padtrace::Step("Quick Turn", pt);
     padtrace::Record(ptRaw, pt);

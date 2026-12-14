@@ -2545,6 +2545,7 @@ namespace rivet { void PadTick(); }   // runtime_coop_rivet.inc: Rivet Gun full-
 void (*detonatorPad)() = nullptr;   // runtime_detonator_mines.inc: Detonator alt fire as a primary press (set by its Install)
 volatile LONG padFrame = 0;   // coop_plugin.cpp OnFrameTick: one per frame. The input filter runs several times a frame and
                               // sees our own pad writes after the first, so the pad hooks act once per frame on it.
+void (*ds3SpecialPad)() = nullptr;   // runtime_ds3_weapons_pad.inc: the trigger fires the DS3 weapons (set by the shop Install)
 void (*rivetShotgunPad)() = nullptr;   // runtime_rivet_shotgun.inc: Rivet Gun charged alt fire (set by its Install)
 namespace player_controls { void QuickTurnInput(); }
 #include "runtime_coop_cutscene.inc"

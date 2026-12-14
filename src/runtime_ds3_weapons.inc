@@ -47,6 +47,7 @@ Inbox inbox[16]{};
 SRWLOCK netLock=SRWLOCK_INIT;
 coop_ds3::State timers[16]{};
 uint32_t shotSerial=0;
+volatile LONG padShots=0;   // trigger presses from the input filter (runtime_ds3_weapons_pad.inc)
 bool Receive(const void* bytes, int size, uint32_t machine, uint32_t token, bool fromHost, DWORD now) {
     if (!available || size!=sizeof(Wire)) return false;
     Wire p{};
@@ -224,7 +225,8 @@ void Tick(uint32_t player, uint32_t sim, bool play, bool world) {
     static uint32_t oldSim=0,owner=0;
     const bool advanced=sim && sim!=oldSim;
     oldSim=sim;
-    const bool trigger=fire.Pressed((GetAsyncKeyState('K') & 0x8000)!=0);
+    const bool key=fire.Pressed((GetAsyncKeyState('K') & 0x8000)!=0);
+    const bool trigger=(InterlockedExchange(&padShots,0)!=0) || key;
     if (!inLevel || (player && player!=owner)) {
         state={};
         view={};
