@@ -137,6 +137,13 @@ volatile LONG globalRedirecting = 0, globalOpens = 0, globalRedirects = 0;
 // The loading screens (loading_screen\loading_screen_global.str, DS2DAT6/7/8), the same way.
 char loadingPath[] = "randomizer\\ds2coop_loading_screen.str";
 volatile LONG loadingRedirecting = 0, loadingOpens = 0, loadingRedirects = 0;
+// 0.1.3.419 ([Menu] TextAssets): the game's fonts (text_assets\text_assets_global.str, DS2DAT0,
+// opened about 2 s after start) from tools/build_text_assets.py: the button font with PS4 prompts
+// and a sixth font, ds2u_unitology (Unitology letters, the curse icons at U+E000). Its .toc is
+// read the same way, with the stream's content size raised by what the copy adds.
+char textPath[] = "randomizer\\ds2coop_text_assets.str";
+char textTocPath[] = "randomizer\\ds2coop_text_assets.toc";
+volatile LONG textRedirecting = 0, textOpens = 0, textRedirects = 0, textTocOpens = 0, textTocRedirects = 0;
 // The MP screens (global_mp_assets\global_mp_assets.str, DS2DAT9): the online pause menu with
 // its timer and objective list, scoring, spectator, vent pick (user, 16.10.: it stayed blue).
 // The archive key is the sdbm of exactly this path; other opens naming global_mp_assets are
@@ -256,10 +263,123 @@ void Note(const char* path, bool frontend, bool redirected, uint32_t caller) {
     }
     InterlockedExchange(&noteReady[i], 1);
 }
+// 0.1.3.419: does the game take a font it never shipped? Once, a minute after start, every
+// committed private page is searched for FFN tables ('TNOF', version 7, glyph table at 0x454)
+// and each one found is logged: its name, glyph count and how many words of its code page
+// arrays are set. The file leaves those arrays zero; if the stock fonts' are filled in memory
+// and ds2u_unitology's are too, the game read the sixth font the way it reads its own.
+namespace textfonts {
+constexpr uint32_t kMagic = 0x464F4E54u;   // 'TNOF'
+constexpr int kMaxHits = 24;
+struct Hit { uint32_t at, size, table0, pagesFilled, pageWords; uint16_t glyphs, pages; char name[33]; };
+Hit hits[kMaxHits];
+volatile LONG hitCount = 0, regions = 0, faults = 0, state = 0;   // state: 0 waiting, 1 scanning, 2 done, 3 logged
+DWORD scanMs = 0;
+void Consider(uintptr_t at, uintptr_t end) {
+    const uint8_t* b = reinterpret_cast<const uint8_t*>(at);
+    if (end - at < 0x454) return;
+    uint32_t size = 0, offset = 0;
+    uint16_t version = 0, glyphs = 0;
+    std::memcpy(&size, b + 4, 4);
+    std::memcpy(&version, b + 8, 2);
+    std::memcpy(&glyphs, b + 10, 2);
+    std::memcpy(&offset, b + 12, 4);
+    if (version != 7 || offset != 0x454 || !glyphs || glyphs > 4096 || size < 0x454u + glyphs * 24u || size > 0x100000 || size > end - at) return;
+    Hit h{};
+    for (int i = 0; i < 32; ++i) {
+        const char c = static_cast<char>(b[0x20 + i]);
+        if (!c) break;
+        if (c < 0x20 || c > 0x7E) return;
+        h.name[i] = c;
+    }
+    if (!h.name[0]) return;
+    h.at = static_cast<uint32_t>(at);
+    h.size = size;
+    h.glyphs = glyphs;
+    std::memcpy(&h.table0, b + 0x40, 4);
+    for (int page = 1; page < 256; ++page) {
+        uint32_t entry = 0;
+        std::memcpy(&entry, b + 0x40 + 4 * page, 4);
+        if (!entry) continue;
+        ++h.pages;
+        // the file's form: an offset into the region after the glyphs; anything else is logged as table0
+        if (h.table0 != 0x454u + glyphs * 24u || entry + 0x400u > size - h.table0) continue;
+        const uint8_t* arr = b + h.table0 + entry;
+        for (int k = 0; k < 256; ++k) {
+            uint32_t w = 0;
+            std::memcpy(&w, arr + 4 * k, 4);
+            if (w) ++h.pagesFilled;
+        }
+        h.pageWords += 256;
+    }
+    const LONG i = InterlockedIncrement(&hitCount) - 1;
+    if (i < kMaxHits) hits[i] = h;
+}
+void ScanRegion(uintptr_t start, size_t size) {
+    __try {
+        const uint32_t* w = reinterpret_cast<const uint32_t*>(start);
+        const size_t n = size / 4;
+        for (size_t i = 0; i < n && InterlockedCompareExchange(&hitCount, 0, 0) < kMaxHits; ++i)
+            if (w[i] == kMagic) Consider(start + i * 4, start + size);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        InterlockedIncrement(&faults);
+    }
+}
+DWORD WINAPI Scan(LPVOID) {
+    const DWORD t0 = GetTickCount();
+    SYSTEM_INFO si{};
+    GetSystemInfo(&si);
+    uintptr_t at = reinterpret_cast<uintptr_t>(si.lpMinimumApplicationAddress);
+    const uintptr_t end = reinterpret_cast<uintptr_t>(si.lpMaximumApplicationAddress);
+    MEMORY_BASIC_INFORMATION mbi{};
+    while (at < end && VirtualQuery(reinterpret_cast<void*>(at), &mbi, sizeof(mbi)) == sizeof(mbi)) {
+        const uintptr_t rb = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+        const DWORD p = mbi.Protect & 0xFF;
+        const bool readable = mbi.State == MEM_COMMIT && !(mbi.Protect & PAGE_GUARD) && mbi.Type != MEM_IMAGE &&
+                              (p == PAGE_READWRITE || p == PAGE_READONLY || p == PAGE_WRITECOPY || p == PAGE_EXECUTE_READWRITE || p == PAGE_EXECUTE_READ);
+        if (readable) {
+            InterlockedIncrement(&regions);
+            ScanRegion(rb, mbi.RegionSize);
+        }
+        if (!mbi.RegionSize || rb + mbi.RegionSize <= at) break;
+        at = rb + mbi.RegionSize;
+    }
+    scanMs = GetTickCount() - t0;
+    InterlockedExchange(&state, 2);
+    return 0;
+}
+void WriteDiagnostics(FILE* log, DWORD sinceStart, LONG redirected) {
+    if (!redirected) return;
+    if (InterlockedCompareExchange(&state, 0, 0) == 0 && sinceStart >= 60000) {
+        InterlockedExchange(&state, 1);
+        HANDLE t = CreateThread(nullptr, 0, Scan, nullptr, 0, nullptr);
+        if (t) CloseHandle(t);
+        else InterlockedExchange(&state, 3);
+        return;
+    }
+    if (InterlockedCompareExchange(&state, 2, 2) != 2) return;
+    InterlockedExchange(&state, 3);
+    const LONG n = InterlockedCompareExchange(&hitCount, 0, 0);
+    bool ours = false;
+    std::fprintf(log, "text assets fonts: %ld font table(s) in memory (%ld regions, %ld faults, %lu ms); the file leaves the code page arrays zero\n",
+                 n, InterlockedCompareExchange(&regions, 0, 0), InterlockedCompareExchange(&faults, 0, 0), scanMs);
+    for (LONG i = 0; i < n && i < kMaxHits; ++i) {
+        const Hit& h = hits[i];
+        if (!std::strcmp(h.name, "ds2u_unitology")) ours = true;
+        std::fprintf(log, "text assets fonts:   %-22s at %08X size %u glyphs %u code pages %u, page words set %u of %u (table[0] %08X)\n", h.name, h.at,
+                     h.size, h.glyphs, h.pages, h.pagesFilled, h.pageWords, h.table0);
+    }
+    std::fprintf(log, "text assets fonts: ds2u_unitology %s\n", ours ? "is in memory (compare its page words with the stock fonts')"
+                                                                   : "NOT in memory: the game did not load the sixth font from the copy");
+}
+}  // namespace textfonts
+
 uint32_t __fastcall OnOpen(void* op, void*, const char* path, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5) {
     InterlockedIncrement(&opens);
-    bool frontend = false, skins = false, global = false, loading = false, mp = false;
+    bool frontend = false, skins = false, global = false, loading = false, mp = false, text = false, textToc = false;
     __try {
+        text = path && PathIs(path, "text_assets\\text_assets_global.str");
+        textToc = path && !text && PathIs(path, "text_assets\\text_assets_global.toc");
         frontend = path && IsFrontendPath(path);
         skins = path && !frontend && IsSkinsPath(path);
         global = path && !frontend && !skins && IsGlobalAssetsPath(path);
@@ -273,7 +393,14 @@ uint32_t __fastcall OnOpen(void* op, void*, const char* path, uint32_t a2, uint3
             }
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        frontend = skins = global = loading = mp = false;
+        frontend = skins = global = loading = mp = text = textToc = false;
+    }
+    if (text || textToc) {
+        const bool textRedirect = InterlockedCompareExchange(&textRedirecting, 0, 0) != 0;
+        InterlockedIncrement(text ? &textOpens : &textTocOpens);
+        if (textRedirect) InterlockedIncrement(text ? &textRedirects : &textTocRedirects);
+        Note(path, true, textRedirect, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(_ReturnAddress())));
+        return openHook.thiscall<uint32_t>(op, !textRedirect ? path : text ? textPath : textTocPath, a2, a3, a4, a5);
     }
     if (mp) {
         const bool mpRedirect = InterlockedCompareExchange(&mpRedirecting, 0, 0) != 0;
@@ -729,13 +856,15 @@ void Undo() {
 // The file open alone, for the suit list when the native row is off or did not go in.
 void InstallOpenOnly(FILE* log) {
     if (openHook || (!settingsArchivesReady && !InterlockedCompareExchange(&skinsRedirecting, 0, 0) && !InterlockedCompareExchange(&globalRedirecting, 0, 0) &&
-                     !InterlockedCompareExchange(&loadingRedirecting, 0, 0) && !InterlockedCompareExchange(&mpRedirecting, 0, 0)))
+                     !InterlockedCompareExchange(&loadingRedirecting, 0, 0) && !InterlockedCompareExchange(&mpRedirecting, 0, 0) &&
+                     !InterlockedCompareExchange(&textRedirecting, 0, 0)))
         return;
     if (!Matches(kOpenRva, kOpen, sizeof(kOpen))) {
         InterlockedExchange(&skinsRedirecting, 0);
         InterlockedExchange(&globalRedirecting, 0);
         InterlockedExchange(&loadingRedirecting, 0);
         InterlockedExchange(&mpRedirecting, 0);
+        InterlockedExchange(&textRedirecting, 0);
         std::fprintf(log, "in-game menus: the file open %08X differs from retail; the stock global_assets.str stays\n", static_cast<unsigned>(base + kOpenRva));
         std::fprintf(log, "loadout suit list: the file open %08X differs from retail; the stock mpskins.lua stays\n", static_cast<unsigned>(base + kOpenRva));
         return;
@@ -746,6 +875,7 @@ void InstallOpenOnly(FILE* log) {
         InterlockedExchange(&globalRedirecting, 0);
         InterlockedExchange(&loadingRedirecting, 0);
         InterlockedExchange(&mpRedirecting, 0);
+        InterlockedExchange(&textRedirecting, 0);
     }
     std::fprintf(log, "file open hook %s on its own (suit list, in-game menus)\n", openHook ? "in" : "FAILED");
 }
@@ -797,6 +927,13 @@ void EarlyInstall(FILE* log, const std::string& ini) {
         std::fprintf(log, "in-game menus: %s; loading screens: %s; MP screens: %s\n", vrMenus ? "preserved for DS2PCVR" : !red ? "stock ([Menu] RedInGameMenus=0)" : use ? "red (randomizer\\ds2coop_global_assets.str)" : why,
                      !red ? "stock" : useLoading ? "red (randomizer\\ds2coop_loading_screen.str)" : whyLoading,
                      !red ? "stock" : useMp ? "red (randomizer\\ds2coop_global_mp_assets.str)" : whyMp);
+        // 0.1.3.419: the fonts (PS4 prompts, the Unitology font); the .toc must be there too
+        const bool fonts = GetPrivateProfileIntA("Menu", "TextAssets", 1, ini.c_str()) != 0;
+        const char* whyText = fonts ? check(textPath, 0x40000) : "off ([Menu] TextAssets=0)";
+        if (fonts && !std::strcmp(whyText, "ok") && GetFileAttributesA((folder + textTocPath).c_str()) == INVALID_FILE_ATTRIBUTES) whyText = "no .toc";
+        const bool useText = fonts && !std::strcmp(whyText, "ok");
+        InterlockedExchange(&textRedirecting, useText ? 1 : 0);
+        std::fprintf(log, "game fonts: %s\n", useText ? "randomizer\\ds2coop_text_assets.str/.toc (PS4 button prompts, the font ds2u_unitology)" : whyText);
     }
     const bool modes = GetPrivateProfileIntA("Menu", "Modes", 1, ini.c_str()) != 0;
     wanted = !vrMenus && modes && GetPrivateProfileIntA("Menu", "NativeModeRow", 1, ini.c_str()) != 0;
@@ -932,6 +1069,16 @@ void WriteDiagnostics(FILE* log) {
                      InterlockedCompareExchange(&mpRedirects, 0, 0), InterlockedCompareExchange(&mpRedirecting, 0, 0) ? "on" : "off",
                      InterlockedCompareExchange(&mpNearMisses, 0, 0));
     }
+    static LONG lastText = -1;
+    const LONG textNow = InterlockedCompareExchange(&textOpens, 0, 0) * 64 + InterlockedCompareExchange(&textRedirects, 0, 0) * 16 +
+                         InterlockedCompareExchange(&textTocOpens, 0, 0) * 4 + InterlockedCompareExchange(&textTocRedirects, 0, 0);
+    if (textNow != lastText) {
+        lastText = textNow;
+        std::fprintf(log, "game fonts: text_assets_global.str opens=%ld redirected=%ld, .toc opens=%ld redirected=%ld (redirect %s)\n",
+                     InterlockedCompareExchange(&textOpens, 0, 0), InterlockedCompareExchange(&textRedirects, 0, 0), InterlockedCompareExchange(&textTocOpens, 0, 0),
+                     InterlockedCompareExchange(&textTocRedirects, 0, 0), InterlockedCompareExchange(&textRedirecting, 0, 0) ? "on" : "off");
+    }
+    textfonts::WriteDiagnostics(log, GetTickCount() - startTick, InterlockedCompareExchange(&textRedirects, 0, 0));
     for (; mpMissesPrinted < 8 && InterlockedCompareExchange(&mpMissReady[mpMissesPrinted], 0, 0); ++mpMissesPrinted)
         std::fprintf(log, "in-game menus: an open naming global_mp_assets but not the stream itself: %s\n", mpMissPaths[mpMissesPrinted]);
     if (!wanted) return;

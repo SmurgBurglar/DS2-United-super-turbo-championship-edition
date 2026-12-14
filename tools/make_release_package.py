@@ -43,6 +43,8 @@ GAME_FILES = [
     (r"randomizer\ds2coop_global_assets.str", True, "red in-game menus"),
     (r"randomizer\ds2coop_global_mp_assets.str", True, "red multiplayer screens"),
     (r"randomizer\ds2coop_loading_screen.str", True, "red loading screens"),
+    (r"randomizer\ds2coop_text_assets.str", False, "the game's fonts: PS4 prompts, the Unitology font (tools/build_text_assets.py)"),
+    (r"randomizer\ds2coop_text_assets.toc", False, "TOC of the fonts copy"),
     (r"randomizer\ds2coop_partner_paths.bin", False, "recorded partner paths"),
     (r"plugins\DS2Zones.txt", True, "Hold the Zone spots"),
     (r"plugins\DS2Capsules.txt", False, "Mercenaries capsule spots"),

@@ -487,6 +487,8 @@ namespace DS2CoopConfig
                 .Warn(m => m.On("Menu.NativeModeRow") ? null : "Does nothing while the game mode row is off: without it the game shows its own main menu."));
             add(B(Extras, "Menu", "NativeModeRow", 1, "Game mode row, title logo and map pictures",
                 "The mod's own copy of the main menu: a game mode row above the map, the DEAD SPACE 2 UNITED logo, pictures for the campaign arenas and the extra suit screens. Needs randomizer\\ds2coop_frontend.str, which comes with the mod. Off: the game's own main menu, and the mode shows in the map row."));
+            add(B(Extras, "Menu", "TextAssets", 1, "PS4 button prompts (test)",
+                "The controller prompts drawn as PS4 buttons, and the Unitology font loaded for a test. Read when the game starts."));
             add(B(Extras, "Menu", "MapPictures", 1, "Map pictures",
                 "Pictures for the campaign arenas in the map picker and the lobby. Needs the game mode row."));
             add(B(Extras, "Turret", "Enabled", 1, "Turret",

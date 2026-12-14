@@ -514,6 +514,11 @@ try {
         Say '=== Native settings menus'
         & python tools\build_settings_menus.py --game "$game"
         if ($LASTEXITCODE -ne 0) { Say '  Native menu generation failed. The mod can use the stock scrolling layout.' }
+
+        Say ''
+        Say '=== Game fonts (PS4 button prompts, the Unitology font)'
+        & python tools\build_text_assets.py --game "$game"
+        if ($LASTEXITCODE -ne 0) { Say '  The fonts copy was not built. The game keeps its stock fonts.' }
     } finally { Pop-Location }
 
     # ---- the new build place: C:\claude\releases\DS2-United-<version>

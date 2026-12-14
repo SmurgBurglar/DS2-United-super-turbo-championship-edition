@@ -1,0 +1,9 @@
+PS4 controller prompts for the game's button font (tools/build_text_assets.py).
+
+UI Elements: "PS4 Buttons" by Mikkel Julian 'Arks' Petersen (Arks @ScissorMarks)
+  https://arks.itch.io/ps4-buttons
+  https://arks.itch.io
+  @ScissorMarks on Twitter
+
+Cut to 64x64 by tools/prepare_ps4_prompts.py; the file name is the buttons.ffn code.
+PlayStation is a registered trademark of Sony Interactive Entertainment.
