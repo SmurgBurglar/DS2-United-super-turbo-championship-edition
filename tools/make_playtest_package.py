@@ -67,6 +67,8 @@ FILES = [
     (r"randomizer\ds2coop_global_mp_assets.str", "core", False, "MP global_assets copy the plugin loads"),
     (r"randomizer\ds2coop_loading_screen.str", "core", False, "loading screen the plugin loads"),
     (r"randomizer\ds2coop_text_assets.str", "core", False, "the game's fonts with the Unitology font (tools/build_text_assets.py)"),
+    (r"randomizer\ds2coop_text_assets_ps3.str", "core", False, "the same with the PS3 prompts ([Menu] ButtonPrompts=ps3)"),
+    (r"randomizer\ds2coop_buttons.bin", "core", False, "both prompt sets, for the in-game switch ([Menu] ButtonPromptsKey)"),
     (r"randomizer\ds2coop_text_assets.toc", "core", False, "TOC of the fonts copy"),
     (r"randomizer\ds2coop_partner_paths.bin", "core", False, "recorded partner paths"),
     (r"dinput8.dll", "markerpatch", True, "MarkerPatch: the ASI loader for plugins\\*.asi; the plugin works around its hooks"),

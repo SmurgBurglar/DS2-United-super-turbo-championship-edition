@@ -499,6 +499,9 @@ namespace DS2CoopConfig
                 "ps3 or xbox. ps3 draws the prompts as the PS3 version does; it needs the PS3 button font extracted at install, else the prompts stay Xbox. Read when the game starts.",
                 ButtonPrompt)
                 .Warn(m => m.On("Menu.TextAssets") ? null : "Does nothing while the game fonts copy is off."));
+            add(Key(Extras, "Menu", "ButtonPromptsKey", 122, "Switch prompts key",
+                "Switches the controller prompts between PS3 and Xbox while you play. Needs the PS3 button font extracted at install. The next start uses the setting above again.",
+                v => v < 0 || v > 255 ? 0 : v));
             add(B(Extras, "Menu", "MapPictures", 1, "Map pictures",
                 "Pictures for the campaign arenas in the map picker and the lobby. Needs the game mode row."));
             add(B(Extras, "Turret", "Enabled", 1, "Turret",

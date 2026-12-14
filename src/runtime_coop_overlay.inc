@@ -2147,8 +2147,228 @@ __declspec(noinline) void DrawGuarded(uint32_t device) {
     }
 }
 // The mid hook: esi holds the device EndFrame loaded; the call to EndScene follows.
+// --- the controller prompts, switched while the game runs ([Menu] ButtonPromptsKey, 0.1.3.423) ---
+// The game reads its button font once, at start ([Menu] ButtonPrompts picks the Xbox or the PS3
+// copy of text_assets_global, runtime_coop_gamemode.inc). Its pictures are one Direct3D texture,
+// 512x256 DXT5 with 3 levels; both sets use the same cells, so switching is writing the other
+// set's pixels into that texture. randomizer\ds2coop_buttons.bin (tools/build_text_assets.py)
+// holds both sets as the texture stores them.
+// Finding it: every Direct3D texture object starts with the same vtable (read off a texture the
+// overlay makes). A background pass lists the heap words equal to it; here, on the render thread,
+// each is asked GetType/GetLevelCount/GetLevelDesc and the one whose level 0 begins like one of
+// the two sets is the button texture. Every later use checks the vtable word first, and all
+// calls are guarded: a texture the game let go of is looked for again.
+namespace buttonswap {
+enum : unsigned { kTexGetType = 10, kTexGetLevelCount = 13, kTexGetLevelDesc = 17 };
+constexpr uint32_t kDxt5 = 0x35545844u, kW = 512, kH = 256, kLevels = 3, kCompare = 256;
+constexpr size_t kSetBytes = 512 * 256 + 256 * 128 + 128 * 64;
+constexpr DWORD kCheckMs = 5000;
+std::vector<uint8_t> sets[2];   // 0 Xbox, 1 PS3
+char tags[2][9]{};
+bool loaded = false, usable = false, keyWas = false;
+int key = 122;   // F11
+int wanted = -1, shown = -1;   // set asked for (-1: none yet) and the set the texture holds
+uintptr_t texture = 0;
+uint32_t textureVtable = 0;
+DWORD nextCheck = 0;
+volatile LONG scanState = 0;   // 0 idle, 1 running, 2 candidates ready
+std::vector<uint32_t> candidates;
+LONG lines = 0;
+LONG switches = 0, finds = 0, lost = 0, failures = 0;
+void Say(const char* format, ...) {
+    if (InterlockedIncrement(&lines) > 40) return;
+    char buffer[300];
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(buffer, sizeof(buffer), format, args);
+    va_end(args);
+    gate::Event("button prompts: %s", buffer);
+}
+void Load(const std::string& ini) {
+    key = static_cast<int>(GetPrivateProfileIntA("Menu", "ButtonPromptsKey", 122, ini.c_str()));
+    if (key < 0 || key > 255) key = 0;
+    char exe[MAX_PATH]{};
+    GetModuleFileNameA(nullptr, exe, MAX_PATH);
+    std::string path(exe);
+    path = path.substr(0, path.find_last_of('\\') + 1) + "randomizer\\ds2coop_buttons.bin";
+    FILE* f = nullptr;
+    if (fopen_s(&f, path.c_str(), "rb") != 0) f = nullptr;
+    const char* why = "ok";
+    if (!f) why = "randomizer\\ds2coop_buttons.bin missing (built only with the PS3 copy)";
+    else {
+        uint32_t head[7]{};
+        if (std::fread(head, 4, 7, f) != 7 || head[0] != 0x42325344u || head[1] != 1 || head[2] != kW || head[3] != kH || head[4] != kLevels ||
+            head[5] != kSetBytes || head[6] != 2) {
+            why = "ds2coop_buttons.bin: unexpected header";
+        } else {
+            for (int i = 0; i < 2; ++i) {
+                sets[i].resize(kSetBytes);
+                if (std::fread(tags[i], 1, 8, f) != 8 || std::fread(sets[i].data(), 1, kSetBytes, f) != kSetBytes) { why = "ds2coop_buttons.bin: short"; break; }
+            }
+        }
+        std::fclose(f);
+    }
+    usable = key && !std::strcmp(why, "ok");
+    loaded = true;
+    Say("switch key %d (%s): %s", key, key ? "[Menu] ButtonPromptsKey" : "off", key ? why : "no key");
+}
+// a texture's level 0 against both sets: 0 or 1, -1 neither (guarded)
+int Matches(uintptr_t t) {
+    __try {
+        uint32_t vt = 0;
+        std::memcpy(&vt, reinterpret_cast<const void*>(t), 4);
+        if (!textureVtable || vt != textureVtable) return -2;
+        void* tex = reinterpret_cast<void*>(t);
+        if (VCall<uint32_t>(tex, kTexGetType) != 3 || VCall<uint32_t>(tex, kTexGetLevelCount) != kLevels) return -1;
+        SurfaceDesc d{};
+        if (VCall<HRESULT>(tex, kTexGetLevelDesc, 0u, &d) != 0 || d.format != kDxt5 || d.width != kW || d.height != kH) return -1;
+        LockedRect r{};
+        if (VCall<HRESULT>(tex, kTextureLockRect, 0u, &r, static_cast<const RECT*>(nullptr), 0x10ul /* READONLY */) != 0 || !r.bits) return -1;
+        int found = -1;
+        for (int i = 0; i < 2 && found < 0; ++i)
+            if (!sets[i].empty() && std::memcmp(r.bits, sets[i].data(), kCompare) == 0) found = i;
+        VCall<HRESULT>(tex, kTextureUnlockRect, 0u);
+        return found;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -3;
+    }
+}
+bool Write(uintptr_t t, const uint8_t* data) {
+    __try {
+        void* tex = reinterpret_cast<void*>(t);
+        size_t at = 0;
+        for (uint32_t level = 0; level < kLevels; ++level) {
+            const uint32_t w = kW >> level, h = kH >> level, rowBytes = (w / 4) * 16, rows = h / 4;
+            LockedRect r{};
+            if (VCall<HRESULT>(tex, kTextureLockRect, level, &r, static_cast<const RECT*>(nullptr), 0ul) != 0 || !r.bits) return false;
+            for (uint32_t y = 0; y < rows; ++y)
+                std::memcpy(static_cast<uint8_t*>(r.bits) + static_cast<size_t>(y) * r.pitch, data + at + static_cast<size_t>(y) * rowBytes, rowBytes);
+            VCall<HRESULT>(tex, kTextureUnlockRect, level);
+            at += static_cast<size_t>(rowBytes) * rows;
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+void CollectRegion(uintptr_t start, size_t size, std::vector<uint32_t>& out) {
+    __try {
+        const uint32_t* w = reinterpret_cast<const uint32_t*>(start);
+        for (size_t i = 0; i < size / 4 && out.size() < 200000; ++i)
+            if (w[i] == textureVtable) out.push_back(static_cast<uint32_t>(start + i * 4));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+DWORD WINAPI Collect(LPVOID) {
+    std::vector<uint32_t> found;
+    found.reserve(4096);
+    SYSTEM_INFO si{};
+    GetSystemInfo(&si);
+    uintptr_t at = reinterpret_cast<uintptr_t>(si.lpMinimumApplicationAddress);
+    const uintptr_t end = reinterpret_cast<uintptr_t>(si.lpMaximumApplicationAddress);
+    MEMORY_BASIC_INFORMATION mbi{};
+    while (at < end && VirtualQuery(reinterpret_cast<void*>(at), &mbi, sizeof(mbi)) == sizeof(mbi)) {
+        const uintptr_t rb = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+        if (mbi.State == MEM_COMMIT && mbi.Type == MEM_PRIVATE && !(mbi.Protect & PAGE_GUARD) && (mbi.Protect & 0xFF) == PAGE_READWRITE)
+            CollectRegion(rb, mbi.RegionSize, found);
+        if (!mbi.RegionSize || rb + mbi.RegionSize <= at) break;
+        at = rb + mbi.RegionSize;
+    }
+    candidates.swap(found);
+    InterlockedExchange(&scanState, 2);
+    return 0;
+}
+bool LearnVtable(uint32_t device) {
+    if (textureVtable) return true;
+    __try {
+        void* probe = nullptr;
+        // a 4x4 texture of our own, only for its vtable (CreateTexture as for the overlay's font)
+        if (VCall<HRESULT>(reinterpret_cast<void*>(device), kDevCreateTexture, 4u, 4u, 1u, 0ul, 21u, 1u, &probe, static_cast<HANDLE*>(nullptr)) != 0 || !probe)
+            return false;
+        std::memcpy(&textureVtable, probe, 4);
+        VCall<ULONG>(probe, kRelease);
+        return textureVtable != 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+// Render thread, every frame the overlay hook runs.
+void Tick(uint32_t device) {
+    if (!loaded || !usable || !device) return;
+    const bool focused = [] {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+        return pid == GetCurrentProcessId();
+    }();
+    const bool down = focused && (GetAsyncKeyState(key) & 0x8000) != 0;
+    const bool pressed = down && !keyWas;
+    keyWas = down;
+    const DWORD now = GetTickCount();
+    if (pressed) {
+        wanted = shown >= 0 ? 1 - shown : -2;   // -2: flip whatever is found
+        nextCheck = now;
+    }
+    if (wanted == -1 || static_cast<LONG>(now - nextCheck) < 0) return;
+    nextCheck = now + kCheckMs;
+    if (!LearnVtable(device)) {
+        if (InterlockedIncrement(&failures) <= 3) Say("could not make a probe texture: nothing switched");
+        wanted = -1;
+        return;
+    }
+    // the texture known: still it, and what does it hold?
+    if (texture) {
+        const int m = Matches(texture);
+        if (m < 0) {
+            texture = 0;
+            shown = -1;
+            InterlockedIncrement(&lost);
+            Say("the button texture is gone or changed (%d): looking for it again", m);
+        } else {
+            shown = m;
+        }
+    }
+    if (!texture) {
+        const LONG st = InterlockedCompareExchange(&scanState, 0, 0);
+        if (st == 0) {
+            InterlockedExchange(&scanState, 1);
+            HANDLE t = CreateThread(nullptr, 0, Collect, nullptr, 0, nullptr);
+            if (t) CloseHandle(t);
+            else InterlockedExchange(&scanState, 0);
+            nextCheck = now + 200;
+            return;
+        }
+        if (st == 1) { nextCheck = now + 200; return; }
+        int checked = 0;
+        for (const uint32_t c : candidates) {
+            ++checked;
+            const int m = Matches(c);
+            if (m >= 0) { texture = c; shown = m; break; }
+        }
+        candidates.clear();
+        InterlockedExchange(&scanState, 0);
+        if (!texture) {
+            if (InterlockedIncrement(&failures) <= 5) Say("button texture not found among %d texture objects; trying again in 5 s", checked);
+            return;
+        }
+        InterlockedIncrement(&finds);
+        Say("button texture %08X found among %d texture objects, holding %s", static_cast<unsigned>(texture), checked, tags[shown]);
+    }
+    if (wanted == -2) wanted = 1 - shown;
+    if (wanted == shown) return;
+    if (Write(texture, sets[wanted].data())) {
+        Say("switched %s -> %s (switch %ld)", tags[shown], tags[wanted], InterlockedIncrement(&switches));
+        shown = wanted;
+    } else {
+        Say("writing %s into %08X failed: looking for it again", tags[wanted], static_cast<unsigned>(texture));
+        texture = 0;
+        shown = -1;
+    }
+}
+}  // namespace buttonswap
+
 void OnEndScene(safetyhook::Context& ctx) {
     InterlockedIncrement(&hookCalls);
+    buttonswap::Tick(static_cast<uint32_t>(ctx.esi));
     if (InterlockedCompareExchange(&disabled, 0, 0) && disabledAt && GetTickCount() - disabledAt >= kRetryAfterMs) {
         disabledAt = 0;
         faultsInWindow = fontFailuresInWindow = 0;
@@ -2291,6 +2511,7 @@ bool ReadFamilyName(const char* path, char* out, size_t outSize) {
 // --- setup ---
 bool Install(FILE* log, const std::string& ini) {
     if (ready) return true;   // the shop, the debug menu and the HUD each ask for it
+    buttonswap::Load(ini);   // 0.1.3.423
     scalePercent = GetPrivateProfileIntA("Shop", "Scale", 100, ini.c_str());
     backBufferFix = GetPrivateProfileIntA("Shop", "OverlayBackBuffer", 0, ini.c_str()) != 0;
     char faceText[48]{};

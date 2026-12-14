@@ -18,6 +18,10 @@ auto-build) uses the same codes, so each PS3 picture goes into the PC cell of it
 texture keeps its size, the glyph table stays. Those are EA's files: they are read from the
 local folder at install time and never kept in the repository. Without the folder only the
 Xbox copy is built. (0.1.3.419-0.1.3.421 painted PS4 buttons instead; dropped.)
+0.1.3.423 ([Menu] ButtonPromptsKey): ds2coop_buttons.bin holds the button texture's 3 DXT5 levels
+of both sets, Xbox first, so the plugin can write the other set into the loaded texture while
+the game runs: 'DS2B', then u32 version 1, width, height, levels, bytes per set, set count, and
+per set an 8-byte tag ("xbox", "ps3") and its bytes. Only built with the PS3 copy.
 
 What the game reads (14.12., from the five stock fonts):
   FFN 'TNOF' (version 7): +4 size, +10 glyph count, +12 glyph table offset (0x454),
@@ -53,6 +57,7 @@ TTF = ROOT / "tools" / "unitology-dead-space.ttf"
 # the PS3 version's button font, extracted by the user (D:\\projects\\dead space 2\\extracted\\...)
 PS3_CANDIDATES = [ROOT.parent / "extracted" / "PS3 Controller UI", ROOT / "extracted" / "PS3 Controller UI"]
 PS3_STEM = OUT_STEM + "_ps3"
+BUTTONS_BIN = "ds2coop_buttons.bin"
 CONTROLLER_CODES = range(0x00, 0x10)   # Start..RS; 0x10 and up are the mouse and arrows on the PC
 ICONS = ROOT / "assets" / "curse_icons"
 CURSES = ["frail", "thick_skin", "drought", "poverty", "stasis_jam", "horde", "phantom", "twitchy", "play_time", "pop", "hunted", "miasma", "regeneration"]
@@ -252,6 +257,7 @@ def build(stock, toc, ps3=None):
         ps3_assets = list(out_assets)
         ps3_assets[tex] = (assets[i][0], fs.rpak(new_bd))
         variants["ps3"] = framed(ps3_assets)
+        variants["buttons"] = buttons_bin([(b"xbox", bd), (b"ps3", new_bd)], bw, bhh)
         report.append("buttons: %d PS3 prompts in the Xbox cells (%s)" % (painted, ps3))
     else:
         report.append("buttons: no PS3 button font (%s): only the Xbox copy" % " or ".join(str(c) for c in PS3_CANDIDATES))
@@ -263,6 +269,15 @@ def build(stock, toc, ps3=None):
     struct.pack_into("<I", new_toc, 20, content + added)
     report.append("toc content %d -> %d" % (content, content + added))
     return variants, bytes(new_toc), report, atlas
+
+
+def buttons_bin(sets, w, h):
+    size = len(sets[0][1])
+    assert all(len(data) == size for _, data in sets) and size == sum((w >> i) * (h >> i) for i in range(LEVELS))
+    out = bytearray(b"DS2B" + struct.pack("<6I", 1, w, h, LEVELS, size, len(sets)))
+    for tag, data in sets:
+        out += tag.ljust(8, b"\0") + data
+    return bytes(out)
 
 
 def read_ps3_font(folder):
@@ -355,10 +370,11 @@ def write(folder, variants, toc):
     """Both copies share one .toc (the button texture keeps its size). A PS3 copy left from an
     earlier install is removed when this one has none, so the plugin never reads a stale one."""
     files = [(OUT_STEM + ".str", variants["xbox"]), (OUT_STEM + ".toc", toc)]
-    if "ps3" in variants:
-        files.append((PS3_STEM + ".str", variants["ps3"]))
-    elif (folder / (PS3_STEM + ".str")).exists():
-        (folder / (PS3_STEM + ".str")).unlink()
+    for key, name in (("ps3", PS3_STEM + ".str"), ("buttons", BUTTONS_BIN)):
+        if key in variants:
+            files.append((name, variants[key]))
+        elif (folder / name).exists():
+            (folder / name).unlink()
     for name, body in files:
         path = folder / name
         temp = path.with_name(name + ".tmp")
