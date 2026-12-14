@@ -2173,6 +2173,7 @@ constexpr uint32_t kFaces = 7, kFaceBytes = 64 * 64 + 32 * 32 + 16 * 16;
 std::vector<uint8_t> faceCells[2];
 char tags[2][9]{};
 bool loaded = false, usable = false, keyWas = false, byKey = false;
+bool probeWanted = true;   // [Menu] GrabIconProbe (0.1.3.428 test)
 int key = 122;   // F11
 int wanted = -1, shown = -1;   // set asked for (-1: none yet) and the set the texture holds
 struct Copy { uintptr_t p; int set; int face; };   // face -1: unknown, write it
@@ -2224,6 +2225,7 @@ void Load(const std::string& ini) {
         }
         std::fclose(f);
     }
+    probeWanted = GetPrivateProfileIntA("Menu", "GrabIconProbe", 1, ini.c_str()) != 0;   // 0.1.3.428 test
     usable = !std::strcmp(why, "ok");   // 0.1.3.425: the grab button needs it with the key off too
     loaded = true;
     Say("switch key %d (%s): %s", key, key ? "[Menu] ButtonPromptsKey" : "off", why);
@@ -2375,6 +2377,123 @@ int CellHolds(uintptr_t t, int set, int face) {
 }
 // Game thread (runtime_grab_prompt.inc). True when a button texture is known, so the icon can show the face.
 bool Found() { return loaded && usable && InterlockedCompareExchange(&knownCount, 0, 0) > 0; }
+// --- where the grab icon is drawn from (0.1.3.428 test, [Menu] GrabIconProbe) ---
+// 0.1.3.427's log: one button texture, the asked picture written into it every grab, yet the
+// user saw the icon "still shows a with flashes of byx". So the icon mostly comes from another
+// texture. For the first 3 grabs that ask for a picture, IDirect3DDevice9::SetTexture is watched
+// in two windows: while the icon is up (A, up to 1.5 s) and the 1.5 s after (B). Textures bound
+// in A and never in B are the icon's candidates; each is logged with its size, format, pool,
+// usage (1 = render target) and level count, and whether it is the button texture. The button
+// texture's own bind count in A and B is logged too. Greppable: "grab icon probe:".
+namespace iconprobe {
+enum : unsigned { kTexGetLevelCountSlot = 13, kTexGetLevelDescSlot = 17 };
+constexpr int kSlots = 8192;
+struct Seen { uintptr_t p; uint32_t a, b, stages; };
+Seen table[kSlots];
+int used = 0;
+volatile LONG phase = 0;   // 0 off, 1 window A, 2 window B, 3 to report
+DWORD phaseEnds = 0;
+SRWLOCK lock = SRWLOCK_INIT;
+safetyhook::InlineHook hook;
+bool tried = false;
+int probes = 0;
+LONG calls = 0;
+HRESULT __stdcall OnSetTexture(void* device, DWORD stage, void* tex) {
+    const LONG ph = phase;
+    if ((ph == 1 || ph == 2) && tex) {
+        AcquireSRWLockExclusive(&lock);
+        ++calls;
+        const uintptr_t p = reinterpret_cast<uintptr_t>(tex);
+        unsigned i = static_cast<unsigned>((p >> 4) * 2654435761u) & (kSlots - 1);
+        for (int n = 0; n < kSlots; ++n, i = (i + 1) & (kSlots - 1)) {
+            Seen& s = table[i];
+            if (s.p == p || (!s.p && used < kSlots - 16)) {
+                if (!s.p) { s = Seen{p, 0, 0, 0}; ++used; }
+                (ph == 1 ? s.a : s.b)++;
+                if (stage < 32) s.stages |= 1u << stage;
+                break;
+            }
+        }
+        ReleaseSRWLockExclusive(&lock);
+    }
+    return hook.stdcall<HRESULT>(device, stage, tex);
+}
+void* SlotOf(uint32_t device) {
+    __try {
+        return (*reinterpret_cast<void***>(device))[kDevSetTexture];
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+}
+void Install(uint32_t device) {
+    if (tried || !probeWanted || !device) return;
+    tried = true;
+    void* fn = SlotOf(device);
+    if (fn) hook = safetyhook::create_inline(fn, reinterpret_cast<void*>(OnSetTexture));
+    gate::Event("grab icon probe: SetTexture (%08X) %s", static_cast<unsigned>(reinterpret_cast<uintptr_t>(fn)), hook ? "watched during the first 3 grabs" : "NOT hooked");
+}
+// render thread: a grab asked for a picture (face != 0)
+void Start(DWORD now) {
+    if (!hook || probes >= 3 || phase) return;
+    ++probes;
+    AcquireSRWLockExclusive(&lock);
+    std::memset(table, 0, sizeof(table));
+    used = 0;
+    calls = 0;
+    ReleaseSRWLockExclusive(&lock);
+    phaseEnds = now + 1500;
+    InterlockedExchange(&phase, 1);
+}
+void Describe(const Seen& s, bool button, const char* what) {
+    char desc[160] = "unread";
+    __try {
+        void* tex = reinterpret_cast<void*>(s.p);
+        const uint32_t type = VCall<uint32_t>(tex, 10);
+        if (type == 3) {   // a 2D texture
+            SurfaceDesc d{};
+            const uint32_t levels = VCall<uint32_t>(tex, kTexGetLevelCountSlot);
+            if (VCall<HRESULT>(tex, kTexGetLevelDescSlot, 0u, &d) == 0) {
+                char fmt[8]{};
+                if (d.format > 0xFFFF) std::memcpy(fmt, &d.format, 4);
+                else std::snprintf(fmt, sizeof(fmt), "%u", d.format);
+                std::snprintf(desc, sizeof(desc), "%ux%u %s, %u level(s), pool %u, usage %X%s", d.width, d.height, fmt, levels, d.pool, d.usage,
+                              (d.usage & 1) ? " (render target)" : "");
+            }
+        } else std::snprintf(desc, sizeof(desc), "resource type %u (not a 2D texture)", type);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        std::snprintf(desc, sizeof(desc), "fault reading it");
+    }
+    gate::Event("grab icon probe:   %s %08X bound %u times in A, %u in B, stages %X: %s%s", what, static_cast<unsigned>(s.p), s.a, s.b, s.stages, desc,
+                button ? " - THE BUTTON TEXTURE" : "");
+}
+// render thread, every frame
+void Tick(DWORD now, const std::vector<uintptr_t>& buttons) {
+    const LONG ph = phase;
+    if (!ph || static_cast<LONG>(now - phaseEnds) < 0) return;
+    if (ph == 1) { phaseEnds = now + 1500; InterlockedExchange(&phase, 2); return; }
+    InterlockedExchange(&phase, 0);
+    AcquireSRWLockExclusive(&lock);
+    std::vector<Seen> all;
+    for (const Seen& s : table) if (s.p) all.push_back(s);
+    const LONG n = calls;
+    ReleaseSRWLockExclusive(&lock);
+    int onlyA = 0;
+    for (const Seen& s : all) onlyA += s.a && !s.b;
+    gate::Event("grab icon probe: grab %d: %ld SetTexture calls, %d textures, %d bound only while the icon was up:", probes, n, static_cast<int>(all.size()), onlyA);
+    int listed = 0;
+    for (const Seen& s : all) {
+        const bool button = std::find(buttons.begin(), buttons.end(), s.p) != buttons.end();
+        if ((s.a && !s.b && listed < 24) || button) {
+            Describe(s, button, s.a && !s.b ? "only-A" : "both");
+            listed += s.a && !s.b;
+        }
+    }
+    bool buttonBound = false;
+    for (const Seen& s : all) buttonBound |= std::find(buttons.begin(), buttons.end(), s.p) != buttons.end();
+    if (!buttonBound) gate::Event("grab icon probe:   the button texture was not bound at all in either window");
+}
+}  // namespace iconprobe
+
 void AskFace(int slot) {
     const LONG was = InterlockedExchange(&faceWanted, slot);
     InterlockedExchange(&faceAskedAt, static_cast<LONG>(GetTickCount()));
@@ -2431,7 +2550,14 @@ void TickBody(uint32_t device) {
         face = 0;
         nextCheck = now;
     }
+    iconprobe::Install(device);
+    {
+        std::vector<uintptr_t> ptrs;
+        for (const Copy& k : copies) ptrs.push_back(k.p);
+        iconprobe::Tick(now, ptrs);
+    }
     if (InterlockedExchange(&faceKick, 0)) {
+        if (face) iconprobe::Start(now);
         nextCheck = now;
         if (face) nextScan = now;   // a grab: look for copies made since the last search
     }
