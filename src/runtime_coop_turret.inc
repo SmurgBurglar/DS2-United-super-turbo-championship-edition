@@ -618,12 +618,12 @@ void ReleaseAllFx(const char* why) {
 }
 
 // Muzzle (with the authored shot sound), tracer and impact for one shot.
-void ShotEffects(const coop_turret::Part& part, uint32_t victim) {
+void ShotEffects(const coop_turret::Part& part, uint32_t victim, const V3& origin) {
     if (!fxSigsOk || !VfxRunning()) return;
     const V3 hit = coop_turret::ImpactPoint(part.at, part.hit, part.hitKnown, 0.6f);
-    const V3 line = coop_turret::Sub(hit, t.muzzle);
+    const V3 line = coop_turret::Sub(hit, origin);
     alignas(16) float m[16];
-    if (!coop_turret::Basis(line, t.muzzle, m)) { ++fxMuzzle.refused; ++fxTracer.refused; ++fxImpact.refused; return; }
+    if (!coop_turret::Basis(line, origin, m)) { ++fxMuzzle.refused; ++fxTracer.refused; ++fxImpact.refused; return; }
     const DWORD now = GetTickCount();
 
     const bool flash = fxMuzzle.wanted && fxMuzzle.ready, sound = fxSound.wanted && fxSound.ready;
@@ -662,7 +662,7 @@ void ShotEffects(const coop_turret::Part& part, uint32_t victim) {
             std::memset(tracerAttack, 0, sizeof(tracerAttack));
             std::memcpy(tracerAttack + kTracerMatrix, m, sizeof(m));
             std::memcpy(tracerAttack + kTracerGuid, tracerGuid, 16);
-            const float from[3] = {t.muzzle.x, t.muzzle.y, t.muzzle.z}, to[3] = {hit.x, hit.y, hit.z};
+            const float from[3] = {origin.x, origin.y, origin.z}, to[3] = {hit.x, hit.y, hit.z};
             if (TracerRaw(from, to)) {
                 ++fxTracer.played;
                 if (fxTracer.played == 1) FxLine("tracer from %.2f %.2f %.2f to %.2f %.2f %.2f (%.1f m)", from[0], from[1], from[2], to[0], to[1], to[2],
@@ -687,7 +687,7 @@ void ShotEffects(const coop_turret::Part& part, uint32_t victim) {
             ++fxImpact.rated;
         } else {
             const V3 back = coop_turret::Scale(line, -1.0f / coop_turret::Length(line));
-            alignas(16) float pos[4] = {hit.x, hit.y, hit.z, 1.0f}, normal[4] = {back.x, back.y, back.z, 0.0f}, from[4] = {t.muzzle.x, t.muzzle.y, t.muzzle.z, 1.0f};
+            alignas(16) float pos[4] = {hit.x, hit.y, hit.z, 1.0f}, normal[4] = {back.x, back.y, back.z, 0.0f}, from[4] = {origin.x, origin.y, origin.z, 1.0f};
             if (ImpactRaw(pos, normal, collidable, from)) {
                 ++fxImpact.played;
                 if (fxImpact.played <= 3) {
@@ -1037,7 +1037,7 @@ void Fire(uint32_t now, uint32_t dt) {
     if (!Hit(target, aim)) { pacer.Fired(now, cfg.fireIntervalMs); return; }
     mag.Fire(cfg);
     pacer.Fired(now, cfg.fireIntervalMs);
-    ShotEffects(aim, target);
+    ShotEffects(aim, target, t.muzzle);
 }
 
 void Feedback(DWORD wall) {

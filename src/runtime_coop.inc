@@ -910,6 +910,9 @@ unsigned SlotForToken(uint32_t token, unsigned fallback, uint32_t now) {
 // Pass a packet on to everybody else. Only the host does this, and only for
 // packets that arrived from a partner it talks to directly, so a forwarded
 // packet is never forwarded again and cannot loop.
+namespace specials {
+bool Receive(const void* bytes, int size, uint32_t machine, uint32_t token, bool fromHost, DWORD now);
+}
 void RelayToOthers(const void* data, int length, unsigned fromSlot) {
     if (!IsHost() || dataSock == INVALID_SOCKET) return;
     for (const auto& other : peerTable.peers) {
@@ -2700,6 +2703,8 @@ void ExchangePlayerState() {
         if (got == static_cast<int>(sizeof(hits::WorldPacket)) || got == static_cast<int>(sizeof(hits::terminalprop::Packet))) std::memcpy(&worldMagic, buffer, 4);
         if (got == static_cast<int>(sizeof(necro::PoolPacket))) std::memcpy(&poolMagic, buffer, 4);
         if (story_objects::Receive(buffer, got, slot)) {
+            accepted = true;
+        } else if (specials::Receive(buffer, got, source->machine, source->token, fromHostEndpoint, now)) {
             accepted = true;
         } else if (scenespeed::OnBytes(buffer, got, slot, now)) {
             accepted = true;   // a partner's cutscene speed ([CutsceneSpeed])

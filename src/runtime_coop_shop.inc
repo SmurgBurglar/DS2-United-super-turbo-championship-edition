@@ -25,7 +25,9 @@
 //   gadgets: the turret's magazine refilled, a recharging mine or field ready.
 // Every attempt is logged with price, credits before and after and the result;
 // a delivery that fails is refunded.
+#include "runtime_ds3_weapons_view.inc"
 #include "runtime_coop_overlay.inc"
+#include "runtime_ds3_weapons.inc"
 #include "runtime_coop_panelinput.inc"
 namespace escalation { unsigned PricePercent(); }   // runtime_coop_escalation.inc
 namespace shop { unsigned playersPrice[4] = {60, 70, 80, 100}; }   // 0.1.3.230: [Shop] PricePercent1..4 (escalation::PricePercent)
@@ -105,7 +107,7 @@ DWORD survStateSince = 0;
 LONG visitMode = 0;
 bool ClockModeOpen() { return visitMode == 2 || visitMode == 3; }
 
-struct PendingGun { int idx = -1; uint32_t proxy = 0, player = 0, price = 0; DWORD startedAt = 0; };
+struct PendingGun { int idx = -1; uint32_t proxy = 0, player = 0, price = 0; DWORD startedAt = 0; int special = 0; };
 PendingGun pendingGun;
 struct PendingSuit { int idx = -1; uint32_t player = 0, price = 0; DWORD startedAt = 0; };
 PendingSuit pendingSuit;
@@ -548,7 +550,19 @@ void Rebuild(uint32_t player) {
     if (player) {
         switch (static_cast<coop_shop::Tab>(cursor.tab)) {
         case coop_shop::Tab::Supplies: BuildSupplies(player); break;
-        case coop_shop::Tab::Weapons: BuildWeapons(player); break;
+        case coop_shop::Tab::Weapons:
+            BuildWeapons(player);
+            if (specials::available) {
+                for (int i = 1; i <= 2; ++i) {
+                    Item* it = Add(Kind::SpecialWeapon, i, specials::Name(i), 0);
+                    if (!it) break;
+                    std::snprintf(it->detail, sizeof(it->detail), "Free slot required. Equip and press K for special fire.");
+                    if (specials::Owns(player,i)) coop_shop::Refuse(*it,"CARRIED");
+                    else if (pendingGun.idx>=0) coop_shop::Refuse(*it,"LOADING");
+                    else if (!gunsOk || !specials::Ready()) coop_shop::Refuse(*it, "UNAVAILABLE");
+                }
+            }
+            break;
         case coop_shop::Tab::Upgrades: BuildUpgrades(player); break;
         case coop_shop::Tab::Suits: BuildSuits(player); break;
         case coop_shop::Tab::Gadgets: BuildGadgets(); break;
@@ -732,9 +746,36 @@ void BuySupplyDrop(const Item& it, uint32_t player, int32_t before) {
     }
     LogBuy(it, it.price, before, after, result);
 }
+coop_shop::GunEntry OrderEntry(int idx,int special) {
+    auto gun=coop_shop::kGuns[idx];
+    if (special) {
+        std::memcpy(gun.proxy,specials::proxyIds[special],16);
+        gun.name=specials::Name(special);
+    }
+    return gun;
+}
+const char* SpecialBlock(uint32_t player,int slot) {
+    if (!specials::available) return "Install the native DS3 pack";
+    if (!player || !installed || !gunsOk || !specials::Ready()) return "Weapon system unavailable";
+    if (pendingGun.idx>=0) return "Waiting for a weapon";
+    if (specials::Owns(player,slot)) return "Already in inventory";
+    if (bot::ThisBool0(base+bot::kInventoryIsFullRva,player+bot::kWeaponInventory)!=0) return "Free an inventory slot first";
+    uint32_t qm=0;
+    if (!Read(base+bot::kQuartermasterRva,&qm,4) || !qm ||
+        !bot::GunEntryRaw(qm,reinterpret_cast<const unsigned char*>(specials::proxyIds[slot])))
+        return "Brushed variant unavailable";
+    return nullptr;
+}
 void BuyGun(const Item& it, uint32_t player, int32_t before) {
-    const int idx = it.ref;
-    const coop_shop::GunEntry& gun = coop_shop::kGuns[idx];
+    const int special = it.kind==Kind::SpecialWeapon ? it.ref : 0;
+    if (special) {
+        if (const char* reason=SpecialBlock(player,special)) {
+            SetStatus(coop_shop::kStatusBad,"%s",reason);
+            return;
+        }
+    }
+    const int idx = special ? (special==1 ? 0 : 2) : it.ref;
+    const auto gun = OrderEntry(idx,special);
     uint32_t qm = 0;
     char result[200];
     int32_t after = before;
@@ -794,7 +835,7 @@ void BuyGun(const Item& it, uint32_t player, int32_t before) {
         LogBuy(it, it.price, before, Credits(player), result);
         return;
     }
-    pendingGun = PendingGun{idx, proxy, player, it.price, GetTickCount()};
+    pendingGun = PendingGun{idx, proxy, player, it.price, GetTickCount(),special};
     InterlockedIncrement(&gunsOrdered);
     Paid(it.price);
     std::snprintf(result, sizeof(result), "placeholder %08X in a slot, gun requisitioned; waiting for it%s%s", proxy, movedToSafe ? "; replaced the " : "",
@@ -979,6 +1020,9 @@ void Buy(uint32_t player) {
     case Kind::Ammo: case Kind::MedSmall: case Kind::MedMedium: case Kind::MedLarge: case Kind::StasisPack: BuySupply(it, player, before); break;
     case Kind::SupplyDrop: BuySupplyDrop(it, player, before); break;
     case Kind::Gun: BuyGun(it, player, before); break;
+    case Kind::SpecialWeapon:
+        BuyGun(it,player,before);
+        break;
     case Kind::UpgradeGun: case Kind::UpgradeRig: case Kind::UpgradeStasis: BuyUpgrade(it, player, before); break;
     case Kind::Suit: BuySuit(it, player, before); break;
     case Kind::TurretRefill: case Kind::MineRecharge: case Kind::FieldRecharge: BuyGadget(it, player, before); break;
@@ -1008,7 +1052,7 @@ void PollPending(DWORD now) {
     if (pendingGun.idx >= 0) {
         const PendingGun p = pendingGun;
         const DWORD age = Age(now, p.startedAt);
-        const coop_shop::GunEntry& gun = coop_shop::kGuns[p.idx];
+        const auto gun = OrderEntry(p.idx,p.special);
         const uint32_t player = LocalCampaignPlayer();
         bool waiting = false, arrived = false;
         uint32_t entries = 0, size = 0;
@@ -1018,7 +1062,8 @@ void PollPending(DWORD now) {
                 uint32_t ref = 0, vtable = 0;
                 if (!Read(entries + i * bot::kInventoryEntry + 4, &ref, 4) || ref < 0x10010) continue;
                 if (ref - 0x10 == p.proxy) waiting = true;
-                else if (Read(ref - 0x10, &vtable, 4) && vtable == base + gun.vtableRva) arrived = true;
+                else if (p.special ? specials::Variant(ref-0x10)==p.special :
+                         (Read(ref - 0x10, &vtable, 4) && vtable == base + gun.vtableRva)) arrived = true;
             }
         }
         if (player != p.player) {
@@ -1212,6 +1257,9 @@ void TickInner() {
     // The open key only where the terminal can open; the game never sees it there.
     focusrate::panelKey[key & 0xFF] = mpMap || campaignAllowed || storeCampaignForce != 0;
     const bool focused = necro::GameWindowFocused();
+    if (specials::available)
+        specials::Tick(player, sim, focused && !paused && !noTerminal && !open && !RigOpen() &&
+                       !InterlockedCompareExchange(&focusrate::panelHolds, 0, 0), !paused && !noTerminal);
     auto down = [&](int vk) { return focused && vk && (GetAsyncKeyState(vk) & 0x8000) != 0; };
     const bool toggle = toggleEdge.Pressed(down(key));
     const bool escape = escapeEdge.Pressed(escapeCloses && down(VK_ESCAPE));
@@ -1304,6 +1352,7 @@ bool Matches(uint32_t rva, const unsigned char* bytes, size_t size) {
 bool Install(FILE* log, const std::string& ini) {
     wanted = GetPrivateProfileIntA("Shop", "Enabled", 0, ini.c_str()) != 0;
     if (!wanted) { std::fprintf(log, "shop off ([Shop] Enabled=0)\n"); return false; }
+    specials::Load(ini, log);
     key = GetPrivateProfileIntA("Shop", "Key", 'V', ini.c_str());
     if (key <= 0 || key > 255) key = 'V';
     campaignAllowed = GetPrivateProfileIntA("Shop", "Campaign", 0, ini.c_str()) != 0;

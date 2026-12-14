@@ -1957,6 +1957,7 @@ void UnbindBackBuffer(void* d) {
     VCall<ULONG>(target, kRelease);
     if (depth) VCall<ULONG>(depth, kRelease);
 }
+#include "runtime_ds3_weapons_draw.inc"
 void DrawFrame(uint32_t device) {
     void* d = reinterpret_cast<void*>(static_cast<uintptr_t>(device));
     uint32_t global = 0;
@@ -2080,6 +2081,10 @@ void DrawFrame(uint32_t device) {
     // The panel shows the wave itself; the HUD keeps out of its way. The marks
     // stay under the HUD and away from the curtain, the panel and the banner.
     const bool clean = InterlockedCompareExchange(&cameraHidden, 0, 0) != 0;
+    if (!panel && !clean && !CurtainUp() && specials::visible) {
+        DrawSpecial(static_cast<int>(desc.width), static_cast<int>(desc.height));
+        Flush();
+    }
     const bool hudNow = !panel && !clean && hudView.line[0] && InterlockedCompareExchange(&hudVisible, 0, 0);
     const bool subtitlesNow = !panel && !clean && !CurtainUp() && subtitleView.count > 0 && InterlockedCompareExchange(&subtitlesVisible, 0, 0);
     const bool marksNow = !panel && !clean && !CurtainUp() && !(bannerView.until && static_cast<LONG>(bannerView.until - GetTickCount()) > 0) && marksView.count > 0 &&
@@ -2704,7 +2709,7 @@ void OnEndScene(safetyhook::Context& ctx) {
         Line("drawing again after a 30 s pause (%s)", disabledWhy);
     }
     NoteLoadingScreen(GetTickCount());   // 0.1.3.404: before the messages are taken
-    const bool banner = TakeBanner() | TakeNote() | TakeCornerNotice();
+    const bool banner = TakeBanner() | TakeNote() | TakeCornerNotice() | (specials::visible != 0);
     const bool hintUp = TakeHint();
     const bool pageUp = TakePage();
     const bool chatUp = TakeChat();

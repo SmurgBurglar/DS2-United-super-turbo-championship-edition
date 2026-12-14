@@ -844,6 +844,17 @@ const char* ShopMissing(bool what) {
     return what ? nullptr : "A shop function did not match";
 }
 void GiveGun(int idx, uint32_t player) {
+    if (idx>=coop_shop::kGunCount) {
+        const int slot=idx-coop_shop::kGunCount+1;
+        if (slot>2) return;
+        if (const char* why=shop::SpecialBlock(player,slot)) { SetStatus(coop_shop::kStatusBad,"%s",why); return; }
+        progress::Taint("a free gun");
+        shop::BuyGun(Free(coop_shop::Kind::SpecialWeapon,slot,specials::Name(slot)),player,shop::Credits(player));
+        const bool ordered=shop::pendingGun.special==slot;
+        SetStatus(ordered ? coop_shop::kStatusGood : coop_shop::kStatusBad,
+                  "%s: %s",specials::Name(slot),ordered ? "ordered" : "order failed");
+        return;
+    }
     InterlockedIncrement(&gunsAsked);
     progress::Taint("a free gun");
     if (const char* why = ShopMissing(shop::gunsOk)) { SetStatus(coop_shop::kStatusBad, "%s", why); return; }
@@ -1960,7 +1971,7 @@ int RowCount(int tab) {
     int n = 0;
     switch (tab) {
     case coop_debug::kLevels: n = static_cast<int>(coop_debug::kCheckpointCount); break;
-    case coop_debug::kWeapons: n = coop_shop::kGunCount; break;
+    case coop_debug::kWeapons: n = coop_shop::kGunCount + 2; break;
     case coop_debug::kSupplies: n = SupplyCount(); break;
     case coop_debug::kSuits: n = bot::kSuitKinds; break;
     case coop_debug::kCheats: n = coop_debug::kCheatTabShownCount; break;   // 0.1.3.284: the power-ups are on GAMEPLAY; 0.1.3.415: four rows hidden
@@ -1989,6 +2000,15 @@ void RowText(int tab, int row, uint32_t player, DWORD now, coop_shop::Row& r, ch
         return;
     }
     case coop_debug::kWeapons: {
+        if (row>=coop_shop::kGunCount) {
+            const int slot=row-coop_shop::kGunCount+1;
+            const char* reason=shop::SpecialBlock(player,slot);
+            std::snprintf(r.label,sizeof(r.label),"%s",specials::Name(slot));
+            std::snprintf(r.right,sizeof(r.right),"%s",reason ? "LOCKED" : "GIVE");
+            std::snprintf(detail,detailSize,"%s",reason ? reason : "Give to a free inventory slot. Equip and press K for special fire.");
+            if (reason) r.style=coop_shop::kRowUnavailable;
+            return;
+        }
         int kinds[8];
         const int n = player ? shop::CarriedKinds(player, kinds, nullptr) : 0;
         bool carried = false;
