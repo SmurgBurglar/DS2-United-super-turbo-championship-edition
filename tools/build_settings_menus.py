@@ -5,6 +5,7 @@ local game data and belong in its randomizer directory.
 """
 import argparse
 import struct
+import sys
 from pathlib import Path
 
 import apx_edit as ax
@@ -291,5 +292,34 @@ def main():
         ok_path.write_text(marker + "\n", encoding="ascii")
 
 
+def build_fonts(game, check):
+    """0.1.3.420: the fonts copy (tools/build_text_assets.py) is built here too. update_ds2united.ps1
+    runs this tool from the unpacked zip, but an older copy of the script (one that predates its
+    "Game fonts" step) left randomizer\\ds2coop_text_assets.str unbuilt in 0.1.3.419 ("game fonts:
+    missing"). A failure here is printed and keeps the stock fonts."""
+    try:
+        import build_text_assets as ta
+        data, toc, report, _ = ta.build(ta.archived(game, ta.STOCK_STR), ta.archived(game, ta.STOCK_TOC))
+        for line in report:
+            print("text assets: " + line)
+        if check:
+            return
+        folder = game / "randomizer"
+        folder.mkdir(exist_ok=True)
+        for suffix, body in ((".str", data), (".toc", toc)):
+            path = folder / (ta.OUT_STEM + suffix)
+            temp = path.with_suffix(suffix + ".tmp")
+            temp.write_bytes(body)
+            temp.replace(path)
+            print("text assets: wrote %s" % path)
+    except BaseException as error:   # SystemExit included: the menus' result stands either way
+        print("text assets: not built (%s); the game keeps its stock fonts" % error)
+
+
 if __name__ == "__main__":
-    main()
+    _args = sys.argv[1:]
+    try:
+        main()
+    finally:
+        if "--game" in _args and _args.index("--game") + 1 < len(_args):
+            build_fonts(Path(_args[_args.index("--game") + 1]), "--check" in _args)
