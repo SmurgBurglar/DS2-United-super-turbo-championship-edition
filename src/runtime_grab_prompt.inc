@@ -110,6 +110,14 @@ int Shakeoff(uint32_t pac) {
     return bot::ShakeoffPressed(input, pad);
 }
 Struggle st;
+// 0.1.3.429 (the user: the icon "still shows a with flashes of byx"; 0.1.3.428's probe: the icon is
+// drawn from the button texture, bound only while it is up): the game shows the icon from the
+// grab's first stage (1), but the button was picked and painted only when the struggle (stage 3)
+// began, so the icon showed A through the grab-in and the pick only from the struggle on - a
+// player who pressed the A seen first missed, and the miss put A back at once. Now the button is
+// picked and painted at the grab's first update and the struggle uses that pick.
+struct Pick { uint32_t pac = 0; int slot = 0, face = 0; bool pad = false, random = false; };
+Pick pick;
 
 void Fail(const char* why, DWORD now) {
     // 0.1.3.384 (the user: "the qte shouldnt deal damage in god mode"): the debug menu's god mode
@@ -150,11 +158,30 @@ bool Handle(void* self, void (*original)(void*)) {
             gate::Event("grab prompt: a grab starts (coordinator %08X, stage %d): effect probe on for 4 s", pac, stage);
         }
     }
+    if (pick.pac != pac && stage < bot::kPacStruggle && bot::PacAuthoritative(pac)) {
+        bool padConnected = false;
+        pick = Pick{};
+        pick.pac = pac;
+        pick.slot = static_cast<int>(((now * 2654435761u) >> 13) & 3u);
+        Inputs(padConnected);
+        const int device = native_settings::promptDevice.load(std::memory_order_relaxed);
+        pick.pad = device == 2 || (device == 0 && padConnected);
+        pick.random = randomButton && overlay::buttonswap::Found() && !(pick.pad && pick.slot == 0);
+        pick.face = !pick.random ? 0 : pick.pad ? pick.slot : 4 + pick.slot;
+        if (pick.face) overlay::buttonswap::AskFace(pick.face);
+        gate::Event("grab prompt: grab starts (stage %d): the button is %s, painted now", stage,
+                    pick.random ? (pick.pad ? kPadNames[pick.slot] : kKeyNames[pick.slot]) : "the game's own");
+    }
+    if (pick.pac == pac && pick.face && stage < bot::kPacStruggle) overlay::buttonswap::AskFace(pick.face);   // held through the grab-in
     if (stage != probedStage) {
         if (probeUntil) gate::Event("grab prompt: grab stage %d -> %d", probedStage, stage);
         probedStage = stage;
     }
     if (stage != bot::kPacStruggle) {
+        if (pick.pac == pac && stage > bot::kPacStruggle && pick.face) {   // ended: the icon's own picture again
+            overlay::buttonswap::AskFace(0);
+            pick.face = 0;
+        }
         if (st.pac == pac) {
             if (st.face) overlay::buttonswap::AskFace(0);
             if (!st.resolved) {
@@ -178,11 +205,13 @@ bool Handle(void* self, void (*original)(void*)) {
         st.held = Inputs(padConnected);
         const int device = native_settings::promptDevice.load(std::memory_order_relaxed);
         st.pad = device == 2 || (device == 0 && padConnected);
+        const bool picked = pick.pac == pac;   // chosen and painted at the grab's start (0.1.3.429)
+        if (picked) { st.slot = pick.slot; st.pad = pick.pad; }
         Read(pac + bot::kPacThreshold, &threshold, 4);
         st.shakeWas = Shakeoff(pac) == 1;
         InterlockedIncrement(&prompts);
         const bool shown = randomButton && overlay::buttonswap::Found();
-        st.random = shown && !(st.pad && st.slot == 0);   // A on a controller: the game's own button
+        st.random = picked ? pick.random : shown && !(st.pad && st.slot == 0);   // A on a controller: the game's own button
         st.face = !st.random ? 0 : st.pad ? st.slot : 4 + st.slot;
         if (st.face) overlay::buttonswap::AskFace(st.face);
         if (st.random)
