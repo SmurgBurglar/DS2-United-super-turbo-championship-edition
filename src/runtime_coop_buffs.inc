@@ -5744,6 +5744,87 @@ void SafeTick(DWORD now) {
     __try { Tick(now); } __except (EXCEPTION_EXECUTE_HANDLER) { on = false; gate::Event("limb bomb: a fault: off"); }
 }
 }  // namespace limbbomb
+// 0.1.3.431 (the user: "can we create an effect to have the unitologist font scrawl over the player",
+// "i want it to flow over the player model can we create an effect via .str/dat?"): a test of the
+// game's own electrocution effect on Isaac, plyhurt_shockchd (global_assets.str: arcs on his body,
+// _shockchdsp, whose strip texture is litng1, and a glow, _shockchdgl). For the test litng1 was
+// redrawn as a column of Unitology letters and the package put into DS2DAT9.DAT by hand
+// (research\dsmod\unitology-script, with its undo); this code only plays the effect. The TEST row
+// "Unitology script on Isaac (test)" plays it on this Isaac (bone 0xFFFF, as the Marker beacons'
+// stasis shell) every kEveryMs; up to 4 copies run at once, the oldest stopped. The effect is found
+// in the VFX manager's table by the first 16 bytes of its buffer (the packed name, as the .vfb file
+// starts: "plyhurt_shockchd"). Logged: "script fx: ...". This machine only (a test).
+namespace scriptfx {
+bool on = false;
+constexpr DWORD kEveryMs = 2000;
+const uint8_t kKey[16] = {'p', 'l', 'y', 'h', 'u', 'r', 't', '_', 's', 'h', 'o', 'c', 'k', 'c', 'h', 'd'};
+uint32_t guid[4]{};
+bool have = false;
+limbglow::Glow fx[4]{};
+int next = 0;
+DWORD lastAt = 0;
+volatile LONG plays = 0, fails = 0;
+__declspec(noinline) bool Find() {
+    uint32_t mgr = 0, table = 0, n = 0;
+    if (!Read(base + fxcolor::kVfxManagerRva, &mgr, 4) || !mgr || !Read(mgr, &table, 4) || !table || !Read(mgr + 4, &n, 4) || !n || n > (1u << 20)) return false;
+    unsigned effects = 0;
+    for (uint32_t b = 0; b < n && !have; ++b) {
+        uint32_t node = 0;
+        if (!Read(table + b * 4, &node, 4)) break;
+        for (unsigned guard = 0; node && guard < 256 && !have; ++guard) {
+            uint32_t data = 0, gp = 0, g[4]{};
+            uint8_t key[16]{};
+            if (Read(node, &data, 4) && data && Read(data, key, 16)) {
+                ++effects;
+                if (!std::memcmp(key, kKey, 16) && Read(data + 0x10, &gp, 4) && gp && Read(gp, g, 16)) {
+                    std::memcpy(guid, g, 16);
+                    have = true;
+                }
+            }
+            if (!Read(node + 4, &node, 4)) break;
+        }
+    }
+    if (have) gate::Event("script fx: plyhurt_shockchd is %08X-%08X-%08X-%08X (%u effects looked at)", guid[0], guid[1], guid[2], guid[3], effects);
+    else gate::Event("script fx: plyhurt_shockchd is NOT loaded (%u effects looked at)", effects);
+    return have;
+}
+void StopAll() {
+    for (limbglow::Glow& g : fx) if (g.slot) limbglow::Stop(g);
+    for (limbglow::Glow& g : fx) g = limbglow::Glow{};
+}
+const char* Toggle(char* out, size_t size) {
+    on = !on;
+    if (!on) {
+        StopAll();
+        gate::Event("script fx: off (%ld played, %ld failed)", plays, fails);
+        std::snprintf(out, size, "Unitology script test off");
+        return out;
+    }
+    have = false;
+    __try { Find(); } __except (EXCEPTION_EXECUTE_HANDLER) { have = false; }
+    if (!have) { on = false; std::snprintf(out, size, "The electrocution effect is not loaded (see the log)"); return out; }
+    lastAt = 0;
+    std::snprintf(out, size, "Unitology script on Isaac every %lu s", static_cast<unsigned long>(kEveryMs / 1000));
+    return out;
+}
+const char* State() { return on ? "ON" : "OFF"; }
+void Tick(DWORD now) {
+    if (!on) return;
+    const uint32_t me = LocalCampaignPlayer();
+    if (!me) { StopAll(); on = false; gate::Event("script fx: no Isaac (the level stopped): off"); return; }
+    if (lastAt && now - lastAt < kEveryMs) return;
+    lastAt = now;
+    limbglow::Glow& g = fx[next];
+    next = (next + 1) % 4;
+    if (g.slot) limbglow::Stop(g);
+    const bool ok = limbbomb::FxOn(g, me, 0xFFFFu, guid);
+    const LONG n = InterlockedIncrement(ok ? &plays : &fails);
+    if (n <= 5 || (n % 50) == 0) gate::Event("script fx: played on Isaac %08X: %s (slot %08X; %ld played, %ld failed)", me, ok ? "ok" : "FAILED", g.slot, plays, fails);
+}
+void SafeTick(DWORD now) {
+    __try { Tick(now); } __except (EXCEPTION_EXECUTE_HANDLER) { on = false; gate::Event("script fx: a fault: off"); }
+}
+}  // namespace scriptfx
 // 0.1.3.386 (the user: "add a blue glowing spot to enemys effected by the twitchy curse that when
 // shot applies stasis to them"): every enemy of the TWITCHY curse's share (escalation::Picked, the
 // host's picks on a partner through cursepick; or every enemy while the debug menu's "Twitchy
@@ -8905,6 +8986,7 @@ void Tick(DWORD now) {
     fxtest::Tick(now);
     fxlook::Tick(now);   // 0.1.3.363: the picked effects on mines, pushed enemies and buff markers
     limbbomb::SafeTick(now);   // 0.1.3.248
+    scriptfx::SafeTick(now);   // 0.1.3.431
     twitchspot::SafeTick(now);   // 0.1.3.386: the TWITCHY curse's blue stasis spot
     cystmine::Tick(now);   // 0.1.3.240
     hunterlook::SafeTick(now);   // 0.1.3.281: the Hunter test

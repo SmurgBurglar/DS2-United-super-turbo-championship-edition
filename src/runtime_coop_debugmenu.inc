@@ -400,6 +400,7 @@ static_assert(coop_debug::CheatBuff(coop_debug::kPowerMaxAmmo) == survival_buffs
               "the cheat menu's power-up rows follow survival_buffs.h");
 bool twitchyCheat = false;   // the director's TWITCHY forced on (the host's)
 }  // namespace debugmenu
+namespace buffs { namespace scriptfx { const char* Toggle(char* out, size_t size); const char* State(); } }   // runtime_coop_buffs.inc: the Unitology script test (0.1.3.431)
 namespace buffs { namespace hunterlook { const char* Press(char* out, size_t size); const char* State(); } }   // 0.1.3.281
 namespace buffs { namespace superk { extern int zoneCheat; } namespace limbglow { extern int pick; const char* Next(char* out, size_t size); } namespace rider { bool Toggle(int crawlerFamily, char* out, size_t size); extern int riders; extern bool on; } }   // runtime_coop_buffs.inc: the zone Super Kinesis rips (-1: its own pick)
 namespace debugmenu {
@@ -1538,7 +1539,8 @@ constexpr int kLineLaserRow = 22;   // 0.1.3.330: Line Gun mine lasers without t
 constexpr int kBeamTestRow = 24;   // 0.1.3.367: the Detonator mine beam through every effect
 constexpr int kStoreCampaignRow = 23;   // 0.1.3.339: the RIG store (and the whole shop) open on a campaign map
 constexpr int kSpawnEditorRow = 25;   // 0.1.3.409: the Spawn Editor for those with no numpad
-constexpr int kFixedRows = 26;
+constexpr int kScriptRow = 26;   // 0.1.3.431: the Unitology script test (the electrocution effect on Isaac)
+constexpr int kFixedRows = 27;
 // 0.1.3.415 (the user: "disable these options from the test tab"): rows the TEST tab no longer
 // shows (scan, the menu's Marker, spawning the loaded items, the air timer, the curse icons, the
 // texture dump, the tutorial box and icon tests, the live Kinesis grab probe, Rivet Gun full
@@ -1576,6 +1578,13 @@ int Alwayses() {
     return n;
 }
 void RowText(int row, uint32_t player, coop_shop::Row& r, char* detail, size_t detailSize) {
+    if (row == kScriptRow) {   // 0.1.3.431
+        std::snprintf(r.label, sizeof(r.label), "%s", "Unitology script on Isaac (test)");
+        std::snprintf(r.right, sizeof(r.right), "%s", buffs::scriptfx::State());
+        if (!player) r.style = coop_shop::kRowUnavailable;
+        std::snprintf(detail, detailSize, "%s", "Plays the electrocution effect on Isaac every 2 s; its arcs are Unitology letters with research\\dsmod\\unitology-script installed");
+        return;
+    }
     if (row == kSpawnEditorRow) {   // 0.1.3.409
         std::snprintf(r.label, sizeof(r.label), "%s", "Spawn editor (More Enemies points)");
         std::snprintf(r.right, sizeof(r.right), "%s", spawnedit::Available() ? "OPEN" : "UNAVAILABLE");
@@ -1757,6 +1766,13 @@ void RowText(int row, uint32_t player, coop_shop::Row& r, char* detail, size_t d
     std::snprintf(detail, detailSize, "GUID %08X-%08X-%08X-%08X", t.guid[0][0], t.guid[0][1], t.guid[0][2], t.guid[0][3]);
 }
 void Use(int row, uint32_t player) {
+    if (row == kScriptRow) {   // 0.1.3.431
+        if (!player) { SetStatus(coop_shop::kStatusBad, "No Isaac here"); return; }
+        char line[96];
+        buffs::scriptfx::Toggle(line, sizeof(line));
+        SetStatus(coop_shop::kStatusInfo, "%s", line);
+        return;
+    }
     if (row == kSpawnEditorRow) {   // 0.1.3.409: it takes the overlay over from the debug menu
         if (!spawnedit::OpenFromDebug()) SetStatus(coop_shop::kStatusBad, "The spawn editor is off ([SpawnEditor] Enabled=0, or the overlay did not install)");
         return;
