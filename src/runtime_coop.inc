@@ -3955,6 +3955,7 @@ namespace shop { void buffs_fxprobe_Note(uint32_t out, const uint32_t* guid, uin
 #include "runtime_coop_nativelobby.inc"
 #include "runtime_coop_upnp.inc"
 #include "runtime_coop_browser.inc"
+#include "runtime_coop_spawnedit.inc"   // 0.1.3.409: [SpawnEditor] the More Enemies spawn point editor
 #include "runtime_coop_chat.inc"         // text chat between the players ([Chat])
 #include "coop_scoreboard.h"
 #include "runtime_coop_missionboard.inc"   // [Scoreboard] RigMissionPage: the RIG's mission page as the scoreboard
@@ -3971,6 +3972,7 @@ void LoadingTick(DWORD now) {
     InterlockedIncrement(&loadingTicks);
     debugmenu::Tick();
     browser::Tick();
+    spawnedit::Tick();                // the spawn editor ([SpawnEditor] Key), 0.1.3.409
     inside = false;
 }
 }  // namespace padpanels
@@ -4281,6 +4283,7 @@ void Poll() {
     arena::Tick(GetTickCount());      // a running campaign arena: doors locked, rooms held
     debugmenu::Tick();                // the debug menu ([Debug] Key, Insert)
     browser::Tick();                  // the in-game server browser ([Browser] Key)
+    spawnedit::Tick();                // the spawn editor ([SpawnEditor] Key), 0.1.3.409
     chat::Tick(GetTickCount());       // text chat ([Chat] Key)
     buffs::Tick(GetTickCount());      // power-up drops: a timed buff that ran out says so
     statsync::Tick(GetTickCount());   // [PlayerStats]: the host's for everyone, and the join messages

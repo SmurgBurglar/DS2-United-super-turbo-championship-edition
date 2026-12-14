@@ -729,11 +729,33 @@ bool KnownSpawnerUsable(uint32_t pointer, const Guid& recorded) {
 }
 // Area rules (`near:<m>` rows): fired from the tick, not from a spawner.
 ds2::ExtraAreaRules extraAreas;
-std::vector<bool> extraAreaFired;
+// 0.1.3.409: per point: fired, waiting for the player to leave its radius once (a point read
+// while the game ran), armed by another point, or activated with a delay (ds2::ExtraChainState).
+std::vector<ds2::ExtraChainState> extraAreaStates;
+// 0.1.3.409: is the point there in this playthrough (its chance, rolled by the seed)
+std::vector<bool> extraAreaActive;
+// 0.1.3.409: points whose enemies are owed: fired, but no live spawner yet. Copies of the
+// rule, so a reload of the file does not lose them; retried every kExtraAreaRetryMs.
+struct ExtraOwed { ds2::ExtraSpawnRule rule; std::string identity; float radius; unsigned misses; };
+std::vector<ExtraOwed> extraOwed;
+DWORD extraOwedRetryAt = 0;
+// 0.1.3.409: names a spawner row's activate= asked for, taken by the next area tick
+std::vector<std::string> extraQueuedActivations;
+// 0.1.3.409: the ordinary kinds a random point draws from when it has no pick= (built once)
+std::vector<std::string> extraOrdinaryKinds;
+volatile LONG extraAreasChained = 0, extraAreasOffThisRun = 0, extraAreasRandom = 0;
+volatile LONG extraSpawnsRejected = 0, extraSpawnsSerial = 0;   // for the Spawn Editor
+// 0.1.3.409: the Spawn Editor's test spawns, made by SpawnEditorTick on the game thread
+struct ExtraTest { std::string kind; unsigned count; float position[3]; float yaw; };
+std::vector<ExtraTest> extraTests;
+char extraTestResult[160] = "";
+// The level stream being played (survival_rt::CurrentStream), for rows with a level. Under extraLock;
+// written on the game thread by ExtraAreaTick at most once a second.
+std::string extraLevelHere;
+DWORD extraLevelReadAt = 0;
+volatile LONG extraAreasOtherLevel = 0, extraAreasClientSkips = 0, extraSpawnsOtherLevel = 0;
 // A rule that found no usable spawner stays unfired and tries again after
 // kExtraAreaRetryMs; one spawner search costs up to 96 lookups on the game thread.
-std::vector<DWORD> extraAreaRetryAt;
-std::vector<unsigned> extraAreaMisses;
 constexpr DWORD kExtraAreaRetryMs = 5000;
 DWORD extraAreaLastPoll = 0;
 volatile LONG extraAreasFired = 0, extraAreasMade = 0, extraAreasNoSpawner = 0, extraAreasNoDonor = 0, extraAreasRetried = 0;
@@ -761,17 +783,46 @@ void LoadExtraSpawns(FILE* log) {
     ds2::ExtraAreaRules areas;
     if (!ds2::parseExtraSpawns(text, parsed, &areas)) {
         std::fprintf(log, "extra_spawns result=rejected (header or a row is malformed); previous rules kept\n");
+        InterlockedExchange(&extraSpawnsRejected, 1);
         return;
     }
+    // 0.1.3.409: a reload while the game runs (the Spawn Editor saved) keeps what each unchanged
+    // area rule already did in this level; a new rule waits until the player has left its radius
+    // once, so the enemy never drops in on the spot where it was just placed.
+    static bool firstLoadDone = false;
+    const bool reload = firstLoadDone;
+    firstLoadDone = true;
+    unsigned kept = 0, fresh = 0, off = 0;
     {
         std::lock_guard<std::mutex> guard(extraLock);
+        std::vector<ds2::ExtraChainState> states(areas.size());
+        std::vector<bool> active(areas.size(), true);
+        std::vector<bool> taken(extraAreas.size(), false);
+        for (size_t i = 0; i < areas.size(); ++i) {
+            size_t match = SIZE_MAX;
+            for (size_t j = 0; j < extraAreas.size() && match == SIZE_MAX; ++j)
+                if (!taken[j] && ds2::sameExtraArea(areas[i], extraAreas[j])) match = j;
+            if (match != SIZE_MAX && match < extraAreaStates.size()) {
+                taken[match] = true;
+                states[i] = extraAreaStates[match];
+                ++kept;
+            } else {
+                states[i].arm.waitLeave = reload;
+                ++fresh;
+            }
+            // 0.1.3.409: the chance column is the chance the point is there in this playthrough
+            active[i] = ds2::extraPointActive(settings.seed, areas[i]);
+            if (!active[i]) ++off;
+        }
         extraSpawns = std::move(parsed);
         extraAreas = std::move(areas);
-        extraAreaFired.assign(extraAreas.size(), false);
-        extraAreaRetryAt.assign(extraAreas.size(), 0);
-        extraAreaMisses.assign(extraAreas.size(), 0);
+        extraAreaStates = std::move(states);
+        extraAreaActive = std::move(active);
     }
-    std::fprintf(log, "extra_spawns result=accepted spawners=%zu rows=%zu areas=%zu\n", extraSpawns.size(), ds2::extraSpawnCount(extraSpawns), extraAreas.size());
+    InterlockedExchange(&extraSpawnsRejected, 0);
+    InterlockedIncrement(&extraSpawnsSerial);
+    std::fprintf(log, "extra_spawns result=accepted spawners=%zu rows=%zu areas=%zu (kept %u, new %u%s; %u not there with seed %u)\n", extraSpawns.size(), ds2::extraSpawnCount(extraSpawns),
+                 extraAreas.size(), kept, fresh, reload && fresh ? ": the new ones fire once you have left their radius" : "", off, static_cast<unsigned>(settings.seed));
 }
 
 // An extra is the donor forced in OnLookup; without the selection hook the
@@ -796,6 +847,27 @@ size_t DonorForKind(const std::string& kind) {
     for (size_t i = 0; i < pool.size(); ++i)
         if (pool[i].privateTemplate && pool[i].family == kind && pool[i].variantName.empty() && !pool[i].passive) return i;
     return SIZE_MAX;
+}
+
+// 0.1.3.409: the kinds a random point draws from when it names none: every family the pool
+// can force (DonorForKind finds it), less the bosses and pieces More Enemies never copies.
+const std::vector<std::string>& ExtraOrdinaryKinds() {
+    if (extraOrdinaryKinds.empty()) {
+        for (const auto& record : pool) {
+            if (!record.privateTemplate || !record.variantName.empty() || record.passive || record.family.empty()) continue;
+            if (ds2::moreEnemiesProtectedFamily(record.family)) continue;
+            if (std::find(extraOrdinaryKinds.begin(), extraOrdinaryKinds.end(), record.family) == extraOrdinaryKinds.end())
+                extraOrdinaryKinds.push_back(record.family);
+        }
+        std::sort(extraOrdinaryKinds.begin(), extraOrdinaryKinds.end());
+    }
+    return extraOrdinaryKinds;
+}
+// 0.1.3.409: the enemies one firing of `rule` makes (random draws, multiply), by the seed.
+std::vector<std::string> ExtraFiringKinds(const ds2::ExtraSpawnRule& rule, const std::string& identity, uint32_t firing) {
+    if (rule.random()) InterlockedIncrement(&extraAreasRandom);
+    return ds2::extraFiringKinds(rule, static_cast<uint32_t>(settings.seed), identity, firing, ExtraOrdinaryKinds(),
+        [](const std::string& kind) { return moreEnemies.enabled ? ds2::moreEnemiesTotalFor(moreEnemies, moreEnemiesFamilyTotals, kind) : 1u; });
 }
 
 bool ApplyPlacement(uint32_t actor, const ds2::ExtraSpawnRule& rule) {
@@ -837,7 +909,12 @@ unsigned RunExtraSpawns(uintptr_t spawner, uint32_t attributes, uint32_t trigger
         std::lock_guard<std::mutex> guard(extraLock);
         const auto it = extraSpawns.find(guid);
         if (it == extraSpawns.end()) return 0;
-        rules = it->second;
+        // 0.1.3.409: a row with a level only on that level
+        for (const auto& rule : it->second) {
+            if (ds2::extraLevelMatches(rule.level, extraLevelHere)) rules.push_back(rule);
+            else InterlockedIncrement(&extraSpawnsOtherLevel);
+        }
+        if (rules.empty()) return 0;
     }
     if (!Writable(spawner + kFuncSpawnCount, sizeof(int))) return 0;
     const bool hideCompletion = completion != 0;
@@ -855,9 +932,19 @@ unsigned RunExtraSpawns(uintptr_t spawner, uint32_t attributes, uint32_t trigger
         const auto& rule = rules[r];
         const Guid salt{static_cast<uint32_t>(r), rule.count, rule.chance, 0x45585452u};
         if (rule.chance < 100 && ::ds2::stableHash(settings.seed, guid, salt, 0x45585452u) % 100 >= rule.chance) continue;
-        const size_t donor = DonorForKind(rule.kind);
-        if (donor == SIZE_MAX) { InterlockedIncrement(&extraSpawnsNoDonor); continue; }
-        for (unsigned copy = 0; copy < rule.count; ++copy) {
+        // 0.1.3.409: activate= is taken by the next area tick (never spawns from inside this hook)
+        if (!rule.activate.empty()) {
+            std::lock_guard<std::mutex> guard(extraLock);
+            for (const auto& id : rule.activate)
+                if (extraQueuedActivations.size() < 64) extraQueuedActivations.push_back(id);
+        }
+        // 0.1.3.409: kind random draws each enemy, multiply=1 copies it as [MoreEnemies] says
+        char identity[64];
+        std::snprintf(identity, sizeof(identity), "%08X-%08X-%08X-%08X#%u", guid[0], guid[1], guid[2], guid[3], static_cast<unsigned>(r));
+        const auto kinds = ExtraFiringKinds(rule, identity, static_cast<uint32_t>(authoredCount));
+        for (const auto& kind : kinds) {
+            const size_t donor = DonorForKind(kind);
+            if (donor == SIZE_MAX) { InterlockedIncrement(&extraSpawnsNoDonor); continue; }
             int parked = kMoreEnemiesCountSentinel;
             if (!WriteBytes(spawner + kFuncSpawnCount, &parked, sizeof(parked))) break;
             forcedDonorIndex = donor;
@@ -1558,89 +1645,189 @@ void SwappedTick() {
     }
 }
 
+// 0.1.3.409: which points are there in this playthrough, again (a co-op client takes the
+// host's seed; the ini's seed changed while the game ran).
+void ReseedExtraAreas() {
+    std::lock_guard<std::mutex> guard(extraLock);
+    extraAreaActive.assign(extraAreas.size(), true);
+    for (size_t i = 0; i < extraAreas.size(); ++i) extraAreaActive[i] = ds2::extraPointActive(settings.seed, extraAreas[i]);
+}
 void ResetExtraAreas() {
     ResetReenable();
+    ReseedExtraAreas();
     std::lock_guard<std::mutex> guard(extraLock);
-    std::fill(extraAreaFired.begin(), extraAreaFired.end(), false);
-    std::fill(extraAreaRetryAt.begin(), extraAreaRetryAt.end(), 0);
-    std::fill(extraAreaMisses.begin(), extraAreaMisses.end(), 0);
+    // a checkpoint reload or a new level arms every point again; owed enemies and queued
+    // activations belong to the level that was left
+    std::fill(extraAreaStates.begin(), extraAreaStates.end(), ds2::ExtraChainState{});
+    extraOwed.clear();
+    extraOwedRetryAt = 0;
+    extraQueuedActivations.clear();
 }
 
 namespace stats { void Tick(); }   // runtime_stats.inc, included after this file: [PlayerStats]
 // Game thread, from the tick: an area rule fires once when the player is
 // within its radius of the spot.
+namespace survival_rt { bool CurrentStream(char* out, size_t size); }   // runtime_survival.inc, included later
+// Game thread: the level stream being played, read again at most once a second.
+void ReadExtraLevel(DWORD now) {
+    if (extraLevelReadAt && now - extraLevelReadAt < 1000) return;
+    extraLevelReadAt = now ? now : 1;
+    char stream[96] = "";
+    if (!survival_rt::CurrentStream(stream, sizeof(stream))) stream[0] = 0;
+    std::string level = stream;
+    if (!ds2::validExtraLevel(level)) level.clear();
+    std::lock_guard<std::mutex> guard(extraLock);
+    if (level != extraLevelHere) {
+        char text[200];
+        std::snprintf(text, sizeof(text), "extra_spawns level=%s", level.empty() ? "(none)" : level.c_str());
+        placement::Queue(text);
+        extraLevelHere = level;
+    }
+}
+// 0.1.3.409: make one owed firing through `spawner`. False when its kinds have no donor.
+unsigned SpawnOwed(uintptr_t spawner, const ExtraOwed& owed) {
+    const auto kinds = ExtraFiringKinds(owed.rule, owed.identity, 0);
+    unsigned made = 0, noDonor = 0;
+    for (const auto& kind : kinds) {
+        const size_t donor = DonorForKind(kind);
+        if (donor == SIZE_MAX) { ++noDonor; continue; }
+        if (DriveForcedSpawn(spawner, owed.rule, donor)) ++made;
+    }
+    if (noDonor) InterlockedExchangeAdd(&extraAreasNoDonor, static_cast<LONG>(noDonor));
+    InterlockedIncrement(&extraAreasFired);
+    InterlockedExchangeAdd(&extraAreasMade, static_cast<LONG>(made));
+    Guid sid{};
+    Read(spawner + 0x24, sid.data(), 16);
+    const auto& rule = owed.rule;
+    char text[300]{};
+    std::snprintf(text, sizeof(text), "extra_area %s kind=%s x%zu at (%.1f %.1f %.1f) radius=%.1f via spawner=%08X-%08X made=%u%s",
+                  rule.id.empty() ? "-" : rule.id.c_str(), rule.kind.c_str(), kinds.size(), rule.position[0], rule.position[1], rule.position[2],
+                  owed.radius, sid[0], sid[1], made, noDonor ? " (a kind has no donor in the pool)" : "");
+    placement::Queue(text);
+    return made;
+}
+
 void ExtraAreaTick() {
-    if (!extraSpawnsEnabled || !selectionHook) return;
-    NameKnownSpawners();
+    if (!selectionHook) return;
     const DWORD now = GetTickCount();
+    ReadExtraLevel(now);   // the Spawn Editor shows it whether or not extra spawns are on
+    if (!extraSpawnsEnabled) return;
+    NameKnownSpawners();
     if (now - extraAreaLastPoll < 250) return;
     extraAreaLastPoll = now;
-    std::vector<std::pair<size_t, ds2::ExtraAreaRule>> due;
+    // 0.1.3.409: a co-op client's own NPC spawns are suppressed (the host's enemies come as
+    // ghosts), so area rules fire on the host only, like MoreEnemies and the spawner rows.
+    if (CoopClient()) { InterlockedIncrement(&extraAreasClientSkips); return; }
     float position[3]{}, forward[3]{};
+    const bool havePlayer = placement::PlayerTransform(position, forward);
     {
         std::lock_guard<std::mutex> guard(extraLock);
-        if (extraAreas.empty()) return;
-        if (!placement::PlayerTransform(position, forward)) return;
-        for (size_t i = 0; i < extraAreas.size(); ++i) {
-            if (extraAreaFired[i]) continue;
-            if (extraAreaRetryAt[i] && static_cast<LONG>(now - extraAreaRetryAt[i]) < 0) continue;
-            const auto& r = extraAreas[i].rule;
-            const float dx = r.position[0] - position[0], dy = r.position[1] - position[1], dz = r.position[2] - position[2];
-            if (dx * dx + dy * dy + dz * dz <= extraAreas[i].radius * extraAreas[i].radius) due.emplace_back(i, extraAreas[i]);
+        if (!extraAreas.empty() && extraAreaStates.size() == extraAreas.size() && extraAreaActive.size() == extraAreas.size()) {
+            std::vector<size_t> fire;
+            // 1. activations a spawner row asked for
+            if (!extraQueuedActivations.empty()) {
+                std::vector<size_t> work;
+                ds2::extraChainActivate(extraAreas, extraAreaActive, extraAreaStates, extraQueuedActivations, SIZE_MAX, extraLevelHere, now, work);
+                extraQueuedActivations.clear();
+                for (size_t i : work) ds2::extraChainFire(extraAreas, extraAreaActive, extraAreaStates, i, extraLevelHere, now, fire);
+            }
+            // 2. delayed activations whose time has come
+            ds2::extraChainDue(extraAreas, extraAreaActive, extraAreaStates, extraLevelHere, now, fire);
+            // 3. the player near a point
+            for (size_t i = 0; havePlayer && i < extraAreas.size(); ++i) {
+                auto& st = extraAreaStates[i];
+                if (st.arm.fired) continue;
+                const auto& r = extraAreas[i].rule;
+                if (!ds2::extraLevelMatches(r.level, extraLevelHere)) continue;
+                const float dx = r.position[0] - position[0], dy = r.position[1] - position[1], dz = r.position[2] - position[2];
+                const bool inside = dx * dx + dy * dy + dz * dz <= extraAreas[i].radius * extraAreas[i].radius;
+                if (!ds2::extraProximityDue(extraAreas[i], st, inside)) continue;
+                if (!extraAreaActive[i]) {
+                    // not there in this playthrough: it never fires, and never activates anything
+                    st.arm.fired = true;
+                    InterlockedIncrement(&extraAreasOffThisRun);
+                    continue;
+                }
+                ds2::extraChainFire(extraAreas, extraAreaActive, extraAreaStates, i, extraLevelHere, now, fire);
+            }
+            for (size_t i : fire) {
+                if (i >= extraAreas.size()) continue;
+                if (extraAreas[i].rule.trigger != ds2::ExtraTrigger::Near) InterlockedIncrement(&extraAreasChained);
+                if (extraOwed.size() < 64)
+                    extraOwed.push_back(ExtraOwed{extraAreas[i].rule, ds2::extraPointIdentity(extraAreas[i]), extraAreas[i].radius, 0});
+            }
         }
     }
-    // At most one spawner search per pass: when it finds nothing, every other
-    // due rule would find nothing too and just waits for its retry.
-    bool searched = false, spawnerFound = false;
-    uintptr_t spawner = 0;
-    auto markFired = [](size_t index) {
+    // 4. the enemies owed. At most one spawner search per pass: when it finds nothing, every
+    // owed firing would find nothing too and they all wait for the retry.
+    std::vector<ExtraOwed> owed;
+    {
         std::lock_guard<std::mutex> guard(extraLock);
-        if (index < extraAreaFired.size()) extraAreaFired[index] = true;
-    };
-    for (const auto& item : due) {
-        const auto& rule = item.second.rule;
-        char text[256]{};
-        const size_t donor = DonorForKind(rule.kind);
-        if (donor == SIZE_MAX) {
-            // the pool does not change during a session, so this never retries
-            markFired(item.first);
-            InterlockedIncrement(&extraAreasNoDonor);
-            std::snprintf(text, sizeof(text), "extra_area kind=%s at (%.1f %.1f %.1f): no donor in the pool", rule.kind.c_str(), rule.position[0], rule.position[1], rule.position[2]);
-            placement::Queue(text);
-            continue;
-        }
-        if (!searched) {
-            searched = true;
-            spawner = SpawnerForAreaRule();
-            spawnerFound = spawner != 0;
-        }
-        if (!spawnerFound) {
-            unsigned misses = 0;
-            {
-                std::lock_guard<std::mutex> guard(extraLock);
-                if (item.first < extraAreaRetryAt.size()) {
-                    extraAreaRetryAt[item.first] = (now + kExtraAreaRetryMs) | 1;
-                    misses = ++extraAreaMisses[item.first];
-                }
-            }
-            InterlockedIncrement(misses <= 1 ? &extraAreasNoSpawner : &extraAreasRetried);
-            // said once per rule and level, the retries only count
-            if (misses == 1) {
-                std::snprintf(text, sizeof(text), "extra_area kind=%s at (%.1f %.1f %.1f): no live spawner with a resolvable target; retrying every %lu s", rule.kind.c_str(), rule.position[0], rule.position[1], rule.position[2], kExtraAreaRetryMs / 1000);
+        if (extraOwed.empty()) return;
+        if (extraOwedRetryAt && static_cast<LONG>(now - extraOwedRetryAt) < 0) return;
+        owed.swap(extraOwed);
+    }
+    const uintptr_t spawner = SpawnerForAreaRule();
+    if (!spawner) {
+        std::lock_guard<std::mutex> guard(extraLock);
+        for (auto& item : owed) {
+            InterlockedIncrement(item.misses ? &extraAreasRetried : &extraAreasNoSpawner);
+            if (!item.misses++) {
+                char text[256];
+                std::snprintf(text, sizeof(text), "extra_area kind=%s at (%.1f %.1f %.1f): no live spawner with a resolvable target; retrying every %lu s",
+                              item.rule.kind.c_str(), item.rule.position[0], item.rule.position[1], item.rule.position[2], kExtraAreaRetryMs / 1000);
                 placement::Queue(text);
             }
-            continue;
         }
-        markFired(item.first);
-        InterlockedIncrement(&extraAreasFired);
-        unsigned made = 0;
-        for (unsigned copy = 0; copy < rule.count; ++copy)
+        owed.insert(owed.end(), extraOwed.begin(), extraOwed.end());
+        extraOwed.swap(owed);
+        extraOwedRetryAt = (now + kExtraAreaRetryMs) | 1;
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> guard(extraLock);
+        extraOwedRetryAt = 0;
+    }
+    for (const auto& item : owed) SpawnOwed(spawner, item);
+}
+
+// 0.1.3.409: the Spawn Editor's TEST: `count` enemies of `kind` (or random) at a spot, now,
+// whether or not ExtraSpawns is on and whatever the point's chance or trigger.
+void SpawnEditorTick() {
+    std::vector<ExtraTest> tests;
+    {
+        std::lock_guard<std::mutex> guard(extraLock);
+        if (extraTests.empty()) return;
+        tests.swap(extraTests);
+    }
+    auto result = [](const char* format, auto... args) {
+        std::lock_guard<std::mutex> guard(extraLock);
+        std::snprintf(extraTestResult, sizeof(extraTestResult), format, args...);
+    };
+    if (!selectionHook || CoopClient()) { result("%s", "Test refused: the host spawns enemies"); return; }
+    const uintptr_t spawner = SpawnerForAreaRule();
+    if (!spawner) { result("%s", "Test: no live spawner in this area yet; walk on and try again"); return; }
+    for (const auto& test : tests) {
+        ds2::ExtraSpawnRule rule;
+        rule.kind = test.kind;
+        rule.count = test.count ? test.count : 1;
+        rule.hasPosition = true;
+        rule.hasYaw = true;
+        rule.position[0] = test.position[0]; rule.position[1] = test.position[1]; rule.position[2] = test.position[2];
+        rule.yaw = test.yaw;
+        rule.arrival = ds2::ExtraArrival::Direct;
+        static uint32_t firing = 0;
+        const auto kinds = ExtraFiringKinds(rule, "spawn-editor-test", ++firing);
+        unsigned made = 0, noDonor = 0;
+        for (const auto& kind : kinds) {
+            const size_t donor = DonorForKind(kind);
+            if (donor == SIZE_MAX) { ++noDonor; continue; }
             if (DriveForcedSpawn(spawner, rule, donor)) ++made;
-        InterlockedExchangeAdd(&extraAreasMade, static_cast<LONG>(made));
-        Guid sid{};
-        Read(spawner + 0x24, sid.data(), 16);
-        std::snprintf(text, sizeof(text), "extra_area kind=%s x%u at (%.1f %.1f %.1f) radius=%.1f via spawner=%08X-%08X made=%u", rule.kind.c_str(), rule.count,
-                      rule.position[0], rule.position[1], rule.position[2], item.second.radius, sid[0], sid[1], made);
+        }
+        result("Test %s: %u of %zu made%s", test.kind.c_str(), made, kinds.size(), noDonor ? ", a kind is not in this run's pool" : "");
+        char text[240];
+        std::snprintf(text, sizeof(text), "spawn_editor test kind=%s x%zu at (%.1f %.1f %.1f) made=%u no_donor=%u", test.kind.c_str(), kinds.size(),
+                      test.position[0], test.position[1], test.position[2], made, noDonor);
         placement::Queue(text);
     }
 }
@@ -1655,6 +1842,7 @@ void DrainDeferredRepeats() {
     RecheckStreamGraph();
     placement::Poll();
     ExtraAreaTick();
+    SpawnEditorTick();         // 0.1.3.409: the Spawn Editor's TEST
     ReenableTick();            // 0.1.3.276: spawn points that come back
     RawTemplateTick();         // 0.1.3.281: DS2Survival_SpawnTemplate (the Hunter test)
     SwappedTick();             // 0.1.3.285: DS2Survival_SpawnSwapped (the Hunter as an Ubermorph)
@@ -2056,6 +2244,16 @@ bool ReloadMoreEnemiesSettings(const std::string& ini, std::string& restartOnly)
         entry.second = static_cast<unsigned>(ConfigInt(ini, "MoreEnemies", entry.first.c_str(),
                                                        static_cast<int>(moreEnemies.defaultTotal), 1,
                                                        static_cast<int>(ds2::kMoreEnemiesMaxPerTrigger)));
+    // 0.1.3.409: [DS2Randomizer] ExtraSpawns on or off while the game runs (the Spawn Editor's
+    // switch). It needs the spawn hook and the selection hook from start; without them it waits
+    // for a restart. Survival-only play keeps it off.
+    {
+        const bool extraWanted = ConfigInt(ini, "DS2Randomizer", "ExtraSpawns", 1, 0, 1) != 0;
+        const bool extraPossible = hooked && static_cast<bool>(selectionHook) && !survivalOnly;
+        if (extraWanted && !extraPossible && !survivalOnly && !extraSpawnsEnabled) restartOnly += " ExtraSpawns";
+        if (!extraWanted) extraSpawnsEnabled = false;
+        else if (extraPossible) extraSpawnsEnabled = true;
+    }
     swarmHorde = static_cast<unsigned>(ConfigInt(ini, "DS2Randomizer", "SwarmHorde", 6, 1, 12));
     packHorde = static_cast<unsigned>(ConfigInt(ini, "DS2Randomizer", "PackHorde", 4, 1, 12));
     // Only the sizes of the hordes the game started with: the map is never grown or cut after
@@ -2209,9 +2407,11 @@ void WriteMoreEnemiesDiagnostics(FILE* log, LONG& flushed) {
     const LONG areasNow = InterlockedCompareExchange(&extraAreasFired, 0, 0) + InterlockedCompareExchange(&extraAreasNoSpawner, 0, 0) +
                           InterlockedCompareExchange(&extraAreasNoDonor, 0, 0);
     if (areasNow != lastAreas) {
-        std::fprintf(log, "extra_areas fired=%ld made=%ld no_spawner=%ld retried=%ld no_donor=%ld\n", InterlockedCompareExchange(&extraAreasFired, 0, 0),
+        std::fprintf(log, "extra_areas fired=%ld made=%ld no_spawner=%ld retried=%ld no_donor=%ld chained=%ld off_this_run=%ld random=%ld client_skips=%ld\n", InterlockedCompareExchange(&extraAreasFired, 0, 0),
                      InterlockedCompareExchange(&extraAreasMade, 0, 0), InterlockedCompareExchange(&extraAreasNoSpawner, 0, 0),
-                     InterlockedCompareExchange(&extraAreasRetried, 0, 0), InterlockedCompareExchange(&extraAreasNoDonor, 0, 0));
+                     InterlockedCompareExchange(&extraAreasRetried, 0, 0), InterlockedCompareExchange(&extraAreasNoDonor, 0, 0),
+                     InterlockedCompareExchange(&extraAreasChained, 0, 0), InterlockedCompareExchange(&extraAreasOffThisRun, 0, 0),
+                     InterlockedCompareExchange(&extraAreasRandom, 0, 0), InterlockedCompareExchange(&extraAreasClientSkips, 0, 0));
         std::fprintf(log, "extra_spawns spawner_registry named=%ld unnamed_dropped=%ld refused_identity=%ld refused_retired=%ld level_resets=%ld\n",
                      InterlockedCompareExchange(&knownSpawnersNamed, 0, 0), InterlockedCompareExchange(&knownSpawnersUnnamed, 0, 0),
                      InterlockedCompareExchange(&knownSpawnersMoved, 0, 0), InterlockedCompareExchange(&knownSpawnersRetired, 0, 0),

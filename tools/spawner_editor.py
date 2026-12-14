@@ -252,7 +252,10 @@ def rule_label(rows):
     return "  |  ".join(parts)
 
 
-EXTRA_HEADER = "source_guid\tkind\tcount\tchance\tx\ty\tz\tyaw\tarrival"
+# 0.1.3.409: the in-game Spawn Editor writes two more columns (level, options: chains, random
+# and multiplied enemies). This tool keeps them as they are and writes the same header, so rows
+# from either reach the randomizer unchanged.
+EXTRA_HEADER = "source_guid\tkind\tcount\tchance\tx\ty\tz\tyaw\tarrival\tlevel\toptions"
 PLACEMENT = re.compile(r"^placement: x=(-?[\d.]+) y=(-?[\d.]+) z=(-?[\d.]+) yaw=(-?\d+)")
 NEAR_SPAWNER = re.compile(r"^ placement spawner ([0-9A-F]{8}(?:-[0-9A-F]{8}){3}) distance=([\d.]+) yaw=(-?\d+)")
 # Boss families come only through extra-spawn rules; the rest are the pool families.

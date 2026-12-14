@@ -23,6 +23,7 @@
 #include "settings/ini_watch.h"
 #include "spawner_rules.h"
 #include "extra_spawns.h"
+#include "spawn_editor_api.h"   // 0.1.3.409: the co-op half's Spawn Editor
 #include "more_enemies.h"
 #include "reenable.h"          // 0.1.3.276 (restored from the user's earlier fixed9 build): ReenableSpawns
 #include "infector_corpses.h"  // 0.1.3.276 (restored from the user's earlier fixed9 build): [Gameplay] InfectorIgnoresPlayer
@@ -1185,6 +1186,7 @@ extern "C" __declspec(dllexport) int __cdecl DS2Randomizer_SetSessionSeed(unsign
         result |= 1;
     }
     if (changed && ds2_schematic_runtime::Reseed(wanted, nullptr)) result |= 2;
+    if (changed) ReseedExtraAreas();   // 0.1.3.409: the seeded chance of hand-placed points
     InterlockedExchange(&seed_adopt::current, static_cast<LONG>(seed));
     InterlockedIncrement(active ? &seed_adopt::adoptions : &seed_adopt::reverts);
     InterlockedExchange(&seed_adopt::lastMs, static_cast<LONG>(GetTickCount() - started));
@@ -1218,12 +1220,122 @@ extern "C" __declspec(dllexport) int __cdecl DS2Randomizer_ReloadSettings(char* 
         restartOnly += " Enabled";
     }
     reenable.seed = settings.seed;
+    ReseedExtraAreas();   // 0.1.3.409
     if (ReloadMoreEnemiesSettings(ini, restartOnly)) result |= 4;
     if (!survivalOnly && ds2_schematic_runtime::Reconfigure(ini.c_str(), settings.seed, restartOnly)) result |= 2;
     if (infector_behavior::Reload(ini)) result |= 8;
     InterlockedIncrement(&settingsReloads);
     if (note && noteSize > 0) std::snprintf(note, static_cast<size_t>(noteSize), "%s", restartOnly.empty() ? "" : restartOnly.c_str() + 1);
     return result;
+}
+
+// 0.1.3.409: the Spawn Editor (the co-op half's overlay, runtime_coop_spawnedit.inc). It edits
+// DS2ExtraSpawns.tsv itself and this half reads it again within two seconds (LoadExtraSpawns);
+// these give it what only this half knows. Game thread (the co-op poll); every one is cheap.
+extern "C" __declspec(dllexport) int __cdecl DS2Randomizer_SpawnEditorInfo(ds2::SpawnEditorInfo* info) {
+    if (!info || info->size < sizeof(ds2::SpawnEditorInfo)) return -1;
+    if (!InterlockedCompareExchange(&hooksDone, 0, 0)) return 0;
+    std::memset(reinterpret_cast<char*>(info) + sizeof(info->size), 0, sizeof(ds2::SpawnEditorInfo) - sizeof(info->size));
+    info->version = ds2::kSpawnEditorApiVersion;
+    if (extraSpawnsEnabled) info->flags |= ds2::kSpawnEditorExtraOn;
+    if (selectionHook) info->flags |= ds2::kSpawnEditorSelection;
+    if (CoopClient()) info->flags |= ds2::kSpawnEditorClient;
+    if (moreEnemies.enabled) info->flags |= ds2::kSpawnEditorMoreEnemies;
+    if (InterlockedCompareExchange(&extraSpawnsRejected, 0, 0)) info->flags |= ds2::kSpawnEditorFileRejected;
+    info->seed = static_cast<uint32_t>(settings.seed);
+    info->loadSerial = static_cast<uint32_t>(InterlockedCompareExchange(&extraSpawnsSerial, 0, 0));
+    if (info->loadSerial) info->flags |= ds2::kSpawnEditorFileLoaded;
+    if (placement::PlayerTransform(info->position, info->forward)) info->flags |= ds2::kSpawnEditorPlayer;
+    std::snprintf(info->path, sizeof(info->path), "%s", extraSpawnsPath.c_str());
+    std::lock_guard<std::mutex> guard(extraLock);
+    info->areaPoints = static_cast<uint32_t>(extraAreas.size());
+    std::snprintf(info->level, sizeof(info->level), "%s", extraLevelHere.c_str());
+    std::snprintf(info->lastTest, sizeof(info->lastTest), "%s", extraTestResult);
+    return 1;
+}
+// The kinds the editor offers, in order: index -1 gives the count. Every kind a point can name
+// that this run's pool can make (the ordinary ones a random point draws from, then the rest).
+extern "C" __declspec(dllexport) int __cdecl DS2Randomizer_SpawnEditorKind(int index, char* out, int size) {
+    if (out && size > 0) out[0] = 0;
+    if (!InterlockedCompareExchange(&hooksDone, 0, 0)) return 0;
+    static std::vector<std::string> kinds;
+    static size_t ordinary = 0;
+    if (kinds.empty()) {
+        kinds = ExtraOrdinaryKinds();
+        ordinary = kinds.size();
+        std::vector<std::string> rest;
+        for (const auto& record : pool) {
+            if (!record.privateTemplate || !record.variantName.empty() || record.passive || record.family.empty()) continue;
+            if (std::find(kinds.begin(), kinds.end(), record.family) == kinds.end() &&
+                std::find(rest.begin(), rest.end(), record.family) == rest.end()) rest.push_back(record.family);
+        }
+        std::sort(rest.begin(), rest.end());
+        kinds.insert(kinds.end(), rest.begin(), rest.end());
+    }
+    if (index < 0) return static_cast<int>(kinds.size());
+    if (static_cast<size_t>(index) >= kinds.size() || !out || size <= 0) return 0;
+    std::snprintf(out, static_cast<size_t>(size), "%s", kinds[static_cast<size_t>(index)].c_str());
+    // 2: one a random point draws from when it names none, 1: one it never draws
+    return static_cast<size_t>(index) < ordinary ? 2 : 1;
+}
+// One character per area point, in file order (spawn_editor_api.h). Returns the count written.
+extern "C" __declspec(dllexport) int __cdecl DS2Randomizer_SpawnEditorState(char* out, int size) {
+    if (!out || size <= 0) return 0;
+    out[0] = 0;
+    if (!InterlockedCompareExchange(&hooksDone, 0, 0)) return 0;
+    std::lock_guard<std::mutex> guard(extraLock);
+    int n = 0;
+    for (size_t i = 0; i < extraAreas.size() && n + 1 < size; ++i, ++n) {
+        const auto& st = i < extraAreaStates.size() ? extraAreaStates[i] : ds2::ExtraChainState{};
+        const bool active = i >= extraAreaActive.size() || extraAreaActive[i];
+        char c = 'W';
+        if (!ds2::extraLevelMatches(extraAreas[i].rule.level, extraLevelHere)) c = 'L';
+        else if (!active) c = 'O';
+        else if (st.arm.fired) c = 'F';
+        else if (st.pending) c = 'P';
+        else if (st.armed) c = 'A';
+        out[n] = c;
+    }
+    out[n] = 0;
+    return n;
+}
+// TEST: count enemies of kind ("random" draws from the ordinary kinds) at a spot now. 1 queued,
+// 0 not ready, -1 a co-op client, -2 no selection hook, -3 bad arguments.
+extern "C" __declspec(dllexport) int __cdecl DS2Randomizer_SpawnEditorTest(const char* kind, int count, float x, float y, float z, float yaw) {
+    if (!InterlockedCompareExchange(&hooksDone, 0, 0)) return 0;
+    if (CoopClient()) return -1;
+    if (!selectionHook) return -2;
+    if (!kind || !ds2::validExtraKind(kind) || std::strcmp(kind, "none") == 0 || count < 1 || count > 8 ||
+        !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || !std::isfinite(yaw) ||
+        std::fabs(x) > ds2::kExtraCoordinateMax || std::fabs(y) > ds2::kExtraCoordinateMax || std::fabs(z) > ds2::kExtraCoordinateMax) return -3;
+    std::lock_guard<std::mutex> guard(extraLock);
+    if (extraTests.size() >= 4) return 0;
+    extraTests.push_back(ExtraTest{kind, static_cast<unsigned>(count), {x, y, z}, yaw});
+    std::snprintf(extraTestResult, sizeof(extraTestResult), "Test %s: waiting for the game", kind);
+    return 1;
+}
+// Activate the named point now, as another point would (a near point fires at once, an armed
+// one becomes armed, a delay still runs). 1 queued, 0 not ready, -3 a bad name.
+extern "C" __declspec(dllexport) int __cdecl DS2Randomizer_SpawnEditorActivate(const char* id) {
+    if (!InterlockedCompareExchange(&hooksDone, 0, 0)) return 0;
+    if (!id || !ds2::validExtraId(id)) return -3;
+    std::lock_guard<std::mutex> guard(extraLock);
+    if (extraQueuedActivations.size() >= 64) return 0;
+    extraQueuedActivations.push_back(id);
+    return 1;
+}
+// Arm every point of this level again (as a checkpoint reload does), so a chain can be tried
+// again. Returns the number of points.
+extern "C" __declspec(dllexport) int __cdecl DS2Randomizer_SpawnEditorRearm() {
+    if (!InterlockedCompareExchange(&hooksDone, 0, 0)) return 0;
+    {
+        std::lock_guard<std::mutex> guard(extraLock);
+        for (auto& st : extraAreaStates) { st = ds2::ExtraChainState{}; st.arm.waitLeave = true; }
+        extraOwed.clear();
+        extraOwedRetryAt = 0;
+        extraQueuedActivations.clear();
+        return static_cast<int>(extraAreas.size());
+    }
 }
 
 // [PlayerStats] in co-op (coop_stats_sync.h): the host's co-op plugin reads this PC's own settings

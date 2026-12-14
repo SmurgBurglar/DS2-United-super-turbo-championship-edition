@@ -419,6 +419,7 @@ bool Install(FILE* log, const std::string& ini) {
     arena::Install(log, ini);
     debugmenu::Install(log, ini);
     browser::Install(log, ini);
+    spawnedit::Install(log, ini);   // 0.1.3.409
     enemyspeed::Install(log, ini);
     scenedamage::Install(log, ini);
     survmusic::Install(log, ini);

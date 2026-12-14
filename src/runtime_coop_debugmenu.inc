@@ -21,6 +21,7 @@
 //   power nodes, zero G.
 namespace gamemode { int RequestRestart(); }   // runtime_coop_gamemode.inc
 namespace browser { void CloseForOther(const char* why); }   // runtime_coop_browser.inc: one panel at a time on the overlay
+namespace spawnedit { void CloseForOther(const char* why); bool OpenFromDebug(); bool Available(); }   // 0.1.3.409: runtime_coop_spawnedit.inc
 namespace debugmenu {
 bool enabled = true, installed = false, holdSaves = true;
 FILE* logOut = nullptr;   // the plugin log, kept open for the session
@@ -1536,7 +1537,8 @@ constexpr int kRivetAutoRow = 21;   // 0.1.3.330: Rivet Gun full-auto without wa
 constexpr int kLineLaserRow = 22;   // 0.1.3.330: Line Gun mine lasers without the bench Special
 constexpr int kBeamTestRow = 24;   // 0.1.3.367: the Detonator mine beam through every effect
 constexpr int kStoreCampaignRow = 23;   // 0.1.3.339: the RIG store (and the whole shop) open on a campaign map
-constexpr int kFixedRows = 25;
+constexpr int kSpawnEditorRow = 25;   // 0.1.3.409: the Spawn Editor for those with no numpad
+constexpr int kFixedRows = 26;
 int Rows() { return kFixedRows + typeCount; }
 void QueueAll(bool alwaysOnly) {
     queueHead = queueTail = 0;
@@ -1555,6 +1557,13 @@ int Alwayses() {
     return n;
 }
 void RowText(int row, uint32_t player, coop_shop::Row& r, char* detail, size_t detailSize) {
+    if (row == kSpawnEditorRow) {   // 0.1.3.409
+        std::snprintf(r.label, sizeof(r.label), "%s", "Spawn editor (More Enemies points)");
+        std::snprintf(r.right, sizeof(r.right), "%s", spawnedit::Available() ? "OPEN" : "UNAVAILABLE");
+        if (!spawnedit::Available()) r.style = coop_shop::kRowUnavailable;
+        std::snprintf(detail, detailSize, "%s", "Place extra enemies where you stand: chains, random enemies, a seeded chance. Also on [SpawnEditor] Key (Numpad /)");
+        return;
+    }
     if (row == kLiveKinesisRow) {
         const bool ready = buffs::pick::ProbeReady();
         std::snprintf(r.label, sizeof(r.label), "Live Kinesis grab probe");
@@ -1728,6 +1737,10 @@ void RowText(int row, uint32_t player, coop_shop::Row& r, char* detail, size_t d
     std::snprintf(detail, detailSize, "GUID %08X-%08X-%08X-%08X", t.guid[0][0], t.guid[0][1], t.guid[0][2], t.guid[0][3]);
 }
 void Use(int row, uint32_t player) {
+    if (row == kSpawnEditorRow) {   // 0.1.3.409: it takes the overlay over from the debug menu
+        if (!spawnedit::OpenFromDebug()) SetStatus(coop_shop::kStatusBad, "The spawn editor is off ([SpawnEditor] Enabled=0, or the overlay did not install)");
+        return;
+    }
     if (row == kLiveKinesisRow) {
         if (!player || TitleScreen() || !buffs::pick::ProbeReady()) {
             SetStatus(coop_shop::kStatusBad, "Live Kinesis probe requires a loaded game and working Kinesis hooks");
@@ -2085,6 +2098,7 @@ void Close(const char* why) {
 void Open(DWORD now, uint32_t player, bool menu) {
     if (shop::open) shop::Close("the debug menu opened", coop_shop::GateOut::Open, false);
     browser::CloseForOther("the debug menu opened");
+    spawnedit::CloseForOther("the debug menu opened");
     open = true;
     openedAt = now;
     published = false;
@@ -2292,6 +2306,7 @@ void TickInner() {
         else cursor.row[tab] = row;
     }
     if (use) Use(player, now);
+    if (!open) return;   // 0.1.3.409: the TEST tab's spawn editor row hands the overlay on
     Publish(player, now);
 }
 int TickFilter(unsigned code) {

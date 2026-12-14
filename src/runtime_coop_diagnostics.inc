@@ -43,6 +43,7 @@ void WriteDiagnostics(FILE* log) {
     { static LONG last = -1; const LONG n = InterlockedCompareExchange(&padpanels::loadingTicks, 0, 0);
       if (n != last) { last = n; std::fprintf(log, "panels ticked at a loading screen %ld time(s) (no frame tick there)\n", n); } }
     browser::WriteDiagnostics(log);
+    spawnedit::WriteDiagnostics(log);
     buffs::WriteDiagnostics(log);
     statsync::WriteDiagnostics(log);
     missionboard::WriteDiagnostics(log);

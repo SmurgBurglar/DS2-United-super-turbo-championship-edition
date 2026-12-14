@@ -576,6 +576,11 @@ namespace DS2CoopConfig
                 "On a controller, holding X opens and closes the server browser: on the title screen, in the menus, the pause menu and at loading screens, not in play or in the settings. B closes, LB/RB change the tab, X refreshes. Passwords and names still need the keyboard."));
             add(B(Extras, "Browser", "AutoPublish", 1, "Host Co-op publishes the game",
                 "Picking Host Co-op in the main menu publishes the game in the server browser by itself (named after you, in the public list unless ListPublicly=0)."));
+            add(B(Extras, "SpawnEditor", "Enabled", 1, "Spawn editor",
+                "An overlay panel that places extra enemies (DS2ExtraSpawns.tsv) where you stand: chains of points that activate each other, random or multiplied enemies, and a chance by the seed that a point is there. Needs ExtraSpawns=1 in the randomizer to spawn them. Also the debug menu's TEST tab.")
+                .Under("Spawn editor"));
+            add(Key(Extras, "SpawnEditor", "Key", 111, "Spawn editor key",
+                "Opens and closes the spawn editor. 111 = Numpad /; 0 = only the debug menu row.", v => v < 0 || v > 255 ? 0 : v));
 
             // ---- Bots
             add(B(Bots, "Bot", "Enabled", 0, "Companion bots",

@@ -16,6 +16,14 @@ cl /nologo /W4 /WX /EHsc /std:c++17 /MT tests\extra_spawns_tests.cpp /Fobuild\ex
 if %errorlevel% neq 0 exit /b 1
 build\extra_spawns_tests.exe
 if %errorlevel% neq 0 exit /b 1
+cl /nologo /W4 /WX /EHsc /std:c++17 /MT tests\extra_spawn_chains_tests.cpp /Fobuild\extra_spawn_chains_tests.obj /Febuild\extra_spawn_chains_tests.exe
+if %errorlevel% neq 0 exit /b 1
+build\extra_spawn_chains_tests.exe
+if %errorlevel% neq 0 exit /b 1
+cl /nologo /W4 /WX /EHsc /std:c++17 /MT tests\spawn_editor_tests.cpp /Fobuild\spawn_editor_tests.obj /Febuild\spawn_editor_tests.exe
+if %errorlevel% neq 0 exit /b 1
+build\spawn_editor_tests.exe
+if %errorlevel% neq 0 exit /b 1
 cl /nologo /W4 /WX /EHsc /std:c++17 /MT tests\selection_tests.cpp /Fobuild\selection_tests.obj /Febuild\selection_tests.exe
 if %errorlevel% neq 0 exit /b 1
 build\selection_tests.exe

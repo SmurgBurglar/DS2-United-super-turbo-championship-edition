@@ -17,6 +17,7 @@
 // most 1 MiB); everything that comes back goes through coop_browser.h before it is
 // shown or used. Joining shows the host your IP address and connects your game to his
 // PC: the hint line says so before the second press.
+namespace spawnedit { void CloseForOther(const char* why); }   // 0.1.3.409: runtime_coop_spawnedit.inc
 namespace browser {
 bool enabled = true, installed = false;
 int key = 0xC0;   // VK_OEM_3: the key left of 1 (` ~ on US keyboards)
@@ -1169,6 +1170,7 @@ void Open(DWORD now) {
     }
     if (shop::open) shop::Close("the server browser opened", coop_shop::GateOut::Open, false);
     if (debugmenu::open) debugmenu::Close("the server browser opened");
+    spawnedit::CloseForOther("the server browser opened");   // 0.1.3.409
     LoadSettings();
     open = true;
     openedAt = now;

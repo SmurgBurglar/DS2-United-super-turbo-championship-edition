@@ -280,6 +280,21 @@ bool CurrentMap(char* out, size_t size) {
     std::snprintf(out, size, "%s", buffer);
     return out[0] != 0;
 }
+// 0.1.3.409: the level stream being played (GameMainLoop +0x84, the same field the co-op
+// level sync sends, runtime_coop_level.inc kStreamOffset), for extra-spawn rows with a level.
+// Game thread only.
+bool CurrentStream(char* out, size_t size) {
+    if (!out || !size) return false;
+    out[0] = 0;
+    uint32_t registry = 0;
+    if (!Read(base + kServiceRegistry, &registry, 4) || !registry) return false;
+    static constexpr uint32_t kLoopHash = NameHash("GameMainLoop");
+    const uint32_t loop = FindServiceRaw(registry, kLoopHash);
+    char buffer[96]{};
+    if (!loop || !Read(loop + 0x84, buffer, sizeof(buffer) - 1)) return false;
+    std::snprintf(out, size, "%s", buffer);
+    return out[0] != 0;
+}
 struct Viewer { uint32_t entity = 0; V3 feet, eye, forward; bool alive = true; };
 // The players in PlayerManager slots, slot 0 (Isaac) first; the bots are Players too.
 unsigned ReadViewers(Viewer* out, unsigned cap, uint32_t& local) {
