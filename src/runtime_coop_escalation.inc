@@ -24,6 +24,12 @@ DWORD armSeenAt = 0;     // survmusic went to arming (a partner counts from ther
 LONG roundState = 0, roundWave = 0;
 DWORD breakStartedAt = 0, breakMs = 0;
 volatile LONG roundCards = 0;
+// 0.1.3.464 (the user: "disable the overlay messages for curses and node upgrades"): [Curses]
+// Announcements in DS2Survival.ini. 0 (the default): a curse comes with no box and no icons, the
+// Survival wave's own box (WAVE n, its enemies) and the curses themselves stay; 1: as before 0.1.3.464
+// (a box per curse, the permanent curses' box, the icons under them; the campaign curse's card).
+bool curseAnnouncements = false;
+volatile LONG cursesUnannounced = 0;
 // The break's time left (0 when no break runs); total: its whole length.
 uint32_t NextWaveLeftMs(DWORD now, uint32_t& total) {
     total = breakMs;
@@ -159,6 +165,7 @@ void ReadSettings(const std::string& file) {
         return static_cast<unsigned>(v < lo ? lo : v > hi ? hi : v);
     };
     enabled = num("Campaign", 1, 0, 1) != 0;
+    curseAnnouncements = num("Announcements", 0, 0, 1) != 0;   // 0.1.3.464: Survival's and the campaign's curse boxes
     minutes = num("CampaignMinutes", 5, 1, 120);
     percent = num("CampaignPercent", 25, 1, 100);
     permanent = num("CampaignPermanent", 0, 0, 1) != 0;
@@ -185,8 +192,8 @@ void ReadSettings(const std::string& file) {
     static bool logged = false;
     if (!logged) {
         logged = true;
-        gate::Event("campaign curse: %s, a new one every %u min on %u%% of the enemies, permanent %s", enabled ? "on" : "off ([Curses] Campaign=0)", minutes, percent,
-                    permanent ? "on (CampaignPermanent=1)" : "off");
+        gate::Event("campaign curse: %s, a new one every %u min on %u%% of the enemies, permanent %s, curse boxes %s", enabled ? "on" : "off ([Curses] Campaign=0)", minutes, percent,
+                    permanent ? "on (CampaignPermanent=1)" : "off", curseAnnouncements ? "on ([Curses] Announcements=1)" : "off ([Curses] Announcements=0)");
     }
 }
 // From the receive thread on a partner: the host's state.
@@ -208,6 +215,11 @@ void Publish(const LONG* s) { for (int i = 0; i < 16; ++i) InterlockedExchange(&
 void Card(const LONG* s) {
     const int c = static_cast<int>(s[14]);
     if (!survival_curses::Valid(c)) return;
+    if (!curseAnnouncements) {   // 0.1.3.464: no card ([Curses] Announcements=0); the curse itself is on
+        if (InterlockedIncrement(&cursesUnannounced) <= 20)
+            gate::Event("campaign curse: turn %ld: %s on %ld%% of the enemies, no card ([Curses] Announcements=0)", s[15], survival_curses::Name(c), s[c]);
+        return;
+    }
     char title[64], perm[200] = "";
     std::snprintf(title, sizeof(title), "%s %ld%%", survival_curses::Name(c), s[c]);
     buffs::QueueBox(title, survival_curses::Line(c), "CURSE", 4000);
@@ -391,7 +403,13 @@ void Tick(DWORD now) {
             if (enemies > 0) std::snprintf(count, sizeof(count), "%d ENEMIES", enemies);
             else std::snprintf(count, sizeof(count), "%s", "THEY ARE COMING");
             buffs::QueueClear();   // 0.1.3.232: a wave's boxes replace any still waiting
-            if (c[0]) {
+            if (c[0] && !curseAnnouncements) {
+                // 0.1.3.464 ([Curses] Announcements=0): the wave's box alone, as for a wave with no curse
+                std::snprintf(title, sizeof(title), "WAVE %ld", w);
+                buffs::QueueBox(title, count, "", 4000);
+                InterlockedIncrement(&cursesUnannounced);
+                gate::Event("curse: wave %ld is cursed: %s level %d, %d%% of the enemies, no box ([Curses] Announcements=0)", w, survival_curses::Name(c[0]), shares[14], shares[c[0]]);
+            } else if (c[0]) {
                 // 0.1.3.232 (the user): the wave's box, then a box of its own for each of its curses, one
                 // after the other: its name, level and share, and what it does
                 std::snprintf(title, sizeof(title), "WAVE %ld", w);
@@ -435,7 +453,7 @@ void Tick(DWORD now) {
                 for (int i = 1; i < 14 && used < sizeof(perm); ++i)
                     if (shares[i] > 0 && i != c[0]) used += static_cast<size_t>(std::snprintf(perm + used, sizeof(perm) - used, "%s%s %d%%", used ? ", " : "", survival_curses::Name(i), shares[i]));
                 gate::Event("curse: wave %ld permanent curses: %s", w, perm[0] ? perm : "(only the wave's own)");
-                if (perm[0]) buffs::QueueBox("PERMANENT CURSES", "THEY GO ON EVERY WAVE", perm, 4000);   // 0.1.3.232: after the wave's own
+                if (perm[0] && curseAnnouncements) buffs::QueueBox("PERMANENT CURSES", "THEY GO ON EVERY WAVE", perm, 4000);   // 0.1.3.232: after the wave's own
             }
             InterlockedIncrement(&roundCards);
             breakStartedAt = 0;

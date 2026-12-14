@@ -308,7 +308,9 @@ void Scan(volatile LONG* keyPtr, volatile LONG* ownedPtr, ScanState& st,
         // 0.1.3.404 (the user: "disable the rig special and other similar messages in loading
         // screens"): no reminder each time a level loads (a new tree), only a change seen while
         // playing the same level: the SP filled at the bench, or taken away
-        if (notice && changed && st.shown == tree) overlay::ShowCornerNotice(title, bought ? activeText : hint, color, 5500);
+        // 0.1.3.464 (the user: "disable the overlay messages for curses and node upgrades"): only with
+        // [Shop] UpgradeNotices=1; the Special works the same either way
+        if (notice && changed && st.shown == tree && shop::upgradeNotices) overlay::ShowCornerNotice(title, bought ? activeText : hint, color, 5500);
     }
     st.shown = valid ? tree : 0;
 }

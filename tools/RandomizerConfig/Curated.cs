@@ -853,6 +853,8 @@ namespace DS2CoopConfig
             add(C(Survival, "Shop", "PricePercent2", 70, 10, 300, "Prices with 2 players (%)", "The store's prices in percent with two human players."));
             add(C(Survival, "Shop", "PricePercent3", 80, 10, 300, "Prices with 3 players (%)", "The store's prices in percent with three human players."));
             add(C(Survival, "Shop", "PricePercent4", 100, 10, 300, "Prices with 4+ players (%)", "The store's prices in percent with four or more human players."));
+            add(B(Survival, "Shop", "UpgradeNotices", 0, "Upgrade messages",
+                "On: an upgrade bought in the store, a power node gained in Survival and the RIG Special filled at the bench each get a message on screen. Off: none of them; the store's own status line still says it."));
             add(B(Survival, "Shop", "DuringWaves", 1, "Shop during waves",
                 "Off: the terminal opens only before the first wave and between waves."));
             add(B(Survival, "Semiconductors", "Enabled", 1, "Semiconductors pay credits",
@@ -982,6 +984,7 @@ namespace DS2CoopConfig
             add(C(Curses, "Buffs", "BeaconMarkerAlpha", 45, 5, 100, "Beacon Marker: opacity %", "How solid the Marker beacon is."));
             add(C(Curses, "Buffs", "BeaconMarkerScale", 100, 10, 400, "Beacon Marker: size %", "Its size against the menu's Marker (visual only)."));
             add(C(Curses, "Buffs", "BeaconMarkerLiftCm", 0, -300, 300, "Beacon Marker: lift (cm)", "Raised or lowered over the drop."));
+            add(B(Curses, "Curses", "Announcements", 0, "Curse announcements", "On: a curse coming (a cursed Survival wave, the permanent curses, the campaign's curse) gets a box of its own with its icons. Off: no box and no icons; the wave's own box and the wave line still show, and the curses work the same."));
             add(B(Curses, "Buffs", "CurseIcons", 1, "Curse icons on cards", "Shows the active curse icons with the Survival wave and campaign curse announcements."));
             add(C(Curses, "Buffs", "SuperStasis", 2, 0, 100, "Super Stasis (weight)", "How often this power-up drops against the others. 0 = never. While it runs, every player's own stasis freezes enemies completely, for longer and over a wider area."));
             add(C(Curses, "Buffs", "SuperStasisSeconds", 20, 3, 120, "Super Stasis: seconds", "How long the power-up lasts. A freeze started in it runs its full length."));

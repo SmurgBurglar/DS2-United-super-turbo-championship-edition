@@ -61,6 +61,13 @@ int32_t NodesOf(uint32_t player) {
 bool deliveryOk = false, gunsOk = false, upgradesOk = false, suitsOk = false;
 int key = 'V';
 bool campaignAllowed = false, duringWaves = false, escapeCloses = true, notices = true, requestStreams = false, intoInventory = true, replaceHeld = true;
+// 0.1.3.464 (the user: "disable the overlay messages for curses and node upgrades"): [Shop]
+// UpgradeNotices in DS2United.ini. 0 (the default): an upgrade bought here ("PLASMA CUTTER: DAMAGE
+// UPGRADED"), a power node gained in Survival ("1 Node = 1 Free Upgrade") and the RIG Special filled
+// at the bench come with no message; 1: as before 0.1.3.464. The store's own status line still says it.
+bool upgradeNotices = false;
+volatile LONG upgradeNoticesHeld = 0;
+void ReadUpgradeNotices(const std::string& ini) { upgradeNotices = GetPrivateProfileIntA("Shop", "UpgradeNotices", 0, ini.c_str()) != 0; }
 int rowsWanted = 10;
 int pauseSeconds = 20, startDelaySeconds = 20;
 uint32_t priceGun[coop_shop::kGunCount]{}, priceAmmo[coop_shop::kGunCount]{}, priceSuitOf[bot::kSuitKinds]{};
@@ -933,7 +940,8 @@ void BuyUpgrade(const Item& it, uint32_t player, int32_t before) {
     std::snprintf(name, sizeof(name), "%s", it.label);
     if (char* colon = std::strchr(name, ':')) *colon = 0;
     SetStatus(coop_shop::kStatusGood, nodeUsed ? "%s: %s upgraded with your power node" : "%s: %s upgraded", name, stat);
-    Announce(nodeUsed ? "%s: %s UPGRADED (POWER NODE)" : "%s: %s upgraded", name, stat);
+    if (upgradeNotices) Announce(nodeUsed ? "%s: %s UPGRADED (POWER NODE)" : "%s: %s upgraded", name, stat);
+    else InterlockedIncrement(&upgradeNoticesHeld);   // 0.1.3.464: [Shop] UpgradeNotices=0
     LogBuy(it, price, before, after, result);
 }
 void BuySuit(const Item& it, uint32_t player, int32_t before) {
@@ -1351,6 +1359,7 @@ bool Matches(uint32_t rva, const unsigned char* bytes, size_t size) {
     return std::memcmp(actual, bytes, size) == 0 || (actual[0] == 0xE9 && size > 5 && std::memcmp(actual + 5, bytes + 5, size - 5) == 0);
 }
 bool Install(FILE* log, const std::string& ini) {
+    ReadUpgradeNotices(ini);   // 0.1.3.464: read with the store off too (the power node box, the RIG Special)
     wanted = GetPrivateProfileIntA("Shop", "Enabled", 0, ini.c_str()) != 0;
     if (!wanted) { std::fprintf(log, "shop off ([Shop] Enabled=0)\n"); return false; }
     specials::Load(ini, log);

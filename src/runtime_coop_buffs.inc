@@ -5187,7 +5187,10 @@ void NodeNoticeTick() {
     if (!me) { seenPlayer = 0; seenNodes = -1; return; }
     const int32_t nodes = shop::NodesOf(me);
     const bool survival = shop::survState != coop_shop::kSurvOff && shop::survState >= 0;
-    if (me == seenPlayer && seenNodes >= 0 && nodes > seenNodes && survival) {
+    if (me == seenPlayer && seenNodes >= 0 && nodes > seenNodes && survival && !shop::upgradeNotices) {
+        // 0.1.3.464: no box ([Shop] UpgradeNotices=0); the node itself is there, the store counts it
+        if (InterlockedIncrement(&nodeNotices) <= 20) gate::Event("buffs: power nodes %d -> %d: no box ([Shop] UpgradeNotices=0)", static_cast<int>(seenNodes), static_cast<int>(nodes));
+    } else if (me == seenPlayer && seenNodes >= 0 && nodes > seenNodes && survival) {
         char footer[48];
         std::snprintf(footer, sizeof(footer), "Power nodes: %d", static_cast<int>(nodes));
         ShowBox("POWER NODE", "1 Node = 1 Free Upgrade", footer, 5000);
