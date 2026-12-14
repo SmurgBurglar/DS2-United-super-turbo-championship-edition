@@ -2275,7 +2275,18 @@ void CollectRegion(uintptr_t start, size_t size, std::vector<uint32_t>& out) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
+// 0.1.3.427 (the user: "the fps was low"): what the search and the checks cost, and the frame rate
+volatile LONG scanMsLast = 0, scanMbLast = 0;
+LONG scans = 0, scanMsMax = 0;
+double Ms(LARGE_INTEGER a, LARGE_INTEGER b) {
+    static LARGE_INTEGER f{};
+    if (!f.QuadPart) QueryPerformanceFrequency(&f);
+    return f.QuadPart ? (b.QuadPart - a.QuadPart) * 1000.0 / f.QuadPart : 0.0;
+}
 DWORD WINAPI Collect(LPVOID) {
+    LARGE_INTEGER t0{}, t1{};
+    QueryPerformanceCounter(&t0);
+    uint64_t bytes = 0;
     std::vector<uint32_t> found;
     found.reserve(4096);
     SYSTEM_INFO si{};
@@ -2286,11 +2297,14 @@ DWORD WINAPI Collect(LPVOID) {
     while (at < end && VirtualQuery(reinterpret_cast<void*>(at), &mbi, sizeof(mbi)) == sizeof(mbi)) {
         const uintptr_t rb = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
         if (mbi.State == MEM_COMMIT && mbi.Type == MEM_PRIVATE && !(mbi.Protect & PAGE_GUARD) && (mbi.Protect & 0xFF) == PAGE_READWRITE)
-            CollectRegion(rb, mbi.RegionSize, found);
+            CollectRegion(rb, mbi.RegionSize, found), bytes += mbi.RegionSize;
         if (!mbi.RegionSize || rb + mbi.RegionSize <= at) break;
         at = rb + mbi.RegionSize;
     }
     candidates.swap(found);
+    QueryPerformanceCounter(&t1);
+    InterlockedExchange(&scanMsLast, static_cast<LONG>(Ms(t0, t1)));
+    InterlockedExchange(&scanMbLast, static_cast<LONG>(bytes >> 20));
     InterlockedExchange(&scanState, 2);
     return 0;
 }
@@ -2373,7 +2387,29 @@ void AskFace(int slot) {
 // one at another address after a level load) and draws from either; only the first was written.
 // Now every copy is kept and written, a search for more runs every 15 s and when a grab asks for
 // a face, and "button prompts: N button texture(s)" is logged when the count changes.
+// The frame rate (overlay hook calls, one a frame) and the render-thread time spent here, every 30 s.
+struct Perf { DWORD since = 0; LONG frames = 0; double workMs = 0, worstMs = 0, addMs = 0; int lines = 0; } perf;
+void TickBody(uint32_t device);
 void Tick(uint32_t device) {
+    LARGE_INTEGER a{}, b{};
+    QueryPerformanceCounter(&a);
+    TickBody(device);
+    QueryPerformanceCounter(&b);
+    const double ms = Ms(a, b);
+    const DWORD now = GetTickCount();
+    if (!perf.since) perf.since = now;
+    ++perf.frames;
+    perf.workMs += ms;
+    if (ms > perf.worstMs) perf.worstMs = ms;
+    if (now - perf.since >= 30000) {
+        if (perf.lines++ < 60)
+            gate::Event("button prompts perf: %.1f fps over %.0f s; here %.2f ms in all, worst frame %.2f ms (adding found copies %.1f ms); searches %ld (last %ld ms over %ld MB, worst %ld ms), %d copies",
+                        perf.frames * 1000.0 / (now - perf.since), (now - perf.since) / 1000.0, perf.workMs, perf.worstMs, perf.addMs, scans,
+                        InterlockedCompareExchange(&scanMsLast, 0, 0), InterlockedCompareExchange(&scanMbLast, 0, 0), scanMsMax, static_cast<int>(copies.size()));
+        perf = Perf{now, 0, 0, 0, 0, perf.lines};
+    }
+}
+void TickBody(uint32_t device) {
     if (!loaded || !usable || !device) return;
     const bool focused = [] {
         DWORD pid = 0;
@@ -2402,6 +2438,10 @@ void Tick(uint32_t device) {
     if (face < 0 || face > static_cast<int>(kFaces)) face = 0;
     // a search finished: add the copies not known yet
     if (InterlockedCompareExchange(&scanState, 0, 0) == 2) {
+        LARGE_INTEGER a0{}, a1{};
+        QueryPerformanceCounter(&a0);
+        ++scans;
+        if (InterlockedCompareExchange(&scanMsLast, 0, 0) > scanMsMax) scanMsMax = InterlockedCompareExchange(&scanMsLast, 0, 0);
         int checked = 0, added = 0;
         for (const uint32_t c : candidates) {
             ++checked;
@@ -2415,6 +2455,8 @@ void Tick(uint32_t device) {
         }
         candidates.clear();
         InterlockedExchange(&scanState, 0);
+        QueryPerformanceCounter(&a1);
+        perf.addMs += Ms(a0, a1);
         if (added) {
             InterlockedIncrement(&finds);
             Say("%d button texture(s) now (%d new among %d texture objects), the first holding %s", static_cast<int>(copies.size()), added, checked, tags[copies.front().set]);
