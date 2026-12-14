@@ -95,6 +95,7 @@ struct Struggle {
     int slot = 0, face = 0;     // face: the picture asked for (buttonswap: 0 A, 1-3 B/X/Y, 4-7 W/A/S/D arrows)
     bool random = false;        // slot's button is the one to press (else the game's shakeoff input)
     unsigned held = 0;          // inputs already down when the prompt appeared: they need a fresh press
+    unsigned wrongInputs = 0;   // 0.1.3.426: what was pressed instead (bits as Inputs; 0x100 the game's shakeoff)
     DWORD start = 0, wrongAt = 0;
     bool resolved = false, freed = false, pad = false, shakeWas = false;
 };
@@ -203,8 +204,8 @@ bool Handle(void* self, void (*original)(void*)) {
         const unsigned need = !st.random ? 0u : st.pad ? 1u << st.slot : 0x10u << st.slot;
         if (st.random) {
             if (st.face) overlay::buttonswap::AskFace(st.face);   // still asked for (dropped after 3 s unasked)
-            if (((fresh & ~need) || shakeFresh) && !st.wrongAt) st.wrongAt = now;
-        } else if (fresh && !st.wrongAt) st.wrongAt = now;
+            if (((fresh & ~need) || shakeFresh) && !st.wrongAt) { st.wrongAt = now; st.wrongInputs = (fresh & ~need) | (shakeFresh ? 0x100u : 0u); }
+        } else if (fresh && !st.wrongAt) { st.wrongAt = now; st.wrongInputs = fresh; }
         if (st.random ? (fresh & need) != 0 : shakeFresh) {
             st.resolved = st.freed = true;
             InterlockedIncrement(&passes);
@@ -212,7 +213,11 @@ bool Handle(void* self, void (*original)(void*)) {
         } else if (st.wrongAt && now - st.wrongAt >= 100) {
             st.resolved = st.freed = true;
             InterlockedIncrement(&wrongs);
-            Fail("wrong button", now);
+            char why[96] = "wrong button:";
+            for (int b = 0; b < 4; ++b) if (st.wrongInputs & (1u << b)) { strcat_s(why, " pad "); strcat_s(why, kPadNames[b]); }
+            for (int k = 0; k < 4; ++k) if (st.wrongInputs & (0x10u << k)) { strcat_s(why, " key "); strcat_s(why, kKeyNames[k]); }
+            if (st.wrongInputs & 0x100u) strcat_s(why, " the game's shakeoff input");
+            Fail(why, now);
         } else if (now - st.start >= windowMs) {
             st.resolved = st.freed = true;
             InterlockedIncrement(&timeouts);

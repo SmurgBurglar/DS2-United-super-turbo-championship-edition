@@ -2165,7 +2165,7 @@ constexpr size_t kSetBytes = 512 * 256 + 256 * 128 + 128 * 64;
 // a chosen set is checked every second (one read-only lock of a 512x256 texture), so a picture
 // the game loads again shows the other set for at most about a second (0.1.3.424); a texture
 // not found is looked for again every 5 s
-constexpr DWORD kCheckMs = 1000, kRetryMs = 5000;
+constexpr DWORD kCheckMs = 1000, kRetryMs = 5000, kScanMs = 15000;
 std::vector<uint8_t> sets[2];   // 0 Xbox, 1 PS3
 // 0.1.3.425: per set, the A cell (64x64 at 192,128) showing B, X, Y, up, left, down, right, each
 // its 3 levels of DXT5 blocks row by row (built: the arrows are not on block bounds)
@@ -2175,7 +2175,10 @@ char tags[2][9]{};
 bool loaded = false, usable = false, keyWas = false, byKey = false;
 int key = 122;   // F11
 int wanted = -1, shown = -1;   // set asked for (-1: none yet) and the set the texture holds
-uintptr_t texture = 0;
+struct Copy { uintptr_t p; int set; int face; };   // face -1: unknown, write it
+std::vector<Copy> copies;   // every copy of the button texture found (render thread only)
+volatile LONG knownCount = 0;
+DWORD nextScan = 0;
 uint32_t textureVtable = 0;
 DWORD nextCheck = 0;
 volatile LONG scanState = 0;   // 0 idle, 1 running, 2 candidates ready
@@ -2316,7 +2319,6 @@ constexpr uint32_t kCellRow = 128, kCellX = 192, kCellSize = 64;
 constexpr const char* kFaceNames[8] = {"A", "B", "X", "Y", "up (W)", "left (A)", "down (S)", "right (D)"};
 constexpr DWORD kFaceHoldMs = 3000;
 volatile LONG faceWanted = 0, faceAskedAt = 0, faceKick = 0;
-int faceShown = 0;   // the face the A cell shows now
 LONG faceWrites = 0;
 std::vector<uint8_t> composite;
 size_t LevelOffset(uint32_t level) {
@@ -2357,8 +2359,8 @@ int CellHolds(uintptr_t t, int set, int face) {
         return -1;
     }
 }
-// Game thread (runtime_grab_prompt.inc). True when the texture is known, so the icon can show slot.
-bool Found() { return loaded && usable && texture != 0; }
+// Game thread (runtime_grab_prompt.inc). True when a button texture is known, so the icon can show the face.
+bool Found() { return loaded && usable && InterlockedCompareExchange(&knownCount, 0, 0) > 0; }
 void AskFace(int slot) {
     const LONG was = InterlockedExchange(&faceWanted, slot);
     InterlockedExchange(&faceAskedAt, static_cast<LONG>(GetTickCount()));
@@ -2366,6 +2368,11 @@ void AskFace(int slot) {
 }
 
 // Render thread, every frame the overlay hook runs.
+// 0.1.3.426 (the user: the grab icon "turns into O, square, triangle but keeps swapping back to
+// X"): the game can hold more than one copy of the button texture (0.1.3.425's log found a second
+// one at another address after a level load) and draws from either; only the first was written.
+// Now every copy is kept and written, a search for more runs every 15 s and when a grab asks for
+// a face, and "button prompts: N button texture(s)" is logged when the count changes.
 void Tick(uint32_t device) {
     if (!loaded || !usable || !device) return;
     const bool focused = [] {
@@ -2388,77 +2395,92 @@ void Tick(uint32_t device) {
         face = 0;
         nextCheck = now;
     }
-    if (InterlockedExchange(&faceKick, 0)) nextCheck = now;
+    if (InterlockedExchange(&faceKick, 0)) {
+        nextCheck = now;
+        if (face) nextScan = now;   // a grab: look for copies made since the last search
+    }
     if (face < 0 || face > static_cast<int>(kFaces)) face = 0;
-    // without a texture known the search runs from the start (the grab has 1.5 s: no time to
-    // look for it then), every 5 s until found
-    if (static_cast<LONG>(now - nextCheck) < 0) return;
-    nextCheck = now + kCheckMs;
-    if (!LearnVtable(device)) {
+    // a search finished: add the copies not known yet
+    if (InterlockedCompareExchange(&scanState, 0, 0) == 2) {
+        int checked = 0, added = 0;
+        for (const uint32_t c : candidates) {
+            ++checked;
+            bool known = false;
+            for (const Copy& k : copies) known |= k.p == c;
+            if (known) continue;
+            const int m = Matches(c);
+            if (m < 0) continue;
+            copies.push_back({c, m, CellHolds(c, m, 0) == 1 ? 0 : -1});
+            ++added;
+        }
+        candidates.clear();
+        InterlockedExchange(&scanState, 0);
+        if (added) {
+            InterlockedIncrement(&finds);
+            Say("%d button texture(s) now (%d new among %d texture objects), the first holding %s", static_cast<int>(copies.size()), added, checked, tags[copies.front().set]);
+            nextCheck = now;
+        } else if (copies.empty() && InterlockedIncrement(&failures) <= 5) {
+            Say("button texture not found among %d texture objects; trying again in 5 s", checked);
+        }
+        nextScan = now + (copies.empty() ? kRetryMs : kScanMs);
+    }
+    if (static_cast<LONG>(now - nextScan) >= 0 && LearnVtable(device) && InterlockedCompareExchange(&scanState, 1, 0) == 0) {
+        HANDLE t = CreateThread(nullptr, 0, Collect, nullptr, 0, nullptr);
+        if (t) CloseHandle(t);
+        else InterlockedExchange(&scanState, 0);
+        nextScan = now + kScanMs;
+    }
+    if (!textureVtable && !LearnVtable(device)) {
         if (InterlockedIncrement(&failures) <= 3) Say("could not make a probe texture: no switching, no grab button");
         usable = false;
         return;
     }
-    // the texture known: still it, and what does it hold?
-    if (texture) {
-        const int m = Matches(texture);
+    if (static_cast<LONG>(now - nextCheck) < 0) return;
+    nextCheck = now + kCheckMs;
+    // the copies known: still there, and what do they hold?
+    for (size_t i = 0; i < copies.size();) {
+        Copy& k = copies[i];
+        const int m = Matches(k.p);
         if (m < 0) {
-            texture = 0;
-            shown = -1;
-            faceShown = 0;
             InterlockedIncrement(&lost);
-            Say("the button texture is gone or changed (%d): looking for it again", m);
-        } else {
-            shown = m;
-            if (faceShown && CellHolds(texture, m, faceShown) != 1) faceShown = 0;   // the game wrote it again
+            Say("button texture %08X gone or changed (%d): %d left", static_cast<unsigned>(k.p), m, static_cast<int>(copies.size()) - 1);
+            copies.erase(copies.begin() + static_cast<std::ptrdiff_t>(i));
+            continue;
         }
+        if (k.set != m || (k.face && CellHolds(k.p, m, k.face) != 1)) k.face = -1;   // the game wrote it again
+        k.set = m;
+        ++i;
     }
-    if (!texture) {
-        const LONG st = InterlockedCompareExchange(&scanState, 0, 0);
-        if (st == 0) {
-            InterlockedExchange(&scanState, 1);
-            HANDLE t = CreateThread(nullptr, 0, Collect, nullptr, 0, nullptr);
-            if (t) CloseHandle(t);
-            else InterlockedExchange(&scanState, 0);
-            nextCheck = now + 200;
-            return;
-        }
-        if (st == 1) { nextCheck = now + 200; return; }
-        int checked = 0;
-        for (const uint32_t c : candidates) {
-            ++checked;
-            const int m = Matches(c);
-            if (m >= 0) { texture = c; shown = m; break; }
-        }
-        candidates.clear();
-        InterlockedExchange(&scanState, 0);
-        if (!texture) {
-            if (InterlockedIncrement(&failures) <= 5) Say("button texture not found among %d texture objects; trying again in 5 s", checked);
-            nextCheck = now + kRetryMs;
-            return;
-        }
-        InterlockedIncrement(&finds);
-        faceShown = CellHolds(texture, shown, 0) == 1 ? 0 : -1;   // -1: unknown, write it
-        Say("button texture %08X found among %d texture objects, holding %s", static_cast<unsigned>(texture), checked, tags[shown]);
+    InterlockedExchange(&knownCount, static_cast<LONG>(copies.size()));
+    if (copies.empty()) {
+        shown = -1;
+        if (static_cast<LONG>(now - nextScan) > static_cast<LONG>(kRetryMs)) nextScan = now;
+        return;
     }
+    shown = copies.front().set;
     if (wanted == -2) wanted = 1 - shown;
     const int set = wanted >= 0 ? wanted : shown;
-    if (set == shown && face == faceShown) { byKey = false; return; }
-    if (Write(texture, Composite(set, face))) {
-        if (set != shown) {
-            if (byKey) Say("switched %s -> %s (switch %ld)", tags[shown], tags[set], InterlockedIncrement(&switches));
-            else Say("the game loaded the %s pictures again: %s written back (restore %ld)", tags[shown], tags[set], InterlockedIncrement(&restores));
+    bool switchedAny = false, restoredAny = false, faceAny = false;
+    for (size_t i = 0; i < copies.size();) {
+        Copy& k = copies[i];
+        if (k.set == set && k.face == face) { ++i; continue; }
+        if (!Write(k.p, Composite(set, face))) {
+            Say("writing %s into %08X failed: dropped", tags[set], static_cast<unsigned>(k.p));
+            copies.erase(copies.begin() + static_cast<std::ptrdiff_t>(i));
+            continue;
         }
-        if (face != faceShown && InterlockedIncrement(&faceWrites) <= 12) Say("grab icon: the A cell shows %s (%s)", kFaceNames[face], tags[set]);
-        shown = set;
-        faceShown = face;
-        byKey = false;
-    } else {
-        Say("writing %s into %08X failed: looking for it again", tags[set], static_cast<unsigned>(texture));
-        texture = 0;
-        shown = -1;
-        faceShown = 0;
+        if (k.set != set) (byKey ? switchedAny : restoredAny) = true;
+        if (k.face != face) faceAny = true;
+        k.set = set;
+        k.face = face;
+        ++i;
     }
+    InterlockedExchange(&knownCount, static_cast<LONG>(copies.size()));
+    if (switchedAny) Say("switched %s -> %s in %d texture(s) (switch %ld)", tags[shown], tags[set], static_cast<int>(copies.size()), InterlockedIncrement(&switches));
+    if (restoredAny) Say("the game loaded the %s pictures again: %s written back (restore %ld)", tags[shown], tags[set], InterlockedIncrement(&restores));
+    if (faceAny && InterlockedIncrement(&faceWrites) <= 16) Say("grab icon: the A cell shows %s (%s) in %d texture(s)", kFaceNames[face], tags[set], static_cast<int>(copies.size()));
+    shown = set;
+    byKey = false;
 }
 }  // namespace buttonswap
 
