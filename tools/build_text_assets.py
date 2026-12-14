@@ -22,6 +22,10 @@ Xbox copy is built. (0.1.3.419-0.1.3.421 painted PS4 buttons instead; dropped.)
 of both sets, Xbox first, so the plugin can write the other set into the loaded texture while
 the game runs: 'DS2B', then u32 version 1, width, height, levels, bytes per set, set count, and
 per set an 8-byte tag ("xbox", "ps3") and its bytes. Only built with the PS3 copy.
+0.1.3.425 (version 2, the grab button): then u32 face count (7) and bytes per face (5376), and per
+set, per face, the A cell (code 0x0D, 64x64 at 192,128) as its 3 levels' DXT5 blocks, row by row,
+showing another picture: B, X, Y (controller), then the arrows up, left, down, right (W, A, S, D
+on the keyboard). The plugin writes one into the cell while a grab asks for that button.
 
 What the game reads (14.12., from the five stock fonts):
   FFN 'TNOF' (version 7): +4 size, +10 glyph count, +12 glyph table offset (0x454),
@@ -58,6 +62,8 @@ TTF = ROOT / "tools" / "unitology-dead-space.ttf"
 PS3_CANDIDATES = [ROOT.parent / "extracted" / "PS3 Controller UI", ROOT / "extracted" / "PS3 Controller UI"]
 PS3_STEM = OUT_STEM + "_ps3"
 BUTTONS_BIN = "ds2coop_buttons.bin"
+A_CELL = (192, 128, 256, 192)                       # code 0x0D in buttons.ffn: the grab icon's cell
+FACE_CODES = (0x0B, 0x0A, 0x0C, 0x14, 0x17, 0x16, 0x15)   # B, X, Y, up, left, down, right
 CONTROLLER_CODES = range(0x00, 0x10)   # Start..RS; 0x10 and up are the mouse and arrows on the PC
 ICONS = ROOT / "assets" / "curse_icons"
 CURSES = ["frail", "thick_skin", "drought", "poverty", "stasis_jam", "horde", "phantom", "twitchy", "play_time", "pop", "hunted", "miasma", "regeneration"]
@@ -257,7 +263,8 @@ def build(stock, toc, ps3=None):
         ps3_assets = list(out_assets)
         ps3_assets[tex] = (assets[i][0], fs.rpak(new_bd))
         variants["ps3"] = framed(ps3_assets)
-        variants["buttons"] = buttons_bin([(b"xbox", bd), (b"ps3", new_bd)], bw, bhh)
+        faces = [face_cells(unpack_levels(data, bw, bhh), button_glyphs) for data in (bd, new_bd)]
+        variants["buttons"] = buttons_bin([(b"xbox", bd), (b"ps3", new_bd)], bw, bhh, faces)
         report.append("buttons: %d PS3 prompts in the Xbox cells (%s)" % (painted, ps3))
     else:
         report.append("buttons: no PS3 button font (%s): only the Xbox copy" % " or ".join(str(c) for c in PS3_CANDIDATES))
@@ -271,12 +278,33 @@ def build(stock, toc, ps3=None):
     return variants, bytes(new_toc), report, atlas
 
 
-def buttons_bin(sets, w, h):
+def face_cells(sheet, glyphs):
+    """The A cell's 3 levels of DXT5 blocks showing each FACE_CODES picture of this sheet."""
+    rects = {g[0]: (g[6] // 16, g[7] // 16, g[8] // 16, g[9] // 16) for g in glyphs}
+    if rects.get(0x0D) != A_CELL:
+        raise SystemExit("buttons.ffn: the A cell is %s, not %s" % (rects.get(0x0D), A_CELL))
+    size = A_CELL[2] - A_CELL[0]
+    out = []
+    for code in FACE_CODES:
+        art = sheet.crop(rects[code])
+        cell = Image.new("RGBA", (size, size), (255, 255, 255, 0))
+        cell.alpha_composite(art, ((size - art.width) // 2, (size - art.height) // 2))
+        out.append(b"".join(dxt5_encode(cell if i == 0 else cell.resize((size >> i, size >> i), Image.Resampling.LANCZOS)) for i in range(LEVELS)))
+    return out
+
+
+def buttons_bin(sets, w, h, faces):
     size = len(sets[0][1])
     assert all(len(data) == size for _, data in sets) and size == sum((w >> i) * (h >> i) for i in range(LEVELS))
-    out = bytearray(b"DS2B" + struct.pack("<6I", 1, w, h, LEVELS, size, len(sets)))
+    face_size = len(faces[0][0])
+    assert len(faces) == len(sets) and all(len(f) == len(FACE_CODES) and all(len(c) == face_size for c in f) for f in faces)
+    out = bytearray(b"DS2B" + struct.pack("<6I", 2, w, h, LEVELS, size, len(sets)))
     for tag, data in sets:
         out += tag.ljust(8, b"\0") + data
+    out += struct.pack("<2I", len(FACE_CODES), face_size)
+    for per_set in faces:
+        for cell in per_set:
+            out += cell
     return bytes(out)
 
 

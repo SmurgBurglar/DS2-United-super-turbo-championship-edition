@@ -34,9 +34,18 @@
 // ("fx probe ... world"): the next step is showing B/X/Y and the keys through it.
 // 0.1.3.383: 0.1.3.381's log showed only world effects (paired_pulse from 0x010C37CA, a footstep),
 // no icon: the UI element spawns (0x00B94010) are now watched in the same window.
+// 0.1.3.425 (the user: F11 during a grab switched the icon too; "also make it wasd for keyboard"):
+// the icon is drawn from the A cell of the button texture the prompt switch already finds
+// (runtime_coop_overlay.inc, buttonswap). [Gameplay] GrabPromptRandom=1 brings the random button
+// back through it: each grab picks A/B/X/Y on a controller or W/A/S/D on the keyboard, the A cell
+// shows that button (W/A/S/D as the arrows up/left/down/right) while the prompt is open, and only
+// that button, pressed fresh, frees him; any other face button, W/A/S/D or the game's shakeoff
+// input is a miss. A on a controller is the game's own button, as before. Needs
+// randomizer\ds2coop_buttons.bin and the texture found; otherwise the shown (shakeoff) button,
+// as before, and the log says why.
 namespace grab_prompt {
 
-bool enabled = true;
+bool enabled = true, randomButton = true;
 DWORD windowMs = 1500;
 float failShare = 0.6f;
 volatile LONG prompts = 0, passes = 0, wrongs = 0, timeouts = 0, endedEarly = 0, damageFaults = 0;
@@ -83,7 +92,8 @@ unsigned Inputs(bool& padConnected) {
 
 struct Struggle {
     uint32_t pac = 0, defender = 0;
-    int slot = 0;
+    int slot = 0, face = 0;     // face: the picture asked for (buttonswap: 0 A, 1-3 B/X/Y, 4-7 W/A/S/D arrows)
+    bool random = false;        // slot's button is the one to press (else the game's shakeoff input)
     unsigned held = 0;          // inputs already down when the prompt appeared: they need a fresh press
     DWORD start = 0, wrongAt = 0;
     bool resolved = false, freed = false, pad = false, shakeWas = false;
@@ -145,6 +155,7 @@ bool Handle(void* self, void (*original)(void*)) {
     }
     if (stage != bot::kPacStruggle) {
         if (st.pac == pac) {
+            if (st.face) overlay::buttonswap::AskFace(0);
             if (!st.resolved) {
                 InterlockedIncrement(&endedEarly);
                 gate::Event("grab prompt: the struggle ended (stage %d) after %.2f s before the prompt was answered", stage, (now - st.start) / 1000.0f);
@@ -169,8 +180,17 @@ bool Handle(void* self, void (*original)(void*)) {
         Read(pac + bot::kPacThreshold, &threshold, 4);
         st.shakeWas = Shakeoff(pac) == 1;
         InterlockedIncrement(&prompts);
-        gate::Event("grab prompt: grabbed (coordinator %08X, Isaac %08X, game break at %.1f): press the game's shown (shakeoff) button once within %u ms; %s%s",
-                    pac, st.defender, threshold, windowMs, st.pad ? "controller" : "keyboard", probeUntil ? "; effect probe on" : "");
+        const bool shown = randomButton && overlay::buttonswap::Found();
+        st.random = shown && !(st.pad && st.slot == 0);   // A on a controller: the game's own button
+        st.face = !st.random ? 0 : st.pad ? st.slot : 4 + st.slot;
+        if (st.face) overlay::buttonswap::AskFace(st.face);
+        if (st.random)
+            gate::Event("grab prompt: grabbed (coordinator %08X, Isaac %08X): press %s once within %u ms; %s, shown on the game's icon", pac, st.defender,
+                        st.pad ? kPadNames[st.slot] : kKeyNames[st.slot], windowMs, st.pad ? "controller" : "keyboard");
+        else
+            gate::Event("grab prompt: grabbed (coordinator %08X, Isaac %08X, game break at %.1f): press the game's shown (shakeoff) button once within %u ms; %s%s%s",
+                        pac, st.defender, threshold, windowMs, st.pad ? "controller" : "keyboard", probeUntil ? "; effect probe on" : "",
+                        !randomButton ? "" : shown ? " (random pick: A)" : " (random button: the button texture is not found yet or ds2coop_buttons.bin is missing)");
     }
     if (!st.resolved) {
         bool padConnected = false;
@@ -180,8 +200,12 @@ bool Handle(void* self, void (*original)(void*)) {
         const int shake = Shakeoff(pac);
         const bool shakeFresh = shake == 1 && !st.shakeWas;
         st.shakeWas = shake == 1;
-        if (fresh && !st.wrongAt) st.wrongAt = now;
-        if (shakeFresh) {
+        const unsigned need = !st.random ? 0u : st.pad ? 1u << st.slot : 0x10u << st.slot;
+        if (st.random) {
+            if (st.face) overlay::buttonswap::AskFace(st.face);   // still asked for (dropped after 3 s unasked)
+            if (((fresh & ~need) || shakeFresh) && !st.wrongAt) st.wrongAt = now;
+        } else if (fresh && !st.wrongAt) st.wrongAt = now;
+        if (st.random ? (fresh & need) != 0 : shakeFresh) {
             st.resolved = st.freed = true;
             InterlockedIncrement(&passes);
             gate::Event("grab prompt: passed in %.2f s", (now - st.start) / 1000.0f);
@@ -197,6 +221,10 @@ bool Handle(void* self, void (*original)(void*)) {
     }
     float threshold = 0.0f;
     Read(pac + bot::kPacThreshold, &threshold, 4);
+    if (st.resolved && st.face) {   // answered: the icon's own picture again
+        overlay::buttonswap::AskFace(0);
+        st.face = 0;
+    }
     if (st.freed) {
         // Free him the game's way: a full meter for its own check, then the break flag in case
         // its 500 ms minimum has not passed yet.
@@ -234,6 +262,8 @@ void Load(const std::string& ini, FILE* log) {
     windowMs = static_cast<DWORD>(ms < 300 ? 300 : (ms > 10000 ? 10000 : ms));
     const int pct = GetPrivateProfileIntA("Gameplay", "GrabFailDamage", 60, ini.c_str());
     failShare = (pct < 0 ? 0 : (pct > 100 ? 100 : pct)) / 100.0f;
+    randomButton = GetPrivateProfileIntA("Gameplay", "GrabPromptRandom", 1, ini.c_str()) != 0;
+    if (enabled) std::fprintf(log, "grab prompt: random button %s\n", randomButton ? "on (A/B/X/Y or W/A/S/D on the game's icon, once the button texture is found)" : "off ([Gameplay] GrabPromptRandom=0)");
     if (enabled && !buffs::fxprobe::Arm(log)) std::fprintf(log, "grab prompt: the effect probe could not be hooked (the icon's effect will not be logged)\n");
     // 0.1.3.383: and the UI element spawns, where the icon most likely is ("fx probe ... UI ..."
     // lines in the probe window; "ui probe isaac element" for the first 150 on Isaac, with position)

@@ -2167,6 +2167,10 @@ constexpr size_t kSetBytes = 512 * 256 + 256 * 128 + 128 * 64;
 // not found is looked for again every 5 s
 constexpr DWORD kCheckMs = 1000, kRetryMs = 5000;
 std::vector<uint8_t> sets[2];   // 0 Xbox, 1 PS3
+// 0.1.3.425: per set, the A cell (64x64 at 192,128) showing B, X, Y, up, left, down, right, each
+// its 3 levels of DXT5 blocks row by row (built: the arrows are not on block bounds)
+constexpr uint32_t kFaces = 7, kFaceBytes = 64 * 64 + 32 * 32 + 16 * 16;
+std::vector<uint8_t> faceCells[2];
 char tags[2][9]{};
 bool loaded = false, usable = false, keyWas = false, byKey = false;
 int key = 122;   // F11
@@ -2200,7 +2204,7 @@ void Load(const std::string& ini) {
     if (!f) why = "randomizer\\ds2coop_buttons.bin missing (built only with the PS3 copy)";
     else {
         uint32_t head[7]{};
-        if (std::fread(head, 4, 7, f) != 7 || head[0] != 0x42325344u || head[1] != 1 || head[2] != kW || head[3] != kH || head[4] != kLevels ||
+        if (std::fread(head, 4, 7, f) != 7 || head[0] != 0x42325344u || head[1] != 2 || head[2] != kW || head[3] != kH || head[4] != kLevels ||
             head[5] != kSetBytes || head[6] != 2) {
             why = "ds2coop_buttons.bin: unexpected header";
         } else {
@@ -2208,12 +2212,18 @@ void Load(const std::string& ini) {
                 sets[i].resize(kSetBytes);
                 if (std::fread(tags[i], 1, 8, f) != 8 || std::fread(sets[i].data(), 1, kSetBytes, f) != kSetBytes) { why = "ds2coop_buttons.bin: short"; break; }
             }
+            uint32_t faceHead[2]{};
+            if (!std::strcmp(why, "ok") && (std::fread(faceHead, 4, 2, f) != 2 || faceHead[0] != kFaces || faceHead[1] != kFaceBytes)) why = "ds2coop_buttons.bin: no grab button cells";
+            for (int i = 0; i < 2 && !std::strcmp(why, "ok"); ++i) {
+                faceCells[i].resize(static_cast<size_t>(kFaces) * kFaceBytes);
+                if (std::fread(faceCells[i].data(), 1, faceCells[i].size(), f) != faceCells[i].size()) why = "ds2coop_buttons.bin: short";
+            }
         }
         std::fclose(f);
     }
-    usable = key && !std::strcmp(why, "ok");
+    usable = !std::strcmp(why, "ok");   // 0.1.3.425: the grab button needs it with the key off too
     loaded = true;
-    Say("switch key %d (%s): %s", key, key ? "[Menu] ButtonPromptsKey" : "off", key ? why : "no key");
+    Say("switch key %d (%s): %s", key, key ? "[Menu] ButtonPromptsKey" : "off", why);
 }
 // a texture's level 0 against both sets: 0 or 1, -1 neither (guarded)
 int Matches(uintptr_t t) {
@@ -2295,6 +2305,66 @@ bool LearnVtable(uint32_t device) {
         return false;
     }
 }
+// --- the grab button (0.1.3.425) ---
+// The grab's icon on Isaac is drawn from the A cell of this texture (the user: F11 during a grab
+// switched it). runtime_grab_prompt.inc picks A/B/X/Y (controller) or W/A/S/D (keyboard, shown as
+// the arrows up/left/down/right) for each grab and asks for that picture here: the A cell (code
+// 0x0D) shows it, at all 3 levels, until A is asked for again or nothing asks for 3 s (a grab
+// that ended unseen).
+// face 0: the cell's own picture; 1..7: B, X, Y, up, left, down, right (faceCells).
+constexpr uint32_t kCellRow = 128, kCellX = 192, kCellSize = 64;
+constexpr const char* kFaceNames[8] = {"A", "B", "X", "Y", "up (W)", "left (A)", "down (S)", "right (D)"};
+constexpr DWORD kFaceHoldMs = 3000;
+volatile LONG faceWanted = 0, faceAskedAt = 0, faceKick = 0;
+int faceShown = 0;   // the face the A cell shows now
+LONG faceWrites = 0;
+std::vector<uint8_t> composite;
+size_t LevelOffset(uint32_t level) {
+    size_t at = 0;
+    for (uint32_t l = 0; l < level; ++l) at += static_cast<size_t>(kW >> l) * (kH >> l);   // DXT5: 1 byte a texel
+    return at;
+}
+const uint8_t* FaceLevel(int set, int face, uint32_t level) {
+    size_t at = static_cast<size_t>(face - 1) * kFaceBytes;
+    for (uint32_t l = 0; l < level; ++l) at += static_cast<size_t>(kCellSize >> l) * (kCellSize >> l);
+    return faceCells[set].data() + at;
+}
+// the set's bytes with the A cell showing the face
+const uint8_t* Composite(int set, int face) {
+    if (face <= 0) return sets[set].data();
+    composite = sets[set];
+    for (uint32_t level = 0; level < kLevels; ++level) {
+        const uint32_t rowBytes = ((kW >> level) / 4) * 16, cellBlocks = (kCellSize >> level) / 4, y0 = (kCellRow >> level) / 4;
+        const uint8_t* src = FaceLevel(set, face, level);
+        for (uint32_t by = 0; by < cellBlocks; ++by)
+            std::memcpy(composite.data() + LevelOffset(level) + static_cast<size_t>(y0 + by) * rowBytes + ((kCellX >> level) / 4) * 16, src + by * cellBlocks * 16,
+                        cellBlocks * 16);
+    }
+    return composite.data();
+}
+// Does the texture's A cell (level 0, its first block row) show this face of the set? 1 yes, 0 no, -1 unread
+int CellHolds(uintptr_t t, int set, int face) {
+    __try {
+        void* tex = reinterpret_cast<void*>(t);
+        LockedRect r{};
+        if (VCall<HRESULT>(tex, kTextureLockRect, 0u, &r, static_cast<const RECT*>(nullptr), 0x10ul) != 0 || !r.bits) return -1;
+        const uint8_t* line = static_cast<const uint8_t*>(r.bits) + static_cast<size_t>(kCellRow / 4) * r.pitch + (kCellX / 4) * 16;
+        const uint8_t* want = face <= 0 ? sets[set].data() + static_cast<size_t>(kCellRow / 4) * ((kW / 4) * 16) + (kCellX / 4) * 16 : FaceLevel(set, face, 0);
+        const int same = std::memcmp(line, want, (kCellSize / 4) * 16) == 0;
+        VCall<HRESULT>(tex, kTextureUnlockRect, 0u);
+        return same;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+// Game thread (runtime_grab_prompt.inc). True when the texture is known, so the icon can show slot.
+bool Found() { return loaded && usable && texture != 0; }
+void AskFace(int slot) {
+    const LONG was = InterlockedExchange(&faceWanted, slot);
+    InterlockedExchange(&faceAskedAt, static_cast<LONG>(GetTickCount()));
+    if (was != slot) InterlockedExchange(&faceKick, 1);
+}
+
 // Render thread, every frame the overlay hook runs.
 void Tick(uint32_t device) {
     if (!loaded || !usable || !device) return;
@@ -2303,7 +2373,7 @@ void Tick(uint32_t device) {
         GetWindowThreadProcessId(GetForegroundWindow(), &pid);
         return pid == GetCurrentProcessId();
     }();
-    const bool down = focused && (GetAsyncKeyState(key) & 0x8000) != 0;
+    const bool down = key && focused && (GetAsyncKeyState(key) & 0x8000) != 0;
     const bool pressed = down && !keyWas;
     keyWas = down;
     const DWORD now = GetTickCount();
@@ -2312,11 +2382,21 @@ void Tick(uint32_t device) {
         byKey = true;
         nextCheck = now;
     }
-    if (wanted == -1 || static_cast<LONG>(now - nextCheck) < 0) return;
+    int face = static_cast<int>(InterlockedCompareExchange(&faceWanted, 0, 0));
+    if (face && now - static_cast<DWORD>(InterlockedCompareExchange(&faceAskedAt, 0, 0)) > kFaceHoldMs) {
+        InterlockedCompareExchange(&faceWanted, 0, face);
+        face = 0;
+        nextCheck = now;
+    }
+    if (InterlockedExchange(&faceKick, 0)) nextCheck = now;
+    if (face < 0 || face > static_cast<int>(kFaces)) face = 0;
+    // without a texture known the search runs from the start (the grab has 1.5 s: no time to
+    // look for it then), every 5 s until found
+    if (static_cast<LONG>(now - nextCheck) < 0) return;
     nextCheck = now + kCheckMs;
     if (!LearnVtable(device)) {
-        if (InterlockedIncrement(&failures) <= 3) Say("could not make a probe texture: nothing switched");
-        wanted = -1;
+        if (InterlockedIncrement(&failures) <= 3) Say("could not make a probe texture: no switching, no grab button");
+        usable = false;
         return;
     }
     // the texture known: still it, and what does it hold?
@@ -2325,10 +2405,12 @@ void Tick(uint32_t device) {
         if (m < 0) {
             texture = 0;
             shown = -1;
+            faceShown = 0;
             InterlockedIncrement(&lost);
             Say("the button texture is gone or changed (%d): looking for it again", m);
         } else {
             shown = m;
+            if (faceShown && CellHolds(texture, m, faceShown) != 1) faceShown = 0;   // the game wrote it again
         }
     }
     if (!texture) {
@@ -2356,19 +2438,26 @@ void Tick(uint32_t device) {
             return;
         }
         InterlockedIncrement(&finds);
+        faceShown = CellHolds(texture, shown, 0) == 1 ? 0 : -1;   // -1: unknown, write it
         Say("button texture %08X found among %d texture objects, holding %s", static_cast<unsigned>(texture), checked, tags[shown]);
     }
     if (wanted == -2) wanted = 1 - shown;
-    if (wanted == shown) { byKey = false; return; }
-    if (Write(texture, sets[wanted].data())) {
-        if (byKey) Say("switched %s -> %s (switch %ld)", tags[shown], tags[wanted], InterlockedIncrement(&switches));
-        else Say("the game loaded the %s pictures again: %s written back (restore %ld)", tags[shown], tags[wanted], InterlockedIncrement(&restores));
-        shown = wanted;
+    const int set = wanted >= 0 ? wanted : shown;
+    if (set == shown && face == faceShown) { byKey = false; return; }
+    if (Write(texture, Composite(set, face))) {
+        if (set != shown) {
+            if (byKey) Say("switched %s -> %s (switch %ld)", tags[shown], tags[set], InterlockedIncrement(&switches));
+            else Say("the game loaded the %s pictures again: %s written back (restore %ld)", tags[shown], tags[set], InterlockedIncrement(&restores));
+        }
+        if (face != faceShown && InterlockedIncrement(&faceWrites) <= 12) Say("grab icon: the A cell shows %s (%s)", kFaceNames[face], tags[set]);
+        shown = set;
+        faceShown = face;
         byKey = false;
     } else {
-        Say("writing %s into %08X failed: looking for it again", tags[wanted], static_cast<unsigned>(texture));
+        Say("writing %s into %08X failed: looking for it again", tags[set], static_cast<unsigned>(texture));
         texture = 0;
         shown = -1;
+        faceShown = 0;
     }
 }
 }  // namespace buttonswap
