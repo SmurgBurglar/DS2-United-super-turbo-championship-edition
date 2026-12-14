@@ -856,6 +856,7 @@ void KillWaveEnd(LONG w, char* out, size_t size) { killstats::WaveEnd(w, out, si
 void KillRunEnd(LONG w, char* out, size_t size) { killstats::RunEnd(w, out, size); }
 namespace superk { void Burst(uint32_t victim); }   // below: a Super Kinesis throw's kill bursts
 namespace rider { bool Shot(uint32_t victim); bool Release(uint32_t crawler); void QueueKill(uint32_t crawler); }   // below: the crawler riders
+namespace rider { bool LimbPoint(uint32_t host, int& joint, coop_bot::Vec3& at, const char** how, int slot); bool Place(uint32_t crawler, uint32_t host, int joint, const coop_bot::Vec3& at); }   // below: the cyst pod test (0.1.3.430) places its pods as the riders are
 // [Buffs] CrawlerOneShot (28.11., the user: "I shot a crawler's arm and it didn't sever or explode;
 // could lethal damage be applied to it and then SK'd"): any hit of this Isaac's on a living crawler
 // kills it (on the next tick, not inside the health hook); its body stays for Super Kinesis to take
@@ -7588,6 +7589,7 @@ void PodArrived() {
     if (havePkg) gate::Event("cyst package: the pod copies come from %08X-%08X-%08X-%08X now", pkgGuid[0], pkgGuid[1], pkgGuid[2], pkgGuid[3]);
 }
 const char* Stick(char* out, size_t size);
+const char* Pods(char* out, size_t size);   // below (0.1.3.430)
 void PodTick(DWORD now) {
     if (podHandle && !LocalCampaignPlayer()) { PodRelease("the level stopped"); return; }
     if (!podWanted) return;
@@ -7605,8 +7607,8 @@ void PodTick(DWORD now) {
     if (podPending) {
         podPending = false;
         char line[96];
-        Stick(line, sizeof(line));
-        gate::Event("cyst mine: after the package came in: %s", line);
+        Pods(line, sizeof(line));   // 0.1.3.430: the pod test
+        gate::Event("cyst pods: after the package came in: %s", line);
     }
 }
 const char* Stick(char* out, size_t size) {
@@ -7685,6 +7687,225 @@ const char* Stick(char* out, size_t size) {
     std::snprintf(out, size, "Cyst mine %08X on the nearest enemy for 20 s", made);
     return out;
 }
+// 0.1.3.430 (the user: "replace the crawlers on enemy's with embedded cyst explosives"; "Build the
+// test"): the pod a wall cyst throws (class 0174E0E8; its package landminelauncher.str holds one model,
+// landmineLauncher, so the pod has a model of its own) drew as "an invisible glowing item", seen only
+// while the game was paused (0.1.3.241-245). Paused, the game draws without updating: the guess to
+// settle is that the pod's update puts its model somewhere other than where the mod puts the pod.
+// The TEST row "Cyst pods on enemies" puts a pod on up to 6 of the nearest enemies (one each, on a limb
+// as the crawler riders sit: rider::LimbPoint / rider::Place), each press the next way of holding it:
+//  1 pinned: moved onto the limb every tick (as 0.1.3.241 did)
+//  2 pinned and frozen: as 1, and its clock (+0x84) held near 0 as the riders' crawlers are, written
+//    only where it reads as a clock (0 < x <= 10)
+//  3 left alone: put on the limb once as it spawns, then not touched
+//  then off (the pods removed).
+// Logged ("cyst pods: ..."): each pod's spawn (where SpawnEntity put it, its components); then at
+// 0.2, 0.5, 1, 2, 3 s and every 5 s after: its position, its clock, and which float triples in the
+// object (0x400 bytes) and its components (0x200 each) still hold the spawn spot (stale: what is not
+// moved with the pod) or hold where the pod is now (moved with it); when one is gone, after how long.
+// This machine only (a test).
+int podMode = 0;   // the mode running (0 none)
+constexpr int kPodModes = 3, kMaxPods = 6;
+struct Pod { uint32_t object, vtable, host; int joint; float spawn[3]; DWORD since; int logs; bool hostGone, frozeSaid; };
+Pod pods[kMaxPods]{};
+volatile LONG podLines = 0;
+const char* PodModeName(int m) {
+    return m == 1 ? "pinned" : m == 2 ? "pinned + frozen" : m == 3 ? "left alone" : "off";
+}
+int NextPodMode() { return podMode >= kPodModes ? 0 : podMode + 1; }
+bool Near3(const float* a, const float* b, float d) {
+    return std::fabs(a[0] - b[0]) < d && std::fabs(a[1] - b[1]) < d && std::fabs(a[2] - b[2]) < d;
+}
+// the float triples of `words` (n dwords) near `spawn` (stale) and near `now` (moved), as offsets
+void Triples(const char* tag, const uint32_t* words, uint32_t n, const float* spawn, const float* now, bool apart, char* stale, size_t& sa, char* moved, size_t& ma) {
+    for (uint32_t i = 1; i + 2 < n; ++i) {
+        float t[3];
+        std::memcpy(t, words + i, 12);
+        if (!std::isfinite(t[0]) || !std::isfinite(t[1]) || !std::isfinite(t[2])) continue;
+        if (std::fabs(t[0]) + std::fabs(t[1]) + std::fabs(t[2]) < 0.5f) continue;   // zeros and unit vectors say nothing
+        if (apart && Near3(t, spawn, 0.05f)) { if (sa + 16 < 400) sa += std::snprintf(stale + sa, 400 - sa, " %s+%X", tag, i * 4); i += 2; }
+        else if (Near3(t, now, 0.05f)) { if (ma + 16 < 400) ma += std::snprintf(moved + ma, 400 - ma, " %s+%X", tag, i * 4); i += 2; }
+    }
+}
+void PodLook(Pod& p, DWORD now, const char* when) {
+    float at[3]{}, clock = 0.0f;
+    if (!PosOf(p.object, at)) return;
+    Read(p.object + 0x84, &clock, 4);
+    const bool apart = !Near3(at, p.spawn, 0.5f);
+    char stale[400] = "", moved[400] = "";
+    size_t sa = 0, ma = 0;
+    static uint32_t w[0x100];
+    if (Read(p.object, w, sizeof(w))) Triples("o", w, 0x100, p.spawn, at, apart, stale, sa, moved, ma);
+    uint32_t list = 0;
+    if (Read(p.object + 0x48, &list, 4) && list)
+        for (uint32_t i = 0; i < 24; ++i) {
+            uint32_t c = 0, owner = 0;
+            if (!Read(list + i * 4, &c, 4) || !c || !Read(c + 0x10, &owner, 4) || owner != p.object || !Read(c, w, 0x200)) continue;
+            char tag[8];
+            std::snprintf(tag, sizeof(tag), "c%u", i);
+            Triples(tag, w, 0x80, p.spawn, at, apart, stale, sa, moved, ma);
+        }
+    if (InterlockedIncrement(&podLines) <= 400)
+        gate::Event("cyst pods: %08X (%s) %s: at (%.2f %.2f %.2f), %.1f m from its spawn spot, clock %.4f; spawn spot still in:%s; moved with it:%s", p.object, PodModeName(podMode), when,
+                    at[0], at[1], at[2], std::sqrt(D2(at, p.spawn)), clock, sa ? stale : (apart ? " (none)" : " (not apart yet)"), ma ? moved : " (none)");
+    (void)now;
+}
+void PodsClear(const char* why) {
+    int removed = 0;
+    for (Pod& p : pods) {
+        uint32_t vt = 0;
+        if (p.object && Read(p.object, &vt, 4) && vt == p.vtable && debugmenu::spawntest::DeleteRaw(p.object)) ++removed;
+        p = Pod{};
+    }
+    if (podMode) gate::Event("cyst pods: mode %d (%s) ended (%s): %d pod(s) removed", podMode, PodModeName(podMode), why, removed);
+    podMode = 0;
+}
+// up to kMaxPods living enemies nearest Isaac within 30 m, nearest first
+int NearestEnemies(const float* me, uint32_t* out) {
+    float d[kMaxPods];
+    int n = 0;
+    uint32_t sim = 0;
+    if (!Read(base + phasing::kSimRva, &sim, 4) || !sim) return 0;
+    for (uint32_t b = 0; b < 4096; ++b) {
+        uint32_t node = 0;
+        if (!Read(sim + 0x70 + b * 4, &node, 4)) break;
+        for (unsigned guard = 0; node && guard < 64; ++guard) {
+            uint32_t object = 0, vt = 0;
+            float p[3]{};
+            if (Read(node + 0x40, &object, 4) && object && Read(object, &vt, 4) && bot_sense::KindOf(vt) != coop_bot::EnemyKind::Unknown &&
+                bot_sense::KindOf(vt) != coop_bot::EnemyKind::Swarm && !IsPlayerOrNecroEntity(object) && phasing::Alive(object) && PosOf(object, p)) {
+                const float dd = D2(p, me);
+                if (dd < 30.0f * 30.0f) {
+                    int at = n < kMaxPods ? n++ : kMaxPods;
+                    if (at == kMaxPods && dd >= d[kMaxPods - 1]) at = -1;
+                    if (at == kMaxPods) at = kMaxPods - 1;
+                    if (at >= 0) {
+                        while (at > 0 && d[at - 1] > dd) { d[at] = d[at - 1]; out[at] = out[at - 1]; --at; }
+                        d[at] = dd;
+                        out[at] = object;
+                    }
+                }
+            }
+            if (!Read(node + 0x34, &node, 4)) break;
+        }
+    }
+    return n;
+}
+uint32_t SpawnPod(const char** how) {
+    const Kind* k = kindCount ? &kinds[0] : nullptr;
+    for (int g = 0; g < 3; ++g) {
+        const uint32_t* guid = g == 0 ? (havePkg ? pkgGuid : nullptr) : !k ? nullptr : g == 1 ? k->tmpl : k->guid;
+        if (!guid || !(guid[0] | guid[1] | guid[2] | guid[3])) continue;
+        static const char* const names[] = {"the package's pod GUID", "the template GUID", "the own GUID"};
+        uint32_t vt = 0;
+        const uint32_t e = debugmenu::spawntest::SpawnEntityRaw(guid);
+        if (e && Read(e, &vt, 4) && vt == base + kPodVtableRva) { *how = names[g]; return e; }
+        if (InterlockedIncrement(&podLines) <= 400)
+            gate::Event("cyst pods: SpawnEntity by %s %08X-%08X gave %08X (class %08X, not the pod's %08X)", names[g], guid[0], guid[3], e, e && vt ? vt - static_cast<uint32_t>(base) : 0u,
+                        kPodVtableRva);
+        if (e) debugmenu::spawntest::DeleteRaw(e);
+    }
+    return 0;
+}
+const char* Pods(char* out, size_t size) {
+    const int next = NextPodMode();
+    PodsClear("pressed again");
+    if (!next) { std::snprintf(out, size, "Cyst pods off"); return out; }
+    if (!podHandle && !podWanted) {   // the cyst's package first (0.1.3.246)
+        PodBefore();
+        if (PodRequest()) {
+            podWanted = podPending = true;
+            podAskedAt = GetTickCount();
+            podMode = next - 1;   // the press after the package comes in starts `next`
+            std::snprintf(out, size, "Loading the cyst package; the pods follow");
+            return out;
+        }
+        gate::Event("cyst pods: the package could not be asked for: the recorded pod GUIDs are used");
+    }
+    if (podWanted) { podMode = next - 1; std::snprintf(out, size, "The cyst package is still loading"); return out; }
+    LoadKinds();
+    const uint32_t me = LocalCampaignPlayer();
+    float mp[3]{};
+    if (!me || !PosOf(me, mp)) { std::snprintf(out, size, "No Isaac here"); return out; }
+    uint32_t hosts[kMaxPods]{};
+    const int n = NearestEnemies(mp, hosts);
+    if (!n) { std::snprintf(out, size, "No living enemy within 30 m"); return out; }
+    podMode = next;
+    int made = 0;
+    const DWORD now = GetTickCount();
+    for (int i = 0; i < n; ++i) {
+        const char* how = "";
+        const uint32_t e = SpawnPod(&how);
+        if (!e) break;
+        Pod& p = pods[made++];
+        p = Pod{};
+        p.object = e;
+        Read(e, &p.vtable, 4);
+        p.host = hosts[i];
+        p.joint = -1;
+        p.since = now;
+        PosOf(e, p.spawn);
+        char comps[300];
+        Components(e, comps, sizeof(comps));
+        coop_bot::Vec3 at{};
+        const char* where = "";
+        const bool limb = rider::LimbPoint(p.host, p.joint, at, &where, 0);
+        const bool put = limb && rider::Place(e, p.host, p.joint, at);
+        uint32_t hv = 0;
+        Read(p.host, &hv, 4);
+        gate::Event("cyst pods: pod %08X by %s, spawned at (%.2f %.2f %.2f); enemy %08X (class %08X, %s) joint %d via %s: %s; components %s", e, how, p.spawn[0], p.spawn[1], p.spawn[2],
+                    p.host, hv - static_cast<uint32_t>(base), superk::KindName(bot_sense::KindOf(hv)), p.joint, limb ? where : "nothing", put ? "placed" : "NOT placed", comps);
+    }
+    if (!made) {
+        podMode = 0;
+        std::snprintf(out, size, "No pod spawned (see the log)");
+        return out;
+    }
+    gate::Event("cyst pods: mode %d (%s): %d pod(s) on the nearest enemies", podMode, PodModeName(podMode), made);
+    std::snprintf(out, size, "Cyst pods %d: %s, on %d enemies", podMode, PodModeName(podMode), made);
+    return out;
+}
+void PodsTick(DWORD now) {
+    if (!podMode) return;
+    if (!LocalCampaignPlayer()) { PodsClear("the level stopped"); return; }
+    static const float kHoldClock = 0.0001f;
+    for (Pod& p : pods) {
+        if (!p.object) continue;
+        uint32_t vt = 0;
+        if (!Read(p.object, &vt, 4) || vt != p.vtable) {
+            if (InterlockedIncrement(&podLines) <= 400) gate::Event("cyst pods: %08X gone after %lu ms (it went off, or the game removed it)", p.object, static_cast<unsigned long>(now - p.since));
+            p = Pod{};
+            continue;
+        }
+        const bool alive = !p.hostGone && phasing::Alive(p.host);
+        if (!alive && !p.hostGone) {
+            p.hostGone = true;
+            gate::Event("cyst pods: %08X: its enemy %08X died or went after %lu ms: left where it is", p.object, p.host, static_cast<unsigned long>(now - p.since));
+        }
+        if (alive && podMode != 3) {
+            coop_bot::Vec3 at{};
+            if (rider::LimbPoint(p.host, p.joint, at, nullptr, 0)) rider::Place(p.object, p.host, p.joint, at);
+        }
+        if (podMode == 2) {
+            float clock = 0.0f;
+            if (Read(p.object + 0x84, &clock, 4) && clock > 0.0f && clock <= 10.0f) {
+                if (clock > 0.001f) WriteBytes(p.object + 0x84, &kHoldClock, 4);
+            } else if (!p.frozeSaid) {
+                p.frozeSaid = true;
+                gate::Event("cyst pods: %08X: +0x84 reads %08X, not a clock: not frozen", p.object, *reinterpret_cast<uint32_t*>(&clock));
+            }
+        }
+        static const DWORD kAt[] = {200, 500, 1000, 2000, 3000};
+        const DWORD age = now - p.since;
+        const bool due = p.logs < 5 ? age >= kAt[p.logs] : age >= 3000u + 5000u * static_cast<DWORD>(p.logs - 4);
+        if (due) {
+            char when[32];
+            std::snprintf(when, sizeof(when), "after %lu ms", static_cast<unsigned long>(age));
+            PodLook(p, now, when);
+            ++p.logs;
+        }
+    }
+}
 void Tick(DWORD now) {
     if (now - lastScan >= 200) {   // 0.1.3.242: 200 ms (a pod lived 344 ms)
         lastScan = now;
@@ -7692,6 +7913,7 @@ void Tick(DWORD now) {
     }
     __try { Follow(now); } __except (EXCEPTION_EXECUTE_HANDLER) {}
     __try { PodTick(now); } __except (EXCEPTION_EXECUTE_HANDLER) { podWanted = podPending = false; }   // 0.1.3.246
+    __try { PodsTick(now); } __except (EXCEPTION_EXECUTE_HANDLER) { podMode = 0; }   // 0.1.3.430
     if (!stuck) return;
     if (!StuckAlive()) {
         gate::Event("cyst mine: the copy %08X is gone by itself after %lu ms (it went off, or the game removed it)", stuck, static_cast<unsigned long>(now - stuckAt));

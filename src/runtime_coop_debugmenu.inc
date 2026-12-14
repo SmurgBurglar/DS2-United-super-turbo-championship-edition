@@ -379,7 +379,7 @@ namespace buffs { namespace ghostair { extern bool running; const char* Start(ch
 namespace buffs { namespace limbbomb { extern bool on; const char* Toggle(char* out, size_t size); } }
 namespace buffs { namespace pick { bool ProbeReady(); bool ProbeActive(); bool ToggleProbe(); } }
 namespace buffs { namespace rider { extern int pose; const char* PoseName(int p); const char* NextPose(char* out, size_t size); } }   // runtime_coop_buffs.inc: the riders' pose (0.1.3.257)   // runtime_coop_buffs.inc: limb bombs (0.1.3.248)
-namespace buffs { namespace cystmine { bool Ready(); bool Running(); const char* Stick(char* out, size_t size); } }   // runtime_coop_buffs.inc: the cyst mine test (0.1.3.240)
+namespace buffs { namespace cystmine { bool Ready(); bool Running(); const char* Stick(char* out, size_t size); extern int podMode; const char* PodModeName(int m); const char* Pods(char* out, size_t size); } }   // runtime_coop_buffs.inc: the cyst mine test (0.1.3.240)
 namespace buffs { namespace fxlook { extern int beamPick; int BeamCount(); const char* BeamNext(char* out, size_t size); } }   // 0.1.3.367
 namespace buffs { namespace fxtest { extern int pick; int Count(); const char* Next(char* out, size_t size); const char* NextColour(char* out, size_t size); const char* ColourName(); } }   // runtime_coop_buffs.inc: the effect test
 namespace rivet { extern volatile LONG force; }   // runtime_coop_rivet.inc: Rivet Gun full-auto forced on from the TEST tab (0.1.3.330)
@@ -1710,10 +1710,11 @@ void RowText(int row, uint32_t player, coop_shop::Row& r, char* detail, size_t d
         return;
     }
     if (row == 10) {
-        std::snprintf(r.label, sizeof(r.label), "%s", "Cyst mine on the nearest enemy");
-        std::snprintf(r.right, sizeof(r.right), "%s", buffs::cystmine::Running() ? "REMOVE" : buffs::cystmine::Ready() ? "STICK" : "NO MINE YET");
+        // 0.1.3.430: the cyst pod test (runtime_coop_buffs.inc, cystmine::Pods)
+        std::snprintf(r.label, sizeof(r.label), "%s", "Cyst pods on enemies (test)");
+        std::snprintf(r.right, sizeof(r.right), "%d %s", buffs::cystmine::podMode, buffs::cystmine::PodModeName(buffs::cystmine::podMode));
         if (!player) r.style = coop_shop::kRowUnavailable;
-        std::snprintf(detail, detailSize, "%s", "Let a wall cyst throw its mine first (it is recorded); then a copy rides the nearest enemy's chest for 20 s");
+        std::snprintf(detail, detailSize, "%s", "Each press: a cyst pod on 6 nearest enemies, held the next way (1 pinned, 2 pinned + frozen, 3 left alone), then off");
         return;
     }
     if (row == 9) {
@@ -1880,7 +1881,7 @@ void Use(int row, uint32_t player) {
     }
     if (row == 10) {
         char line[96];
-        buffs::cystmine::Stick(line, sizeof(line));
+        buffs::cystmine::Pods(line, sizeof(line));   // 0.1.3.430
         SetStatus(coop_shop::kStatusInfo, "%s", line);
         return;
     }
