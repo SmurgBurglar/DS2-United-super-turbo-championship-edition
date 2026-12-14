@@ -2162,10 +2162,13 @@ namespace buttonswap {
 enum : unsigned { kTexGetType = 10, kTexGetLevelCount = 13, kTexGetLevelDesc = 17 };
 constexpr uint32_t kDxt5 = 0x35545844u, kW = 512, kH = 256, kLevels = 3, kCompare = 256;
 constexpr size_t kSetBytes = 512 * 256 + 256 * 128 + 128 * 64;
-constexpr DWORD kCheckMs = 5000;
+// a chosen set is checked every second (one read-only lock of a 512x256 texture), so a picture
+// the game loads again shows the other set for at most about a second (0.1.3.424); a texture
+// not found is looked for again every 5 s
+constexpr DWORD kCheckMs = 1000, kRetryMs = 5000;
 std::vector<uint8_t> sets[2];   // 0 Xbox, 1 PS3
 char tags[2][9]{};
-bool loaded = false, usable = false, keyWas = false;
+bool loaded = false, usable = false, keyWas = false, byKey = false;
 int key = 122;   // F11
 int wanted = -1, shown = -1;   // set asked for (-1: none yet) and the set the texture holds
 uintptr_t texture = 0;
@@ -2174,7 +2177,7 @@ DWORD nextCheck = 0;
 volatile LONG scanState = 0;   // 0 idle, 1 running, 2 candidates ready
 std::vector<uint32_t> candidates;
 LONG lines = 0;
-LONG switches = 0, finds = 0, lost = 0, failures = 0;
+LONG switches = 0, restores = 0, finds = 0, lost = 0, failures = 0;
 void Say(const char* format, ...) {
     if (InterlockedIncrement(&lines) > 40) return;
     char buffer[300];
@@ -2306,6 +2309,7 @@ void Tick(uint32_t device) {
     const DWORD now = GetTickCount();
     if (pressed) {
         wanted = shown >= 0 ? 1 - shown : -2;   // -2: flip whatever is found
+        byKey = true;
         nextCheck = now;
     }
     if (wanted == -1 || static_cast<LONG>(now - nextCheck) < 0) return;
@@ -2348,16 +2352,19 @@ void Tick(uint32_t device) {
         InterlockedExchange(&scanState, 0);
         if (!texture) {
             if (InterlockedIncrement(&failures) <= 5) Say("button texture not found among %d texture objects; trying again in 5 s", checked);
+            nextCheck = now + kRetryMs;
             return;
         }
         InterlockedIncrement(&finds);
         Say("button texture %08X found among %d texture objects, holding %s", static_cast<unsigned>(texture), checked, tags[shown]);
     }
     if (wanted == -2) wanted = 1 - shown;
-    if (wanted == shown) return;
+    if (wanted == shown) { byKey = false; return; }
     if (Write(texture, sets[wanted].data())) {
-        Say("switched %s -> %s (switch %ld)", tags[shown], tags[wanted], InterlockedIncrement(&switches));
+        if (byKey) Say("switched %s -> %s (switch %ld)", tags[shown], tags[wanted], InterlockedIncrement(&switches));
+        else Say("the game loaded the %s pictures again: %s written back (restore %ld)", tags[shown], tags[wanted], InterlockedIncrement(&restores));
         shown = wanted;
+        byKey = false;
     } else {
         Say("writing %s into %08X failed: looking for it again", tags[wanted], static_cast<unsigned>(texture));
         texture = 0;
