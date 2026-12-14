@@ -8,8 +8,9 @@
 int main() {
     using namespace ds2;
     // the two looks: 300 ms, then 1200 ms
-    assert(kAreaPlaceChecks == 2);
-    assert(areaPlaceCheckDue(0) == 300u && areaPlaceCheckDue(1) == 1200u);
+    assert(kAreaPlaceChecks == 4 && kAreaPlaceAgainMax == 3);
+    assert(areaPlaceCheckDue(0) == 100u && areaPlaceCheckDue(1) == 300u && areaPlaceCheckDue(2) == 700u && areaPlaceCheckDue(3) == 1200u);
+    assert(areaPlaceCheckDue(9) == 1200u);
     // never less than 5 m; a runner's 7 m a second after that
     assert(areaPlaceReach(0) == 5.0f && areaPlaceReach(300) == 5.0f);
     assert(areaPlaceReach(1200) > 10.3f && areaPlaceReach(1200) < 10.5f);
@@ -31,7 +32,6 @@ int main() {
     assert(direct > unknown && unknown > other && other > vent);
     // a vent context outranks a direct one on the same record: it is still a vent
     assert(areaEngineScore(true, true, true) == vent);
-    assert(kAreaEngineMisses == 2);
     assert(kAreaEngineTries >= 2);   // 0.1.3.414: at least one other spawner is tried
     // 0.1.3.417: every look is picked, each about as often, however many templates share one
     {

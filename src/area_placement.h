@@ -17,10 +17,17 @@
 
 namespace ds2 {
 
-// The enemy is looked at this many times: 300 ms after the spawn (too soon to
-// have walked anywhere) and 1200 ms (a vent or an entrance has had its turn).
-constexpr unsigned kAreaPlaceChecks = 2;
-inline unsigned areaPlaceCheckDue(unsigned checksDone) { return checksDone == 0 ? 300u : 1200u; }
+// The enemy is looked at this many times after the spawn: 100, 300, 700 and 1200 ms. Off its
+// spot at one of the first three, it is put back (0.1.3.418: in ds_2 Leapers and Exploders were
+// back near their spawner 300 ms after the teleport and again after one more; the survival
+// director, whose engines do the same, places again up to four times in two seconds).
+constexpr unsigned kAreaPlaceChecks = 4;
+inline unsigned areaPlaceCheckDue(unsigned checksDone) {
+    static constexpr unsigned kDue[kAreaPlaceChecks] = {100u, 300u, 700u, 1200u};
+    return kDue[checksDone < kAreaPlaceChecks ? checksDone : kAreaPlaceChecks - 1];
+}
+// Put back at most this many times (at the checks before the last).
+constexpr unsigned kAreaPlaceAgainMax = kAreaPlaceChecks - 1;
 
 // How far an enemy may have gone from its spot on its own `ms` after the spawn:
 // a Slasher runs about 7 m a second. The survival director allows the same.
@@ -39,9 +46,10 @@ inline bool areaPlaceOff(const float spot[3], const float position[3], unsigned 
     return areaPlaceDistance(spot, position) > areaPlaceReach(ms);
 }
 
-// A spawner that left this many of its enemies off their spots is not borrowed
-// again this run (the survival director retires its engines the same way).
-constexpr unsigned kAreaEngineMisses = 2;
+// 0.1.3.418: a spawner whose enemies end up off their spots is no longer dropped for it. In
+// ds_2 Brutes and Infectors stayed through the same spawners whose Leapers and Exploders did not:
+// it is the kind, not the spawner, and dropping five good spawners left only a blocked one.
+// The count is logged.
 
 // 0.1.3.414: a spawn the spawner itself spoiled retires it at once and the next spawner is
 // tried, at most this many in one go.

@@ -1220,7 +1220,9 @@ struct AreaWatch {
     float spot[3]{};
     DWORD bornAt = 0;
     unsigned checks = 0;
-    bool teleported = false, placedAgain = false, counted = false;
+    bool teleported = false, counted = false, bornRead = false;
+    unsigned placedAgain = 0;
+    float bornAt3[3]{};   // where it stood right after the spawn and the teleport
     std::string label, kind;
 };
 constexpr uint32_t kActorPosition = 0xC0;   // an actor's feet (runtime_survival.inc kEntityPos); a spawner's spot is 0xB0
@@ -1246,6 +1248,7 @@ void WatchAreaSpawn(uintptr_t spawner, const ds2::ExtraSpawnRule& rule, const st
     watch.bornAt = GetTickCount();
     watch.teleported = lastForcedPlaced;
     if (!watch.teleported) InterlockedIncrement(&areaPlaceNoTeleport);
+    watch.bornRead = Read(actor + kActorPosition, watch.bornAt3, 12) && std::isfinite(watch.bornAt3[0]) && std::isfinite(watch.bornAt3[1]) && std::isfinite(watch.bornAt3[2]);
     watch.label = label && *label ? label : "-";
     watch.kind = kind;
     if (areaWatches.size() >= kAreaWatchCapacity) areaWatches.erase(areaWatches.begin());
@@ -1260,12 +1263,12 @@ void RetireAreaEngine(uintptr_t spawner) {
     areaRetiredEngines.push_back(spawner);
     InterlockedIncrement(&areaEnginesRetired);
 }
-bool NoteAreaEngineMiss(uintptr_t spawner) {
+// How many of this spawner's enemies ended up off their spots (logged; 0.1.3.418: no longer
+// a reason to drop it).
+unsigned NoteAreaEngineMiss(uintptr_t spawner) {
     auto entry = std::find_if(areaEngineMisses.begin(), areaEngineMisses.end(), [spawner](const AreaEngineMisses& e) { return e.spawner == spawner; });
     if (entry == areaEngineMisses.end()) entry = areaEngineMisses.insert(areaEngineMisses.end(), AreaEngineMisses{spawner, 0});
-    if (++entry->misses != ds2::kAreaEngineMisses || EngineAvoided(spawner)) return false;
-    RetireAreaEngine(spawner);
-    return true;
+    return ++entry->misses;
 }
 
 // A new level: spawner pointers from the last one mean nothing now.
@@ -1301,28 +1304,31 @@ void AreaPlacementTick() {
         const float distance = ds2::areaPlaceDistance(w.spot, position);
         char outcome[160] = "stayed";
         if (off) {
-            const bool retired = !w.counted && NoteAreaEngineMiss(w.spawner);
+            const unsigned misses = w.counted ? 0u : NoteAreaEngineMiss(w.spawner);
             w.counted = true;
             const char* again = "";
-            if (!w.placedAgain) {
-                w.placedAgain = true;
+            if (!last && w.placedAgain < ds2::kAreaPlaceAgainMax) {
+                ++w.placedAgain;
                 ds2::ExtraSpawnRule rule;
                 rule.hasPosition = true;
                 rule.arrival = ds2::ExtraArrival::Direct;
                 std::copy(w.spot, w.spot + 3, rule.position);
                 again = ApplyPlacement(w.actor, rule) ? ": placed again ok" : ": placed again FAILED";
             }
-            std::snprintf(outcome, sizeof(outcome), "OFF its spot%s%s", again,
-                          retired ? "; this spawner's enemies do not stay: not borrowed again on this level" : "");
+            char spawnerNote[64] = "";
+            if (misses) std::snprintf(spawnerNote, sizeof(spawnerNote), " (enemy %u off its spot via this spawner)", misses);
+            std::snprintf(outcome, sizeof(outcome), "OFF its spot%s%s, put back %u time(s)", again, spawnerNote, w.placedAgain);
         } else if (w.placedAgain) {
-            std::snprintf(outcome, sizeof(outcome), "%s", "stayed after it was placed again");
+            std::snprintf(outcome, sizeof(outcome), "stayed after it was put back %u time(s)", w.placedAgain);
         }
         if ((off || last) && areaPlaceLines < kAreaPlaceLineBudget) {
             ++areaPlaceLines;
-            char text[420];
-            std::snprintf(text, sizeof(text), "area_place %s kind=%s actor=%08X via spawner=%08X-%08X teleport=%s at %lu ms: %.1f m from its spot (%.1f %.1f %.1f), "
+            char text[520];
+            char born[80] = "unread";
+            if (w.bornRead) std::snprintf(born, sizeof(born), "%.1f m off at (%.1f %.1f %.1f)", ds2::areaPlaceDistance(w.spot, w.bornAt3), w.bornAt3[0], w.bornAt3[1], w.bornAt3[2]);
+            std::snprintf(text, sizeof(text), "area_place %s kind=%s actor=%08X via spawner=%08X-%08X teleport=%s (right after: %s) at %lu ms: %.1f m from its spot (%.1f %.1f %.1f), "
                           "at (%.1f %.1f %.1f) -> %s", w.label.c_str(), w.kind.c_str(), w.actor, w.spawnerId[0], w.spawnerId[1],
-                          w.teleported ? "ok" : "NOT DONE", static_cast<unsigned long>(age), distance, w.spot[0], w.spot[1], w.spot[2],
+                          w.teleported ? "ok" : "NOT DONE", born, static_cast<unsigned long>(age), distance, w.spot[0], w.spot[1], w.spot[2],
                           position[0], position[1], position[2], outcome);
             placement::Queue(text);
         }
@@ -1420,8 +1426,11 @@ bool DriveAreaSpawn(uintptr_t& spawner, const ds2::ExtraSpawnRule& rule, size_t 
             return true;
         }
         const unsigned status = lastForcedStatus;
+        // 0.1.3.418: spawner_blocked too (ds_2: the level's own vent spawner 31CAF23B, blocked by the
+        // randomizer, took every TEST after the others were dropped)
         const bool engineFault = status == static_cast<unsigned>(ds2::SelectionStatus::Count) ||
-                                 status == static_cast<unsigned>(ds2::SelectionStatus::InvalidOriginal);
+                                 status == static_cast<unsigned>(ds2::SelectionStatus::InvalidOriginal) ||
+                                 status == static_cast<unsigned>(ds2::SelectionStatus::SpawnerBlocked);
         if (!engineFault) return false;
         Guid sid{};
         Read(spawner + 0x24, sid.data(), 16);
