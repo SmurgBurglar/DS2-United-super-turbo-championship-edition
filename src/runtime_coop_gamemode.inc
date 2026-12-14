@@ -142,6 +142,10 @@ volatile LONG loadingRedirecting = 0, loadingOpens = 0, loadingRedirects = 0;
 // and a sixth font, ds2u_unitology (Unitology letters, the curse icons at U+E000). Its .toc is
 // read the same way, with the stream's content size raised by what the copy adds.
 char textPath[] = "randomizer\\ds2coop_text_assets.str";
+// 0.1.3.422 ([Menu] ButtonPrompts=ps3): the copy with the PS3 version's button prompts, built when
+// its button font was extracted next to the tree (tools/build_text_assets.py); same .toc
+char textPs3Path[] = "randomizer\\ds2coop_text_assets_ps3.str";
+const char* textChosen = textPath;
 char textTocPath[] = "randomizer\\ds2coop_text_assets.toc";
 volatile LONG textRedirecting = 0, textOpens = 0, textRedirects = 0, textTocOpens = 0, textTocRedirects = 0;
 // The MP screens (global_mp_assets\global_mp_assets.str, DS2DAT9): the online pause menu with
@@ -478,7 +482,7 @@ uint32_t __fastcall OnOpen(void* op, void*, const char* path, uint32_t a2, uint3
         InterlockedIncrement(text ? &textOpens : &textTocOpens);
         if (textRedirect) InterlockedIncrement(text ? &textRedirects : &textTocRedirects);
         Note(path, true, textRedirect, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(_ReturnAddress())));
-        return openHook.thiscall<uint32_t>(op, !textRedirect ? path : text ? textPath : textTocPath, a2, a3, a4, a5);
+        return openHook.thiscall<uint32_t>(op, !textRedirect ? path : text ? textChosen : textTocPath, a2, a3, a4, a5);
     }
     if (mp) {
         const bool mpRedirect = InterlockedCompareExchange(&mpRedirecting, 0, 0) != 0;
@@ -1007,11 +1011,19 @@ void EarlyInstall(FILE* log, const std::string& ini) {
                      !red ? "stock" : useMp ? "red (randomizer\\ds2coop_global_mp_assets.str)" : whyMp);
         // 0.1.3.419: the fonts (PS4 prompts, the Unitology font); the .toc must be there too
         const bool fonts = GetPrivateProfileIntA("Menu", "TextAssets", 1, ini.c_str()) != 0;
-        const char* whyText = fonts ? check(textPath, 0x40000) : "off ([Menu] TextAssets=0)";
+        char prompts[16]{};
+        GetPrivateProfileStringA("Menu", "ButtonPrompts", "ps3", prompts, sizeof(prompts), ini.c_str());
+        const bool ps3Wanted = !_stricmp(prompts, "ps3");
+        const char* whyPs3 = fonts && ps3Wanted ? check(textPs3Path, 0x40000) : "not asked";
+        textChosen = fonts && ps3Wanted && !std::strcmp(whyPs3, "ok") ? textPs3Path : textPath;
+        std::fprintf(log, "button prompts: %s\n", textChosen == textPs3Path ? "PS3 (randomizer\\ds2coop_text_assets_ps3.str)"
+                                                     : !ps3Wanted ? "Xbox ([Menu] ButtonPrompts=xbox)"
+                                                                  : fonts ? "Xbox: the PS3 copy is missing (it is built only when the PS3 button font was extracted)" : "stock");
+        const char* whyText = fonts ? check(textChosen, 0x40000) : "off ([Menu] TextAssets=0)";
         if (fonts && !std::strcmp(whyText, "ok") && GetFileAttributesA((folder + textTocPath).c_str()) == INVALID_FILE_ATTRIBUTES) whyText = "no .toc";
         const bool useText = fonts && !std::strcmp(whyText, "ok");
         InterlockedExchange(&textRedirecting, useText ? 1 : 0);
-        std::fprintf(log, "game fonts: %s\n", useText ? "randomizer\\ds2coop_text_assets.str/.toc (PS4 button prompts, the font ds2u_unitology)" : whyText);
+        std::fprintf(log, "game fonts: %s%s\n", useText ? textChosen : whyText, useText ? " and randomizer\\ds2coop_text_assets.toc (with the font ds2u_unitology)" : "");
     }
     const bool modes = GetPrivateProfileIntA("Menu", "Modes", 1, ini.c_str()) != 0;
     wanted = !vrMenus && modes && GetPrivateProfileIntA("Menu", "NativeModeRow", 1, ini.c_str()) != 0;

@@ -1,12 +1,9 @@
-"""Build randomizer/ds2coop_text_assets.str (and .toc): the game's fonts with two additions (0.1.3.419).
+"""Build randomizer/ds2coop_text_assets.str (and .toc): the game's fonts with additions (0.1.3.419).
 
-    python tools/build_text_assets.py --game "C:/.../Dead Space 2" [--out DIR] [--check]
-    python tools/build_text_assets.py --stock-str S.str --stock-toc S.toc --out DIR
+    python tools/build_text_assets.py --game "C:/.../Dead Space 2" [--ps3 DIR] [--out DIR] [--check]
+    python tools/build_text_assets.py --stock-str S.str --stock-toc S.toc [--ps3 DIR] --out DIR
 
-The copy is the stock text_assets\\text_assets_global.str (DS2DAT0) with:
-  - the controller prompts of the button font (buttons.ffn) drawn as PS4 buttons: the
-    Xbox pictures in its texture are painted over with assets/ps4_prompts/<code>.png
-    (tools/prepare_ps4_prompts.py); the texture keeps its size, the glyph table stays
+ds2coop_text_assets.str is the stock text_assets\\text_assets_global.str (DS2DAT0) with:
   - a sixth font, ds2u_unitology.ffn with its texture: the Unitology alphabet
     (tools/unitology-dead-space.ttf) for ' '..'~' and the 13 curse icons as the
     characters U+E000..U+E00C (survival_curses order, Frail first). Nothing in the game
@@ -14,6 +11,13 @@ The copy is the stock text_assets\\text_assets_global.str (DS2DAT0) with:
     took it in the way it took its own five ([Menu] TextAssets).
 Everything else is copied byte for byte. The .toc is the stock one with the stream's
 content size raised by what the copy adds.
+0.1.3.422 ([Menu] ButtonPrompts): ds2coop_text_assets_ps3.str is the same with the controller
+prompts of the button font (buttons.ffn) as the PS3 version draws them: its own button font
+(buttons.png and buttons.inf, from the PS3 game's data, in "PS3 Controller UI" next to
+auto-build) uses the same codes, so each PS3 picture goes into the PC cell of its code; the
+texture keeps its size, the glyph table stays. Those are EA's files: they are read from the
+local folder at install time and never kept in the repository. Without the folder only the
+Xbox copy is built. (0.1.3.419-0.1.3.421 painted PS4 buttons instead; dropped.)
 
 What the game reads (14.12., from the five stock fonts):
   FFN 'TNOF' (version 7): +4 size, +10 glyph count, +12 glyph table offset (0x454),
@@ -46,7 +50,10 @@ STOCK_TOC = "text_assets\\text_assets_global.toc"
 OUT_STEM = "ds2coop_text_assets"
 FONT_NAME = b"ds2u_unitology"
 TTF = ROOT / "tools" / "unitology-dead-space.ttf"
-PROMPTS = ROOT / "assets" / "ps4_prompts"
+# the PS3 version's button font, extracted by the user (D:\\projects\\dead space 2\\extracted\\...)
+PS3_CANDIDATES = [ROOT.parent / "extracted" / "PS3 Controller UI", ROOT / "extracted" / "PS3 Controller UI"]
+PS3_STEM = OUT_STEM + "_ps3"
+CONTROLLER_CODES = range(0x00, 0x10)   # Start..RS; 0x10 and up are the mouse and arrows on the PC
 ICONS = ROOT / "assets" / "curse_icons"
 CURSES = ["frail", "thick_skin", "drought", "poverty", "stasis_jam", "horde", "phantom", "twitchy", "play_time", "pop", "hunted", "miasma", "regeneration"]
 ICON_BASE = 0xE000
@@ -179,7 +186,7 @@ def shdr_named(shdr, old, new):
     return out + bytes((-len(out)) % 4)
 
 
-def build(stock, toc):
+def build(stock, toc, ps3=None):
     assets = fs.group(fs.records(stock))
     by = {}
     for i, (shdr, bodies) in enumerate(assets):
@@ -192,32 +199,12 @@ def build(stock, toc):
         raise SystemExit("the source already holds %s: give the stock file" % FONT_NAME.decode())
     payload = lambda key: fs.payload(assets[by[key]][1], fs.declared(assets[by[key]][0]))
     report = []
-    # 1. the button font's texture, PS4 prompts over the Xbox ones
     bh, bd = payload(("buttons", "tg4h")), payload(("buttons", "tg4d"))
     bw, bhh = struct.unpack_from("<HH", bh, 0x20)
     if (bw, bhh) != (ATLAS_W, ATLAS_H):
         raise SystemExit("the button texture is %dx%d, not %dx%d" % (bw, bhh, ATLAS_W, ATLAS_H))
-    sheet = unpack_levels(bd, bw, bhh)
     _, button_glyphs = read_ffn(payload(("buttons.ffn", "FFN")))
-    cells = {g[0]: g for g in button_glyphs}
-    painted = 0
-    for png in sorted(PROMPTS.glob("*.png")):
-        code = int(png.stem, 16)
-        g = cells.get(code)
-        if not g:
-            raise SystemExit("buttons.ffn has no glyph %#x for %s" % (code, png.name))
-        box = (g[6] // 16, g[7] // 16, g[8] // 16, g[9] // 16)
-        with Image.open(png) as im:
-            cell = im.convert("RGBA").resize((box[2] - box[0], box[3] - box[1]), Image.Resampling.LANCZOS)
-        sheet.paste(Image.new("RGBA", cell.size, (255, 255, 255, 0)), box[:2])
-        sheet.alpha_composite(cell, box[:2])
-        painted += 1
-    new_bd = levels(sheet)
-    assert len(new_bd) == len(bd)
-    i = by[("buttons", "tg4d")]
-    assets[i] = (assets[i][0], fs.rpak(new_bd))
-    report.append("buttons: %d PS4 prompts painted over the Xbox ones" % painted)
-    # 2. the new font: texture (from the button texture's headers, same size) and glyph table
+    # the new font: texture (from the button texture's headers, same size) and glyph table
     atlas, glyphs = pack_atlas(font_glyphs())
     widest = max(g[1] for g in glyphs) + 1
     ffn = ffn_bytes(FONT_NAME, glyphs, widest)
@@ -250,11 +237,24 @@ def build(stock, toc):
     added = len(th) + len(td) + len(ffn)
     report.append("%s: %d glyphs (%d letters, %d curse icons at U+%04X), %d+%d+%d bytes, id %08X"
                   % (FONT_NAME.decode(), len(glyphs), len(glyphs) - len(CURSES), len(CURSES), ICON_BASE, len(ffn), len(th), len(td), rid))
-    data = fs.frame(out_assets)
-    fs.validate(data)
-    back = fs.group(fs.records(data))
-    if len(back) != len(assets) + 3:
-        raise SystemExit("the copy holds %d assets, not %d" % (len(back), len(assets) + 3))
+    def framed(items):
+        data = fs.frame(items)
+        fs.validate(data)
+        if len(fs.group(fs.records(data))) != len(assets) + 3:
+            raise SystemExit("the copy does not hold %d assets" % (len(assets) + 3))
+        return data
+    variants = {"xbox": framed(out_assets)}
+    if ps3:
+        new_bd, painted = ps3_buttons(unpack_levels(bd, bw, bhh), button_glyphs, ps3)
+        assert len(new_bd) == len(bd)
+        i = by[("buttons", "tg4d")]
+        tex = out_assets.index(assets[i])
+        ps3_assets = list(out_assets)
+        ps3_assets[tex] = (assets[i][0], fs.rpak(new_bd))
+        variants["ps3"] = framed(ps3_assets)
+        report.append("buttons: %d PS3 prompts in the Xbox cells (%s)" % (painted, ps3))
+    else:
+        report.append("buttons: no PS3 button font (%s): only the Xbox copy" % " or ".join(str(c) for c in PS3_CANDIDATES))
     stock_total = sum(fs.declared(s) for s, _ in assets)
     content = struct.unpack_from("<I", toc, 20)[0]
     if toc[:4] != bytes.fromhex("287bba9c") or content != stock_total:
@@ -262,7 +262,46 @@ def build(stock, toc):
     new_toc = bytearray(toc)
     struct.pack_into("<I", new_toc, 20, content + added)
     report.append("toc content %d -> %d" % (content, content + added))
-    return data, bytes(new_toc), report, atlas
+    return variants, bytes(new_toc), report, atlas
+
+
+def read_ps3_font(folder):
+    """The PS3 button font: {code: (x0, y0, x1, y1) in texels} and its picture. Big endian, the
+    code byte-swapped like the rest; the layout is the PC one (FONT instead of TNOF)."""
+    data = (folder / "buttons.inf").read_bytes()
+    if data[:4] != b"FONT":
+        raise SystemExit("%s: not a big endian FFN" % (folder / "buttons.inf"))
+    count, offset = struct.unpack_from(">HI", data, 10)
+    if offset != GLYPH_OFFSET or not 0 < count < 256:
+        raise SystemExit("%s: unexpected header" % (folder / "buttons.inf"))
+    cells = {}
+    for i in range(count):
+        code, w, h, _adv, _x, _y, u0, v0, u1, v1, _k = struct.unpack_from(">HHHHhhHHHHI", data, offset + 24 * i)
+        code = ((code & 0xFF) << 8) | (code >> 8)
+        cells[code] = (u0 // 16, v0 // 16, u1 // 16, v1 // 16)
+    with Image.open(folder / "buttons.png") as im:
+        picture = im.convert("RGBA")
+    return cells, picture
+
+
+def ps3_buttons(sheet, pc_glyphs, folder):
+    """The PC button texture's 3 levels with the PS3 pictures in the cells of codes 0x00-0x0F."""
+    cells, picture = read_ps3_font(folder)
+    pc = {g[0]: (g[6] // 16, g[7] // 16, g[8] // 16, g[9] // 16) for g in pc_glyphs}
+    done, painted = set(), 0
+    for code in CONTROLLER_CODES:
+        if code not in cells or code not in pc or pc[code] in done:
+            continue
+        done.add(pc[code])
+        box = pc[code]
+        bw, bh = box[2] - box[0], box[3] - box[1]
+        art = picture.crop(cells[code])
+        scale = min(bw / art.width, bh / art.height)
+        art = art.resize((max(1, round(art.width * scale)), max(1, round(art.height * scale))), Image.Resampling.LANCZOS)
+        sheet.paste(Image.new("RGBA", (bw, bh), (255, 255, 255, 0)), box[:2])
+        sheet.alpha_composite(art, (box[0] + (bw - art.width) // 2, box[1] + (bh - art.height) // 2))
+        painted += 1
+    return levels(sheet), painted
 
 
 def archived(game, path):
@@ -281,6 +320,7 @@ def main():
     ap.add_argument("--stock-str", type=Path)
     ap.add_argument("--stock-toc", type=Path)
     ap.add_argument("--out", type=Path, help="folder for the .str/.toc (default: the game's randomizer folder)")
+    ap.add_argument("--ps3", type=Path, help="the PS3 button font folder (default: extracted/PS3 Controller UI next to the tree)")
     ap.add_argument("--atlas", type=Path, help="also write the new font's texture as PNG")
     ap.add_argument("--check", action="store_true", help="build, write nothing")
     a = ap.parse_args()
@@ -290,10 +330,9 @@ def main():
         stock, toc = archived(a.game, STOCK_STR), archived(a.game, STOCK_TOC)
     else:
         raise SystemExit("give --game or --stock-str and --stock-toc")
-    data, new_toc, report, atlas = build(stock, toc)
+    variants, new_toc, report, atlas = build(stock, toc, a.ps3 or ps3_folder())
     for line in report:
         print("text assets: " + line)
-    print("text assets: %d -> %d bytes" % (len(stock), len(data)))
     if a.atlas:
         atlas.save(a.atlas)
     if a.check:
@@ -302,9 +341,27 @@ def main():
     if not folder:
         raise SystemExit("give --out")
     folder.mkdir(parents=True, exist_ok=True)
-    for suffix, body in ((".str", data), (".toc", new_toc)):
-        path = folder / (OUT_STEM + suffix)
-        temp = path.with_suffix(suffix + ".tmp")
+    write(folder, variants, new_toc)
+
+
+def ps3_folder():
+    for folder in PS3_CANDIDATES:
+        if (folder / "buttons.inf").is_file() and (folder / "buttons.png").is_file():
+            return folder
+    return None
+
+
+def write(folder, variants, toc):
+    """Both copies share one .toc (the button texture keeps its size). A PS3 copy left from an
+    earlier install is removed when this one has none, so the plugin never reads a stale one."""
+    files = [(OUT_STEM + ".str", variants["xbox"]), (OUT_STEM + ".toc", toc)]
+    if "ps3" in variants:
+        files.append((PS3_STEM + ".str", variants["ps3"]))
+    elif (folder / (PS3_STEM + ".str")).exists():
+        (folder / (PS3_STEM + ".str")).unlink()
+    for name, body in files:
+        path = folder / name
+        temp = path.with_name(name + ".tmp")
         temp.write_bytes(body)
         temp.replace(path)
         print("text assets: wrote %s" % path)

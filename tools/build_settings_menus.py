@@ -299,19 +299,14 @@ def build_fonts(game, check):
     missing"). A failure here is printed and keeps the stock fonts."""
     try:
         import build_text_assets as ta
-        data, toc, report, _ = ta.build(ta.archived(game, ta.STOCK_STR), ta.archived(game, ta.STOCK_TOC))
+        variants, toc, report, _ = ta.build(ta.archived(game, ta.STOCK_STR), ta.archived(game, ta.STOCK_TOC), ta.ps3_folder())
         for line in report:
             print("text assets: " + line)
         if check:
             return
         folder = game / "randomizer"
         folder.mkdir(exist_ok=True)
-        for suffix, body in ((".str", data), (".toc", toc)):
-            path = folder / (ta.OUT_STEM + suffix)
-            temp = path.with_suffix(suffix + ".tmp")
-            temp.write_bytes(body)
-            temp.replace(path)
-            print("text assets: wrote %s" % path)
+        ta.write(folder, variants, toc)
     except BaseException as error:   # SystemExit included: the menus' result stands either way
         print("text assets: not built (%s); the game keeps its stock fonts" % error)
 

@@ -106,6 +106,12 @@ namespace DS2CoopConfig
             return "Use one of " + string.Join(", ", HudColors) + " or a hex value like FF8A2A.";
         }
 
+        static string ButtonPrompt(string v)
+        {
+            string t = v.Trim().ToLowerInvariant();
+            return t == "ps3" || t == "xbox" ? null : "Use ps3 or xbox.";
+        }
+
         static string FrontendColour(string v)
         {
             string t = v.Trim().ToLowerInvariant();
@@ -487,8 +493,12 @@ namespace DS2CoopConfig
                 .Warn(m => m.On("Menu.NativeModeRow") ? null : "Does nothing while the game mode row is off: without it the game shows its own main menu."));
             add(B(Extras, "Menu", "NativeModeRow", 1, "Game mode row, title logo and map pictures",
                 "The mod's own copy of the main menu: a game mode row above the map, the DEAD SPACE 2 UNITED logo, pictures for the campaign arenas and the extra suit screens. Needs randomizer\\ds2coop_frontend.str, which comes with the mod. Off: the game's own main menu, and the mode shows in the map row."));
-            add(B(Extras, "Menu", "TextAssets", 1, "PS4 button prompts (test)",
-                "The controller prompts drawn as PS4 buttons, and the Unitology font loaded for a test. Read when the game starts."));
+            add(B(Extras, "Menu", "TextAssets", 1, "Game fonts copy",
+                "The game's fonts from the mod's copy: the button prompts below, and the Unitology font loaded for a test. Read when the game starts."));
+            add(T(Extras, "Menu", "ButtonPrompts", "ps3", "Controller prompts",
+                "ps3 or xbox. ps3 draws the prompts as the PS3 version does; it needs the PS3 button font extracted at install, else the prompts stay Xbox. Read when the game starts.",
+                ButtonPrompt)
+                .Warn(m => m.On("Menu.TextAssets") ? null : "Does nothing while the game fonts copy is off."));
             add(B(Extras, "Menu", "MapPictures", 1, "Map pictures",
                 "Pictures for the campaign arenas in the map picker and the lobby. Needs the game mode row."));
             add(B(Extras, "Turret", "Enabled", 1, "Turret",

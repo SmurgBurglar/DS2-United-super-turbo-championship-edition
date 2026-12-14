@@ -421,10 +421,6 @@ Made by Richard Hafer.
   [Thingiverse thing:3497406](https://www.thingiverse.com/thing:3497406), licensed
   [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); reduced to about 6,000 triangles,
   rescaled and recoloured per power-up (`tools/build_marker_mesh.py`, `src/generated_marker_mesh.h`)
-- UI Elements: the PS4 button prompts are from "PS4 Buttons" by Mikkel Julian 'Arks' Petersen
-  ([Arks @ScissorMarks](https://arks.itch.io/ps4-buttons), [arks.itch.io](https://arks.itch.io)),
-  cut to the game's button font (`tools/prepare_ps4_prompts.py`, `assets/ps4_prompts`).
-  PlayStation is a registered trademark of Sony Interactive Entertainment.
 - Everyone who played test runs and sent logs
 
 ## Licence
