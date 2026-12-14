@@ -263,51 +263,73 @@ void Note(const char* path, bool frontend, bool redirected, uint32_t caller) {
     }
     InterlockedExchange(&noteReady[i], 1);
 }
-// 0.1.3.419: does the game take a font it never shipped? Once, a minute after start, every
-// committed private page is searched for FFN tables ('TNOF', version 7, glyph table at 0x454)
-// and each one found is logged: its name, glyph count and how many words of its code page
-// arrays are set. The file leaves those arrays zero; if the stock fonts' are filled in memory
-// and ds2u_unitology's are too, the game read the sixth font the way it reads its own.
+// 0.1.3.419: does the game take a font it never shipped? Once, a minute after start, memory is
+// searched for FFN tables and each one found is logged.
+// 0.1.3.421: in the 0.1.3.420 run the search found none, not even the five stock fonts: it asked
+// for the file's glyph table offset (0x454) at +12, and a loader that turns offsets into
+// addresses changes exactly that. Now a table is 'TNOF', version 7, a sane glyph count and a
+// printable name at +0x20; +12 and the code page table are logged as they are, read as an
+// offset or as an address into the table. Then a second pass looks for every word in memory
+// that points at a table found (the font manager must hold one per font it registered) and logs
+// where, with the words around the first few: if ds2u_unitology is pointed at the way the stock
+// fonts are, the game registered it.
 namespace textfonts {
 constexpr uint32_t kMagic = 0x464F4E54u;   // 'TNOF'
-constexpr int kMaxHits = 24;
-struct Hit { uint32_t at, size, table0, pagesFilled, pageWords; uint16_t glyphs, pages; char name[33]; };
+constexpr int kMaxHits = 24, kMaxRefs = 6, kRefWords = 20;
+struct Ref { uint32_t at; uint32_t words[kRefWords]; };   // words from at - 8 * 4
+struct Hit {
+    uint32_t at, size, glyphField, table0, firstPage, firstPageValue, pagesFilled, pageWords, refCount;
+    uint16_t glyphs, pages;
+    char name[33];
+    Ref refs[kMaxRefs];
+};
 Hit hits[kMaxHits];
 volatile LONG hitCount = 0, regions = 0, faults = 0, state = 0;   // state: 0 waiting, 1 scanning, 2 done, 3 logged
-DWORD scanMs = 0;
+DWORD scanMs = 0, refMs = 0;
+ULONG_PTR ownStackLow = 0, ownStackHigh = 0;   // the search thread's stack holds copies of the addresses
+// x as an offset into the table or as an address in it; 0 if neither
+uint32_t Inside(const Hit& h, uint32_t x, uint32_t span) {
+    if (x && x + span <= h.size) return h.at + x;
+    if (x >= h.at && x + span <= h.at + h.size) return x;
+    return 0;
+}
 void Consider(uintptr_t at, uintptr_t end) {
     const uint8_t* b = reinterpret_cast<const uint8_t*>(at);
-    if (end - at < 0x454) return;
-    uint32_t size = 0, offset = 0;
+    if (end - at < 0x440) return;
+    uint32_t size = 0, glyphField = 0;
     uint16_t version = 0, glyphs = 0;
     std::memcpy(&size, b + 4, 4);
     std::memcpy(&version, b + 8, 2);
     std::memcpy(&glyphs, b + 10, 2);
-    std::memcpy(&offset, b + 12, 4);
-    if (version != 7 || offset != 0x454 || !glyphs || glyphs > 4096 || size < 0x454u + glyphs * 24u || size > 0x100000 || size > end - at) return;
+    std::memcpy(&glyphField, b + 12, 4);
+    if (version != 7 || !glyphs || glyphs > 4096) return;
     Hit h{};
-    for (int i = 0; i < 32; ++i) {
-        const char c = static_cast<char>(b[0x20 + i]);
+    int len = 0;
+    for (; len < 32; ++len) {
+        const char c = static_cast<char>(b[0x20 + len]);
         if (!c) break;
         if (c < 0x20 || c > 0x7E) return;
-        h.name[i] = c;
+        h.name[len] = c;
     }
-    if (!h.name[0]) return;
+    if (len < 3 || len == 32) return;
     h.at = static_cast<uint32_t>(at);
-    h.size = size;
+    h.size = size <= 0x100000 && size <= end - at ? size : static_cast<uint32_t>((end - at) < 0x100000 ? end - at : 0x100000);
     h.glyphs = glyphs;
+    h.glyphField = glyphField;
     std::memcpy(&h.table0, b + 0x40, 4);
+    const uint32_t region = Inside(h, h.table0, 4);
     for (int page = 1; page < 256; ++page) {
         uint32_t entry = 0;
         std::memcpy(&entry, b + 0x40 + 4 * page, 4);
         if (!entry) continue;
+        if (!h.pages) { h.firstPage = static_cast<uint32_t>(page - 1); h.firstPageValue = entry; }
         ++h.pages;
-        // the file's form: an offset into the region after the glyphs; anything else is logged as table0
-        if (h.table0 != 0x454u + glyphs * 24u || entry + 0x400u > size - h.table0) continue;
-        const uint8_t* arr = b + h.table0 + entry;
+        uint32_t arr = Inside(h, entry, 0x400);   // an address of its own
+        if (region && entry < 0x10000 && region - h.at + entry + 0x400 <= h.size) arr = region + entry;   // an offset into the region
+        if (!arr) continue;
         for (int k = 0; k < 256; ++k) {
             uint32_t w = 0;
-            std::memcpy(&w, arr + 4 * k, 4);
+            std::memcpy(&w, reinterpret_cast<const uint8_t*>(arr) + 4 * k, 4);
             if (w) ++h.pagesFilled;
         }
         h.pageWords += 256;
@@ -325,8 +347,37 @@ void ScanRegion(uintptr_t start, size_t size) {
         InterlockedIncrement(&faults);
     }
 }
-DWORD WINAPI Scan(LPVOID) {
-    const DWORD t0 = GetTickCount();
+void RefRegion(uintptr_t start, size_t size, int count, uint32_t lo, uint32_t hi) {
+    __try {
+        const uint32_t* w = reinterpret_cast<const uint32_t*>(start);
+        const size_t n = size / 4;
+        for (size_t i = 0; i < n; ++i) {
+            const uint32_t v = w[i];
+            if (v < lo || v > hi) continue;
+            for (int k = 0; k < count; ++k) {
+                Hit& h = hits[k];
+                if (v != h.at) continue;
+                const uint32_t where = static_cast<uint32_t>(start + i * 4);
+                if (where >= ownStackLow && where < ownStackHigh) break;
+                if (where >= h.at && where < h.at + h.size) break;   // inside the table itself
+                if (h.refCount < kMaxRefs) {
+                    Ref& r = h.refs[h.refCount];
+                    r.at = where;
+                    for (int j = 0; j < kRefWords; ++j) {
+                        const size_t idx = i + static_cast<size_t>(j) - 8;
+                        r.words[j] = i >= 8 && idx < n ? w[idx] : 0;
+                    }
+                }
+                ++h.refCount;
+                break;
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        InterlockedIncrement(&faults);
+    }
+}
+template <class F>
+void EachRegion(F f) {
     SYSTEM_INFO si{};
     GetSystemInfo(&si);
     uintptr_t at = reinterpret_cast<uintptr_t>(si.lpMinimumApplicationAddress);
@@ -335,16 +386,33 @@ DWORD WINAPI Scan(LPVOID) {
     while (at < end && VirtualQuery(reinterpret_cast<void*>(at), &mbi, sizeof(mbi)) == sizeof(mbi)) {
         const uintptr_t rb = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
         const DWORD p = mbi.Protect & 0xFF;
-        const bool readable = mbi.State == MEM_COMMIT && !(mbi.Protect & PAGE_GUARD) && mbi.Type != MEM_IMAGE &&
+        const bool readable = mbi.State == MEM_COMMIT && !(mbi.Protect & PAGE_GUARD) &&
                               (p == PAGE_READWRITE || p == PAGE_READONLY || p == PAGE_WRITECOPY || p == PAGE_EXECUTE_READWRITE || p == PAGE_EXECUTE_READ);
-        if (readable) {
-            InterlockedIncrement(&regions);
-            ScanRegion(rb, mbi.RegionSize);
-        }
+        // the game's own image too (its .data may hold the manager); never our plugin's
+        if (readable && !(mbi.Type == MEM_IMAGE && mbi.AllocationBase != GetModuleHandleA(nullptr))) f(rb, mbi.RegionSize);
         if (!mbi.RegionSize || rb + mbi.RegionSize <= at) break;
         at = rb + mbi.RegionSize;
     }
+}
+DWORD WINAPI Scan(LPVOID) {
+    GetCurrentThreadStackLimits(&ownStackLow, &ownStackHigh);
+    DWORD t0 = GetTickCount();
+    EachRegion([](uintptr_t rb, size_t size) {
+        InterlockedIncrement(&regions);
+        ScanRegion(rb, size);
+    });
     scanMs = GetTickCount() - t0;
+    const int count = static_cast<int>(InterlockedCompareExchange(&hitCount, 0, 0) < kMaxHits ? InterlockedCompareExchange(&hitCount, 0, 0) : kMaxHits);
+    if (count) {
+        uint32_t lo = 0xFFFFFFFFu, hi = 0;
+        for (int k = 0; k < count; ++k) {
+            if (hits[k].at < lo) lo = hits[k].at;
+            if (hits[k].at > hi) hi = hits[k].at;
+        }
+        t0 = GetTickCount();
+        EachRegion([&](uintptr_t rb, size_t size) { RefRegion(rb, size, count, lo, hi); });
+        refMs = GetTickCount() - t0;
+    }
     InterlockedExchange(&state, 2);
     return 0;
 }
@@ -360,17 +428,27 @@ void WriteDiagnostics(FILE* log, DWORD sinceStart, LONG redirected) {
     if (InterlockedCompareExchange(&state, 2, 2) != 2) return;
     InterlockedExchange(&state, 3);
     const LONG n = InterlockedCompareExchange(&hitCount, 0, 0);
-    bool ours = false;
-    std::fprintf(log, "text assets fonts: %ld font table(s) in memory (%ld regions, %ld faults, %lu ms); the file leaves the code page arrays zero\n",
-                 n, InterlockedCompareExchange(&regions, 0, 0), InterlockedCompareExchange(&faults, 0, 0), scanMs);
+    int ours = 0, stock = 0;
+    std::fprintf(log, "text assets fonts: %ld font table(s) in memory (%ld regions, %ld faults, %lu ms + %lu ms for the pointers to them)\n", n,
+                 InterlockedCompareExchange(&regions, 0, 0), InterlockedCompareExchange(&faults, 0, 0), scanMs, refMs);
     for (LONG i = 0; i < n && i < kMaxHits; ++i) {
         const Hit& h = hits[i];
-        if (!std::strcmp(h.name, "ds2u_unitology")) ours = true;
-        std::fprintf(log, "text assets fonts:   %-22s at %08X size %u glyphs %u code pages %u, page words set %u of %u (table[0] %08X)\n", h.name, h.at,
-                     h.size, h.glyphs, h.pages, h.pagesFilled, h.pageWords, h.table0);
+        if (!std::strcmp(h.name, "ds2u_unitology")) ++ours;
+        else ++stock;
+        std::fprintf(log, "text assets fonts:   %-22s at %08X size %u glyphs %u +12=%08X (file 00000454) table[0]=%08X code pages %u (first %02X: %08X), "
+                          "page words set %u of %u, pointed at from %u place(s)\n",
+                     h.name, h.at, h.size, h.glyphs, h.glyphField, h.table0, h.pages, h.firstPage, h.firstPageValue, h.pagesFilled, h.pageWords, h.refCount);
+        for (uint32_t r = 0; r < h.refCount && r < static_cast<uint32_t>(kMaxRefs); ++r) {
+            char words[kRefWords * 9 + 8] = "";
+            size_t used = 0;
+            for (int j = 0; j < kRefWords; ++j)
+                used += static_cast<size_t>(std::snprintf(words + used, sizeof(words) - used, j == 8 ? "[%08X] " : "%08X ", h.refs[r].words[j]));
+            std::fprintf(log, "text assets fonts:     <- %08X: %s\n", h.refs[r].at, words);
+        }
     }
-    std::fprintf(log, "text assets fonts: ds2u_unitology %s\n", ours ? "is in memory (compare its page words with the stock fonts')"
-                                                                   : "NOT in memory: the game did not load the sixth font from the copy");
+    std::fprintf(log, "text assets fonts: stock tables %d, ds2u_unitology %s\n", stock,
+                 ours ? "found (compare its +12, page words and pointers with the stock fonts')" : stock ? "NOT found while stock fonts are: not loaded from the copy"
+                                                                                                        : "not found, nor any stock font: the tables are not kept in this form");
 }
 }  // namespace textfonts
 
