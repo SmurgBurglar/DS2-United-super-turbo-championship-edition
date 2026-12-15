@@ -80,7 +80,7 @@ void ApplyIcons() {
     iconsApplied = v;
     if (v == 0) return;   // PC: the keyboard prompts; the controller set stays as it is
     const int set = v == 2 ? 1 : 0;   // ds2coop_buttons.bin: 0 xbox, 1 ps3
-    const char* why = ::overlay::buttonswap::Choose(set);
+    const char* why = overlay::buttonswap::Choose(set);
     gate::Event("native settings: Button Icons %s: %s", kIcons[v], why);
 }
 char volumeText[16]{}, qteButtonsText[8]{};
