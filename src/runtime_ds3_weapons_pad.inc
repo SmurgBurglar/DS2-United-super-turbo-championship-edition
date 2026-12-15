@@ -73,6 +73,31 @@ __declspec(noinline) bool ReloadPressed(uint32_t player) {
         return reinterpret_cast<bool(__thiscall*)(uint32_t, uint32_t, uint32_t)>((*reinterpret_cast<uint32_t**>(input))[5])(input, id, kReloadAction);
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
+// 0.1.3.453 (the user: no "reload animation or sfx"): the Hand Cannon's hands reload as the Rivet
+// Gun's, with no sound event in them, and its fingers hardly move. The stream now carries DS3's
+// reload: the gun's motion, the hands' (pc_1h_engine_fingergun_reload, in a player bank) and its
+// sound, which the hands' motion plays. PlayReloadAnim (0x00874470) starts the motion whose id is
+// at player+0x464, set when the gun was taken out, so the id is changed there, when the game knows
+// the motion (Animated::IsValidStateId) and the field holds the Rivet Gun's.
+constexpr uint32_t kReloadMotion = 0x464, kRivetReload = 0x3BC21D00, kDs3Reload = 0xC50A2322, kValidStateRva = 0x34D500;
+__declspec(noinline) bool KnowsMotion(uint32_t player, uint32_t id) {
+    static const unsigned char kSite[] = {0x8B, 0x89, 0x94, 0x01, 0x00, 0x00, 0x32, 0xC0};   // mov ecx,[ecx+194h] / xor al,al
+    unsigned char now[sizeof(kSite)]{};
+    if (!Read(base + kValidStateRva, now, sizeof(now)) || std::memcmp(now, kSite, sizeof(kSite))) return false;
+    __try {
+        return reinterpret_cast<bool(__thiscall*)(uint32_t, uint32_t)>(base + kValidStateRva)(player, id);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+void UseDs3Reload(uint32_t player) {
+    uint32_t id = 0;
+    if (!Read(player + kReloadMotion, &id, 4) || id == kDs3Reload) return;
+    const bool known = KnowsMotion(player, kDs3Reload), ours = id == kRivetReload;
+    const bool set = known && ours && WriteBytes(player + kReloadMotion, &kDs3Reload, 4);
+    static LONG lines = 0;
+    if (++lines <= 10)
+        gate::Event("DS3 special weapon: the Devil Horns' hands reload with %s (was %08X, DS3's motion %s)",
+                    set ? "DS3's motion" : "the game's", id, known ? "loaded" : "NOT loaded");
+}
 bool __cdecl OnManualReload(uint32_t player) {
     if (reloadHook.ccall<bool>(player)) return true;
     uint32_t flags = 0, latch = 0, ref = 0;
@@ -81,6 +106,7 @@ bool __cdecl OnManualReload(uint32_t player) {
     float rate = 0.0f;   // the motion's speed: without one it would never end
     if (!Read(player + bot::kActiveItem, &ref, 4) || ref <= 0x10010 || !Read(ref - 0x10 + kGunReloadRate, &rate, 4) ||
         !(rate >= 0.2f && rate <= 10.0f) || !ReloadPressed(player)) return false;
+    UseDs3Reload(player);
     if (++reloadLines <= 10) gate::Event("DS3 special weapon: the Devil Horns reload (speed %.2f)", rate);
     return true;
 }

@@ -419,6 +419,66 @@ void DamageTick(DWORD now) {
     });
 }
 
+// --- the stuck bolas (0.1.3.453, the user: "the spinning one didnt damage enemys") ---
+// DS3's ground bolas goes on cutting where it stuck (CMD_SetCuttingShapePersistOnStick, a command DS2
+// does not have), and DS2's mine stops cutting once it sticks. So the plugin does it: a bolas
+// (IsBolas) that stays where it was a tick ago is stuck, and every living enemy within reach of its
+// arcs takes damage four times a second, as DS3's does. DS3: 3.75 a tick, here 10 for DS2's
+// healthier enemies (120 over the 3 s). The reach is the 1 m arcs, DS3's 0.4 m cutting radius and
+// some for the body, which counts 1.8 m up from its feet. Same health path and same ownership
+// test as the mine walls above.
+constexpr DWORD kBolasTickMs = 250, kBolasIdleMs = 1000, kBolasSeenMs = 6000;
+constexpr float kBolasTickDamage = 10.0f, kBolasReach = 1.7f, kBolasStill = 0.05f, kBodyHeight = 1.8f;
+constexpr unsigned kMaxBolas = 16;
+Mine bolas[kMaxBolas];
+unsigned bolasCount = 0;
+DWORD bolasAt = 0, bolasSeen = 0;
+LONG bolasLines = 0, bolasStuckLines = 0;
+
+void BolasTick(DWORD now) {
+    if (!specials::available || !inLevel) { bolasCount = 0; return; }
+    const uint32_t me = LocalCampaignPlayer();
+    if (!me) return;
+    const bool busy = specials::Equipped(me) == 2 || (bolasSeen && now - bolasSeen < kBolasSeenMs);
+    if (now - bolasAt < (busy ? kBolasTickMs : kBolasIdleMs)) return;
+    bolasAt = now;
+    Mine seen[kMaxBolas], stuck[kMaxBolas];
+    unsigned seenCount = 0, stuckCount = 0;
+    EachObject([&](uint32_t o, uint32_t) {
+        if (seenCount >= kMaxBolas || !IsBolas(o)) return;
+        for (unsigned i = 0; i < seenCount; ++i) if (seen[i].object == o) return;
+        float p[3]{};
+        if (!ObjectPos(o, p)) return;
+        seen[seenCount++] = Mine{o, p[0], p[1], p[2]};
+        for (unsigned i = 0; i < bolasCount; ++i) {
+            if (bolas[i].object != o) continue;
+            const float dx = p[0] - bolas[i].x, dy = p[1] - bolas[i].y, dz = p[2] - bolas[i].z;
+            if (dx * dx + dy * dy + dz * dz <= kBolasStill * kBolasStill) stuck[stuckCount++] = seen[seenCount - 1];
+        }
+    });
+    std::memcpy(bolas, seen, sizeof(seen));
+    bolasCount = seenCount;
+    if (seenCount) bolasSeen = now ? now : 1;
+    if (!stuckCount) return;
+    if (++bolasStuckLines <= 10) Line("bolas: %u stuck, the first (%08X) at %.1f %.1f %.1f", stuckCount, stuck[0].object, stuck[0].x, stuck[0].y, stuck[0].z);
+    EachObject([&](uint32_t o, uint32_t vt) {
+        if (bot_sense::KindOf(vt) == coop_bot::EnemyKind::Unknown || IsPlayerOrNecroEntity(o) || phantom::Is(o)) return;
+        uint32_t proxy = 0;
+        if (Read(o + bot_sense::kEntityReflectable + hits::kReflectableProxy, &proxy, 4) && proxy && !hits::Authoritative(proxy)) return;
+        float p[3]{};
+        if (!ObjectPos(o, p)) return;
+        for (unsigned i = 0; i < stuckCount; ++i) {
+            const float dx = p[0] - stuck[i].x, dz = p[2] - stuck[i].z, up = stuck[i].y - p[1];
+            const float dy = up < 0.0f ? up : up > kBodyHeight ? up - kBodyHeight : 0.0f;
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 > kBolasReach * kBolasReach) continue;
+            hits::ApplyDamage(o, kBolasTickDamage);   // once a tick, however many bolas reach it
+            if (++bolasLines <= 20) Line("bolas: %08X took %.0f from a stuck one %.2f m away", o, kBolasTickDamage, std::sqrt(d2));
+            return;
+        }
+    });
+}
+
 // --- the pull (0.1.3.347, the user: "special final linegun node upgrade makes it's mines pull
 // enemys toward them"): the mines drag ---
 // While the bench Special is filled (rigSpecial::lineOwned, or the TEST tab's force), every living
@@ -1501,6 +1561,7 @@ void Tick(DWORD now) {
     DiscoveryTick(now);
     RenderTick(now);
     DamageTick(now);   // 0.1.3.342: the segments planned by RenderTick cut whatever crosses them
+    BolasTick(now);    // 0.1.3.453: a stuck bolas goes on hurting
     PullTick(now);     // 0.1.3.347: the mines drag whatever stands near them
 }
 }
