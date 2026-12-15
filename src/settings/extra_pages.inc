@@ -74,8 +74,9 @@
 //    ingame": these rows write the same keys the configurator does.
 // 0.1.3.399 (the user's menu layout, 12.12.): Main holds Gameplay and the other sub pages (and the
 // three Controls rows while the Controls movie is not the v4 one); Gameplay holds Random QTEs,
-// the two alt fires, the locked Line Gun Laser Mines and Marker Patch (the MarkerPatch Settings
-// page). The Line Gun Mine Settings row is gone. Every page is filled with blank rows to whole
+// the two alt fires and the locked Line Gun Laser Mines. 0.1.3.472 (the user, 16.12.: "move the
+// marker patch submenu option to the extra page bellow bots"): the Marker Patch row (the
+// MarkerPatch Settings page) sits on Main below Bots. The Line Gun Mine Settings row is gone. Every page is filled with blank rows to whole
 // windows, and the header reads "///extra 1/2", "////gameplay" (UpdateExtraTitle).
 // A Link row and the Back row (the last row of every sub page) open their page with Enter / A
 // (ExtraTick). 0.1.3.471 (the user, 16.12.: "the new submenus accessed with A and exited with B
@@ -576,6 +577,7 @@ void FillItems(Page page) {
         Add(Kind::Link, static_cast<int>(Page::Buffs), "Campaign Buffs");
         Add(Kind::Link, static_cast<int>(Page::Randomizer), "Randomizer Settings");
         Add(Kind::Link, static_cast<int>(Page::Bots), "Bots");
+        Add(Kind::Link, static_cast<int>(Page::MarkerGeneral), "Marker Patch");   // 0.1.3.472: moved here from Gameplay (the user, 16.12.: "move the marker patch submenu option to the extra page bellow bots")
         Add(Kind::Link, static_cast<int>(Page::Servers), "Online Games");   // 0.1.3.407
         break;
     case Page::Servers: {   // 0.1.3.407
@@ -610,8 +612,7 @@ void FillItems(Page page) {
         Add(Kind::Setting, RivetShotgun, kOptions[RivetShotgun].label);
         Add(Kind::Setting, DetonatorMines, kOptions[DetonatorMines].label);
         Add(Kind::Locked, 0, "Line Gun Laser Mines");   // "disabled in menu until finished"
-        Add(Kind::Link, static_cast<int>(Page::MarkerGeneral), "Marker Patch");   // MarkerPatch.ini [General]
-        Add(Kind::Back, static_cast<int>(Page::Gameplay), "Back");
+        Add(Kind::Back, static_cast<int>(Page::Gameplay), "Back");   // 0.1.3.472: the Marker Patch row moved to Main, below Bots
         break;
     case Page::LineGun:   // 0.1.3.391: [Loadout] in DS2United.ini. 0.1.3.399: no row opens it any more
         // (the user, 12.12.: "line gun mine setting # get rid of this"); the keys stay in the file.
@@ -857,7 +858,7 @@ bool OpenPage(Page page, int select) {
 Page ParentOf(Page page) {
     if (page == Page::BotsMore) return Page::Bots;
     if (page == Page::MarkerDlc) return Page::Dlc;
-    if (page == Page::MarkerGeneral) return Page::Gameplay;   // 0.1.3.399
+    if (page == Page::MarkerGeneral) return Page::Main;   // 0.1.3.472: the row sits on Main below Bots now (0.1.3.399: Gameplay)
     if (page == Page::LineGun || page == Page::Gameplay) return Page::Main;
     return page == Page::Necromorphs || page == Page::ReplaceChance || page == Page::SourceScale || page == Page::Schematics || page == Page::Multiplier || page == Page::Behaviour ? Page::Randomizer : Page::Main;
 }
