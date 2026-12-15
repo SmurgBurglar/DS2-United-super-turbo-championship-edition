@@ -526,7 +526,7 @@ void BolasShots(uint32_t me) {
     last = fired;
     if (fired <= 0x10010) return;
     if (!Read(fired - 0x10 + kObjectSpec, &spec, 4) || spec < 0x10000 || !Read(spec + kSpecFlyVfx, fly, 16)) return;
-    BolasSay("alt fire sent %08X, %s (flight effect %08X-%08X)", fired - 0x10, IsBolas(fired - 0x10) ? "a bolas" : "NOT a bolas", fly[0], fly[3]);
+    BolasSay("a shot sent %08X, %s (flight effect %08X-%08X)", fired - 0x10, IsBolas(fired - 0x10) ? "a bolas" : "NOT a bolas", fly[0], fly[3]);
 }
 
 void BolasTick(DWORD now) {

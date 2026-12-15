@@ -118,4 +118,23 @@ void InstallReload(FILE* log) {
     static const unsigned char kSite[] = {0x53, 0x57, 0x8B, 0x7C, 0x24, 0x0C, 0x8B, 0x8F, 0xEC, 0x0C, 0x00, 0x00, 0x32, 0xC0, 0x33, 0xD2};
     hook_site::Install(log, "DS3 Devil Horns reload", base + kManualReloadRva, kSite, sizeof(kSite), reinterpret_cast<void*>(OnManualReload), reloadHook);
 }
+// 0.1.3.456 (the user: "the bola fires from the left of the gun"): a Line Gun fires its line of
+// projectiles with 0x00DDB0A0 (thiscall(gun, count, width, ...)): the first leaves half the gun's width
+// to the left of the middle, the others in even steps to its right. The Bolas Gun fires one, so it
+// always left from the left end. One projectile of the Bolas Gun gets a line without width.
+constexpr uint32_t kFireLineRva = 0x9DB0A0;
+safetyhook::InlineHook fireLineHook;
+void __fastcall OnFireLine(uint32_t gun, void*, uint32_t count, float width, uint32_t across, uint32_t marked, uint32_t super) {
+    if ((count & 0xFF) == 1 && Variant(gun) == 2) {
+        static LONG lines = 0;
+        if (++lines <= 3) gate::Event("DS3 special weapon: the Bolas Gun fires from the middle (the Line Gun's width was %.2f)", width);
+        width = 0.0f;
+    }
+    fireLineHook.thiscall<void>(gun, count, width, across, marked, super);
+}
+void InstallFireLine(FILE* log) {
+    // push ebp / mov ebp,esp / and esp,-10h / sub esp,64h / push ebx / mov bl,[ebp+8] / push esi
+    static const unsigned char kSite[] = {0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0, 0x83, 0xEC, 0x64, 0x53, 0x8A, 0x5D, 0x08, 0x56};
+    hook_site::Install(log, "DS3 Bolas Gun fire line", base + kFireLineRva, kSite, sizeof(kSite), reinterpret_cast<void*>(OnFireLine), fireLineHook);
+}
 }  // namespace specials

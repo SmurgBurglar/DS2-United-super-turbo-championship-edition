@@ -1356,6 +1356,7 @@ bool Install(FILE* log, const std::string& ini) {
     specials::Load(ini, log);
     if (specials::available) ds3SpecialPad = specials::PadTick;   // the trigger fires them (0.1.3.435)
     if (specials::available) specials::InstallReload(log);   // 0.1.3.451: the reload button moves the Devil Horns
+    if (specials::available) specials::InstallFireLine(log);   // 0.1.3.456: the bolas leaves from the middle of the gun
     key = GetPrivateProfileIntA("Shop", "Key", 'V', ini.c_str());
     if (key <= 0 || key > 255) key = 'V';
     campaignAllowed = GetPrivateProfileIntA("Shop", "Campaign", 0, ini.c_str()) != 0;
