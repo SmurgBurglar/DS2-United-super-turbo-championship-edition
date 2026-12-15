@@ -49,6 +49,17 @@ bool ObjectPos(uint32_t object, float* p) {
     return std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]);
 }
 
+// 0.1.3.451 (the user: "the bolas are connected like linegun mines are"): the Bolas Gun is a Line Gun
+// to the game, and its bolas are of the mines' class. They are told apart by the effect they fly
+// with: the Projectile's spec is at +0xC, its CMD_FlyVFX GUID at spec+0xF4 (0x00DA1290), and the
+// bolas stream gives it one of these two (DS3-extracted/ds3_bolas.py: ds2u_bolas_fly, _flyg).
+constexpr uint32_t kObjectSpec = 0xC, kSpecFlyVfx = 0xF4;
+constexpr uint32_t kBolasFly[2][4] = {{0x09BBDC41, 0x09BBDC41, 0x09BBDC41, 0xF6102093}, {0x0006D1AC, 0x0006D1AC, 0x0006D1AC, 0x6824C9A8}};
+bool IsBolas(uint32_t object) {
+    uint32_t spec = 0, fly[4]{};
+    if (!Read(object + kObjectSpec, &spec, 4) || spec < 0x10000 || !Read(spec + kSpecFlyVfx, fly, 16)) return false;
+    return !std::memcmp(fly, kBolasFly[0], 16) || !std::memcmp(fly, kBolasFly[1], 16);
+}
 // The SimManager's object table (the cyst mine probe's walk: buckets at sim+0x70, the object at node+0x40).
 template <typename F> void EachObject(F f) {
     uint32_t sim = 0;
@@ -121,6 +132,11 @@ void CollectMines(uint32_t me) {
     const bool haveIsaacPos = ObjectPos(me, ip);
     EachObject([&](uint32_t o, uint32_t vt) {
         if (vt != base + mineVtableRva || mineCount >= kMaxMines) return;
+        if (IsBolas(o)) {
+            static bool told = false;
+            if (!told) { told = true; Line("bolas: %08X is the Bolas Gun's, left out of the mines", o); }
+            return;
+        }
         float p[3]{};
         if (!ObjectPos(o, p)) return;
         const float dx = p[0] - ip[0], dy = p[1] - ip[1], dz = p[2] - ip[2];
@@ -135,7 +151,7 @@ void CollectMines(uint32_t me) {
             uint32_t ref = 0, vt = 0;
             if (!Read(base + kMineListRva + i * 0xC + 4, &ref, 4) || ref <= 0x10010) continue;
             const uint32_t o = ref - 0x10;
-            if (!Read(o, &vt, 4) || vt != base + mineVtableRva) continue;
+            if (!Read(o, &vt, 4) || vt != base + mineVtableRva || IsBolas(o)) continue;
             float p[3]{};
             if (!ObjectPos(o, p)) continue;
             bool dup = false;
@@ -228,7 +244,7 @@ bool durationRadius = true, fusePatched = false;
 float radiusScale = 1.0f;
 float Reach();
 void UpdateRadiusScale(uint32_t me) {
-    if (!durationRadius || !HoldingLineGun(me)) return;
+    if (!durationRadius || !HoldingLineGun(me) || specials::Equipped(me) == 2) return;
     uint32_t ref = 0;
     float duration = 0.0f;
     if (!Read(me + bot::kActiveItem, &ref, 4) || ref <= 0x10010 || !Read(ref - 0x10 + kGunDuration, &duration, 4) ||
@@ -251,10 +267,21 @@ void UpdateRadiusScale(uint32_t me) {
 bool durationLife = true;
 float lifeFull = 15.0f;
 float mineFuse = 5.0f;   // read by the game's own fuse copies once PatchFuse ran
+constexpr float kBolasFuse = 3.0f;
 DWORD lifeAt = 0;
 void UpdateLife(uint32_t me, DWORD now) {
-    if (!fusePatched || !durationLife || static_cast<LONG>(now - lifeAt) < 250) return;
+    if (!fusePatched || static_cast<LONG>(now - lifeAt) < 250) return;
     lifeAt = now;
+    // 0.1.3.451: a stuck bolas lasts DS3's 3 s, whatever the Line Gun's Duration says
+    static bool bolasFuse = false;
+    if (me && specials::Equipped(me) == 2) {
+        if (!bolasFuse) Line("bolas: a stuck one lasts %.1f s", kBolasFuse);
+        bolasFuse = true;
+        mineFuse = kBolasFuse;
+        return;
+    }
+    if (bolasFuse) { bolasFuse = false; mineFuse = 5.0f; }   // and the Line Gun's own again
+    if (!durationLife) return;
     if (!me || !HoldingLineGun(me)) return;
     uint32_t ref = 0;
     float duration = 0.0f;

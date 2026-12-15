@@ -54,4 +54,39 @@ void PadTick() {
     if (blankAlt) out = static_cast<uint16_t>(out & ~bot::kAltFire);
     if (out != b && WriteBytes(slot + 0x10, &out, 2)) InterlockedIncrement(&padBlanked);
 }
+
+// 0.1.3.451 (the user: "no devil horns reload animation"): the Devil Horns is the Hand Cannon, whose
+// shots cost nothing and whose ammo type is none, so the game never reloads it, although its hands
+// are the Rivet Gun's (PlayerAnimType RivetGun) and its own bank has the open_reload motion. The
+// game's test for a manual reload (0x0088C380, cdecl(player)) wants the button, a clip that is not
+// full and spare ammo. With the Devil Horns in this machine's Isaac's hands the button is enough.
+// The end of the reload (0x0088C500) then adds min(clip space, ammo) = 0 rounds.
+constexpr uint32_t kManualReloadRva = 0x48C380, kReloadLatchRva = 0x1C87338, kInputRva = 0x1C1C0AC, kReloadAction = 0x83EEAB39;
+constexpr uint32_t kPlayerInput = 0x3C0, kGunReloadRate = 0x3F0;
+safetyhook::InlineHook reloadHook;
+LONG reloadLines = 0;
+__declspec(noinline) bool ReloadPressed(uint32_t player) {
+    __try {
+        const uint32_t owner = player + kPlayerInput, input = *reinterpret_cast<uint32_t*>(base + kInputRva);
+        if (!input) return false;
+        const uint32_t id = reinterpret_cast<uint32_t(__thiscall*)(uint32_t)>((*reinterpret_cast<uint32_t**>(owner))[2])(owner);
+        return reinterpret_cast<bool(__thiscall*)(uint32_t, uint32_t, uint32_t)>((*reinterpret_cast<uint32_t**>(input))[5])(input, id, kReloadAction);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+bool __cdecl OnManualReload(uint32_t player) {
+    if (reloadHook.ccall<bool>(player)) return true;
+    uint32_t flags = 0, latch = 0, ref = 0;
+    if (!player || player != LocalCampaignPlayer() || Equipped(player) != 1) return false;
+    if (!Read(player + 0x298, &flags, 4) || (flags & 0x10) || !Read(base + kReloadLatchRva, &latch, 4) || (latch & 1)) return false;   // the game's own two refusals
+    float rate = 0.0f;   // the motion's speed: without one it would never end
+    if (!Read(player + bot::kActiveItem, &ref, 4) || ref <= 0x10010 || !Read(ref - 0x10 + kGunReloadRate, &rate, 4) ||
+        !(rate >= 0.2f && rate <= 10.0f) || !ReloadPressed(player)) return false;
+    if (++reloadLines <= 10) gate::Event("DS3 special weapon: the Devil Horns reload (speed %.2f)", rate);
+    return true;
+}
+void InstallReload(FILE* log) {
+    // push ebx / push edi / mov edi,[esp+0Ch] / mov ecx,[edi+0CECh] / xor al,al / xor edx,edx
+    static const unsigned char kSite[] = {0x53, 0x57, 0x8B, 0x7C, 0x24, 0x0C, 0x8B, 0x8F, 0xEC, 0x0C, 0x00, 0x00, 0x32, 0xC0, 0x33, 0xD2};
+    hook_site::Install(log, "DS3 Devil Horns reload", base + kManualReloadRva, kSite, sizeof(kSite), reinterpret_cast<void*>(OnManualReload), reloadHook);
+}
 }  // namespace specials
