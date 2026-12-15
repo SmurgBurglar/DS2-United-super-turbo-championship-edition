@@ -13,6 +13,9 @@
 // trigger, aimed, is pressed as aimed alt fire, the Line Gun's own mine: a real projectile that
 // sticks and goes off, with its sound and effects, and synced in co-op like any shot. The DS3
 // auto-aimed shot (Tick) is off.
+// 0.1.3.441: that mine is the DS3 bolas now: its stream (DS3-extracted/ds3_bolas.py) gives it the
+// values of DS3's firingmodule_tesla_bolas_bounce projectile (15 m/s, light gravity, spin, bounces,
+// explodes on an enemy or the second bounce, 1 m splash).
 namespace specials {
 LONG padRemapped = 0;
 volatile LONG padBlanked = 0;
@@ -46,7 +49,7 @@ void PadTick() {
     if (kNativeBolas) {   // the trigger, aimed: the mine (alt fire); alt fire stays alt fire
         if (blank) {
             out = static_cast<uint16_t>((out & ~bot::kFire) | bot::kAltFire);
-            if (out != b && InterlockedIncrement(&padRemapped) == 1) gate::Event("DS3 weapons: Bolas Gun trigger pressed as the Line Gun mine (aimed alt fire)");
+            if (out != b && InterlockedIncrement(&padRemapped) == 1) gate::Event("DS3 weapons: Bolas Gun trigger pressed as the bolas (the mine with DS3 bolas values, aimed alt fire)");
         }
         if (out != b) WriteBytes(slot + 0x10, &out, 2);
         return;
