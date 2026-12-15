@@ -593,6 +593,11 @@ void BolasTick(DWORD now) {
 // 0.1.3.468 (the user: "one side of the bola should be stationary and the other side should spin"):
 // it turns about the weight at z -0.6, which stays where the bolas hit; its middle goes round 0.6 m
 // from there and the other weight 1.2 m. A touch of the same thing on the way round does not lay it again.
+// 0.1.3.470 (the user: "the bola explosion should come from center"): the update that takes its age
+// (+0x260) past its life (+0x248) sets it off there and then (0x00DDBE9E, 0x00DDCA90), the effect and the
+// splash at the object's own place, its middle, which circles. On that update the middle goes to the
+// still weight first, the centre of the circle.
+constexpr uint32_t kProjectileAge = 0x260, kProjectileLife = 0x248;
 constexpr uint32_t kProjectileUpdateRva = 0x9DBE30, kPlaceAttachedRva = 0x3D2AC0, kUpdateSecondsRva = 0x1C4D3E4;
 constexpr uint32_t kProjectileFlags = 0x2C0, kProjectileStep = 0x84, kObjectMatrix = 0xD0, kSpecTurnSpeed = 0x14C;
 constexpr uint32_t kParentRef = 0x6C, kOffsetPointer = 0x7C, kStuckOffset = 0x510;
@@ -675,6 +680,8 @@ void TurnStuckBolas(uint32_t object) {
         float line[3]{};
         if (Read(object + kObjectMatrix + 0x20, line, sizeof(line)) && Dot3(line, e->line) > 0.999f) ++e->kept;
     }
+    float age = 0.0f, life = 0.0f;
+    const bool last = Read(object + kProjectileAge, &age, 4) && Read(object + kProjectileLife, &life, 4) && age + seconds > life;
     e->at = now;
     e->angle = std::fmod(e->angle + speed * seconds, 6.2831853f);
     const float c = std::cos(e->angle), n = std::sin(e->angle);
@@ -682,7 +689,7 @@ void TurnStuckBolas(uint32_t object) {
     for (int i = 0; i < 3; ++i) {
         e->set[i] = c * e->flat[i] - n * e->flat[8 + i];
         e->set[8 + i] = c * e->flat[8 + i] + n * e->flat[i];
-        e->set[12 + i] = e->flat[12 + i] + e->set[8 + i] * kWeightOut;   // the weight at -0.6 stays put
+        e->set[12 + i] = e->flat[12 + i] + (last ? 0.0f : e->set[8 + i] * kWeightOut);   // the weight at -0.6 stays put
     }
     if (!PlaceRaw(object, e->set)) {
         InterlockedIncrement(&bolasTurnFaults);
@@ -691,6 +698,12 @@ void TurnStuckBolas(uint32_t object) {
     }
     float world[16]{};
     if (!Read(object + kObjectMatrix, world, sizeof(world))) return;
+    if (last) {
+        static LONG lines = 0;
+        if (++lines <= 12) gate::Event("linegun: bolas: %08X goes off after %.2f s at %.2f %.2f %.2f, planted at %.2f %.2f %.2f", object, age + seconds, world[12], world[13], world[14],
+                                       e->planted[0], e->planted[1], e->planted[2]);
+        return;
+    }
     std::memcpy(e->line, world + 8, sizeof(e->line));
     for (int i = 0; i < 3; ++i) e->planted[i] = world[12 + i] - world[8 + i] * kWeightOut;
     ++e->updates;
