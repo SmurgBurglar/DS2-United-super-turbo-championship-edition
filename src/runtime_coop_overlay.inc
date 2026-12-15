@@ -2610,6 +2610,17 @@ void Tick(DWORD now, const std::vector<uintptr_t>& buttons) {
 }
 }  // namespace iconprobe
 
+// 0.1.3.463: the Extra page's Button Icons row (settings/options.inc, ApplyIcons), on the game
+// thread: show this set (0 Xbox, 1 PS3) from now on, as F11 does. Says why when it cannot.
+const char* Choose(int set) {
+    if (set < 0 || set > 1) return "no such set";
+    if (!loaded) return "not loaded yet: the next start uses [Menu] ButtonPrompts";
+    if (!usable) return "randomizer\\ds2coop_buttons.bin missing or unusable (built only with the PS3 copy): the next start uses [Menu] ButtonPrompts";
+    InterlockedExchange(&targetSet, set);
+    InterlockedExchange(&keyAt, static_cast<LONG>(GetTickCount()));
+    InterlockedIncrement(&targetGen);
+    return InterlockedCompareExchange(&knownCount, 0, 0) > 0 ? "switching now" : "asked; written when the game next draws its button texture";
+}
 void AskShell(int mode) { InterlockedExchange(&iconprobe::shellAsked, mode); }   // 0.1.3.432: game thread
 void AskFace(int slot) {
     const LONG was = InterlockedExchange(&faceWanted, slot);

@@ -7,7 +7,7 @@
 // 0.1.3.387: the Extra page's switches: Random QTEs (the grab prompt), the Rivet Gun's shotgun
 // alt fire and the Detonator's proximity-mine alt fire (extra_pages.inc).
 // 0.1.3.461: QTE Buttons, how many buttons a grab asks for in a row ([Gameplay] GrabPromptButtons, 1-5).
-enum Setting { QuickTurn, QuickTurnButton, PromptDevice, MasterVolume, RandomQte, RivetShotgun, DetonatorMines, QteButtons, SettingCount };
+enum Setting { QuickTurn, QuickTurnButton, PromptDevice, MasterVolume, RandomQte, RivetShotgun, DetonatorMines, QteButtons, ButtonIcons, SettingCount };
 
 const char* const kDevices[] = {"Automatic", "Keyboard / Mouse", "Controller"};
 constexpr int kVolumeStep = 5;
@@ -27,7 +27,8 @@ constexpr Option kOptions[] = {
     {"Random QTEs", "Gameplay", "GrabPrompt", 1, 1},
     {"Rivet Gun Shotgun", "Loadout", "RivetShotgun", 1, 1},
     {"Detonator Proximity Mines", "Loadout", "DetonatorProximityMines", 1, 1},
-    {"QTE Buttons", "Gameplay", "GrabPromptButtons", grab_sequence::kDefaultButtons, grab_sequence::kMaxButtons}
+    {"QTE Buttons", "Gameplay", "GrabPromptButtons", grab_sequence::kDefaultButtons, grab_sequence::kMaxButtons},
+    {"Button Icons", "Menu", "ButtonPrompts", 2, 2}   // 0.1.3.463: no key of its own (IconsFromFile)
 };
 static_assert(std::size(kOptions) == SettingCount);
 const char* const kOnOff[] = {"Off", "On"};
@@ -55,6 +56,33 @@ settings_ini::Watch unitedWatch;
 int values[SettingCount]{};
 std::atomic<int> promptDevice{0};
 bool promptHookReady = false;
+
+// 0.1.3.463 (the user, 15.12.: "make ui button option PC, XBOX, PLAYSTATION"): the Extra page's
+// Button Icons row. PC = the keyboard and mouse prompts ([Controls] UIInputDevice=1, as the
+// Controls page's UI Button Prompts row sets it); Xbox and PS3 = the controller prompts
+// (UIInputDevice=2) with [Menu] ButtonPrompts=xbox or ps3. The row has no key of its own: it shows
+// what those two keys hold (UIInputDevice 1 -> PC, else ButtonPrompts), so it, the Controls row
+// and the file never disagree. A change counts at once: the prompt device through the prompt
+// binding hook, the icon set through the live switch (overlay::buttonswap::Choose, F11's way;
+// needs randomizer\ds2coop_buttons.bin, built only with the PS3 copy). The next start reads
+// ButtonPrompts as before. Greppable: "native settings: Button Icons".
+const char* const kIcons[] = {"PC", "Xbox", "PS3"};
+int iconsApplied = -1;   // the value the live switch last got (-1: none yet; the game start picks its own set)
+int IconsFromFile() {
+    if (values[PromptDevice] == 1) return 0;
+    char prompts[16]{};
+    GetPrivateProfileStringA("Menu", "ButtonPrompts", "ps3", prompts, sizeof(prompts), unitedPath.c_str());
+    return _stricmp(prompts, "ps3") ? 1 : 2;
+}
+void ApplyIcons() {
+    const int v = values[ButtonIcons];
+    if (iconsApplied < 0 || v == iconsApplied) { iconsApplied = v; return; }   // the start, or nothing new (an INI reload)
+    iconsApplied = v;
+    if (v == 0) return;   // PC: the keyboard prompts; the controller set stays as it is
+    const int set = v == 2 ? 1 : 0;   // ds2coop_buttons.bin: 0 xbox, 1 ps3
+    const char* why = ::overlay::buttonswap::Choose(set);
+    gate::Event("native settings: Button Icons %s: %s", kIcons[v], why);
+}
 char volumeText[16]{}, qteButtonsText[8]{};
 FILE* settingsLog = nullptr;
 
@@ -86,6 +114,7 @@ void ApplySetting(int setting) {
     else if (setting == RivetShotgun) rivetShotgunOn.store(values[setting] != 0, std::memory_order_relaxed);
     else if (setting == DetonatorMines) detonatorMinesOn.store(values[setting] != 0, std::memory_order_relaxed);
     else if (setting == QteButtons) grab_prompt::buttons = grab_sequence::ClampButtons(values[setting]);   // the next grab
+    else if (setting == ButtonIcons) ApplyIcons();
 }
 
 const char* SettingText(int setting) {
@@ -99,6 +128,7 @@ const char* SettingText(int setting) {
     case QteButtons:
         std::snprintf(qteButtonsText, sizeof(qteButtonsText), "%d", values[setting]);
         return qteButtonsText;
+    case ButtonIcons: return kIcons[values[setting]];
     default: return kOnOff[values[setting] ? 1 : 0];
     }
 }
@@ -117,6 +147,20 @@ void ChangeSetting(int setting, void* descriptor, int direction) {
     else
         next = (old + (left ? option.maximum : 1)) % (option.maximum + 1);
     if (next == old) return;
+    if (setting == ButtonIcons) {   // 0.1.3.463: two keys, no key of its own
+        const char* device = next == 0 ? "1" : "2";
+        if (!WriteUnited("Controls", "UIInputDevice", device) || (next > 0 && !WriteUnited("Menu", "ButtonPrompts", next == 2 ? "ps3" : "xbox"))) {
+            gate::Event("native settings: failed to save Button Icons (Win32 error %lu)", GetLastError());
+            return;
+        }
+        values[PromptDevice] = next == 0 ? 1 : 2;
+        ApplySetting(PromptDevice);
+        values[setting] = next;
+        ApplySetting(setting);
+        reinterpret_cast<Row*>(static_cast<uint8_t*>(descriptor) - 0x28)->value = next;
+        gate::Event("native settings: Button Icons=%s (UIInputDevice=%s%s%s)", kIcons[next], device, next ? ", ButtonPrompts=" : "", next ? (next == 2 ? "ps3" : "xbox") : "");
+        return;
+    }
     const int saved = setting == QuickTurn ? settings_quick_turn::kModes[next] : next;
     char value[12];
     std::snprintf(value, sizeof(value), "%d", saved);
@@ -126,6 +170,7 @@ void ChangeSetting(int setting, void* descriptor, int direction) {
     }
     values[setting] = next;
     ApplySetting(setting);
+    if (setting == PromptDevice) { values[ButtonIcons] = IconsFromFile(); ApplyIcons(); }   // 0.1.3.463: the Extra row follows
     if (setting == MasterVolume) ApplyMasterVolume(next, "menu");
     auto* row = reinterpret_cast<Row*>(static_cast<uint8_t*>(descriptor) - 0x28);
     row->value = next;
@@ -159,6 +204,7 @@ void ReadOptions() {
         const auto value = static_cast<int>(GetPrivateProfileIntA(option.section, option.key, option.fallback, unitedPath.c_str()));
         if (i == QuickTurn) values[i] = static_cast<int>(settings_quick_turn::ReadMode(value));
         else if (i == QuickTurnButton) values[i] = static_cast<int>(settings_quick_turn::ReadTrigger(value));
+        else if (i == ButtonIcons) values[i] = IconsFromFile();   // 0.1.3.463: after PromptDevice
         else values[i] = std::clamp(value, i == QteButtons ? 1 : 0, option.maximum);
     }
     for (int i = 0; i < SettingCount; ++i)

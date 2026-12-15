@@ -17,6 +17,7 @@
 // (native_menu.inc, WindowFor) is always on and scrolls them, and slot 7's value is folded into
 // its label as on the other pages. Each slot has its own action and text getter
 // (ChangeSlot<slot>, DisplaySlot<slot>) that look the slot up on the page shown now.
+// 0.1.3.463: Main opens with Button Icons (PC, Xbox, PS3; options.inc, ApplyIcons).
 //  - Main: the three Controls rows as before, Random QTEs ([Gameplay] GrabPrompt), the two alt
 //    fires ([Loadout] RivetShotgun, DetonatorProximityMines), Line Gun Laser Mines ([Loadout]
 //    LineGunMineLasers shown as "On (locked)": nothing changes it here and the cursor steps over
@@ -565,6 +566,7 @@ void FillItems(Page page) {
             Add(Kind::Setting, QuickTurnButton, kOptions[QuickTurnButton].label);
             Add(Kind::Setting, PromptDevice, kOptions[PromptDevice].label);
         }
+        Add(Kind::Setting, ButtonIcons, kOptions[ButtonIcons].label);   // 0.1.3.463: PC / Xbox / PS3
         Add(Kind::Link, static_cast<int>(Page::Gameplay), "Gameplay");   // 0.1.3.399
         Add(Kind::Link, static_cast<int>(Page::Dlc), "Weapon / Suit DLC");
         Add(Kind::Link, static_cast<int>(Page::Curses), "Campaign Curses");
