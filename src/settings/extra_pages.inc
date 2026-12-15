@@ -77,8 +77,10 @@
 // the two alt fires, the locked Line Gun Laser Mines and Marker Patch (the MarkerPatch Settings
 // page). The Line Gun Mine Settings row is gone. Every page is filled with blank rows to whole
 // windows, and the header reads "///extra 1/2", "////gameplay" (UpdateExtraTitle).
-// A Link row and the Back row (the last row of every sub page) open their page with left or right,
-// or with Enter / A (ExtraTick).
+// A Link row and the Back row (the last row of every sub page) open their page with Enter / A
+// (ExtraTick). 0.1.3.471 (the user, 16.12.: "the new submenus accessed with A and exited with B
+// not dpad right and left"): dpad / arrow left and right no longer open or leave a page, and the
+// pad's B button, the B key or Escape on any sub page goes back to its parent from any row.
 // Seed: left / right step it by one; X (pad) or the X key draws a random one; Enter / A starts
 // typing (number keys, Backspace), Enter / A again or leaving the row saves it. While typing,
 // left / right do nothing (0.1.3.388: they threw the typed digits away).
@@ -945,8 +947,9 @@ void ChangeItem(int slot, void* descriptor, int direction) {
     case Kind::Locked: case Kind::Blank: break;
     // 0.1.3.407: left / right do nothing on the Online Games rows; Enter / A acts (ExtraTick)
     case Kind::GameRefresh: case Kind::Game: case Kind::GameNone: case Kind::GameMore: case Kind::GameCode: RedrawSlot(slot); break;
-    case Kind::Link: OpenPage(static_cast<Page>(item.arg), 0); break;
-    case Kind::Back: GoBack(static_cast<Page>(item.arg)); break;
+    // 0.1.3.471: the user: sub pages open with A, not dpad left / right, and are left with B
+    // (ExtraTick). Left / right on a Link or Back row does nothing; A / Enter still opens (below).
+    case Kind::Link: case Kind::Back: break;
     case Kind::Dlc: {
         const bool next = !dlcOn[item.arg];
         if (!WriteUnited("DLC", DlcKey(item.arg), next ? "1" : "0")) {
@@ -1169,7 +1172,7 @@ WORD PadButtons() {
         }
     return down;
 }
-constexpr WORD kPadA = 0x1000, kPadX = 0x4000;
+constexpr WORD kPadA = 0x1000, kPadB = 0x2000, kPadX = 0x4000;   // 0.1.3.471: B leaves a sub page
 
 void FinishSeed(const char* why) {
     if (!seedTyping) return;
@@ -1326,8 +1329,12 @@ void ExtraTick(DWORD now) {
         anyDigit = anyDigit || digits[d];
     }
     const bool back = pressed(VK_BACK), enter = pressed(VK_RETURN), xKey = pressed('X');
+    // 0.1.3.471: the B key or Escape, read every tick like the others, is the pad's B button's
+    // twin: both leave a sub page for its parent (ExtraTick, below).
+    const bool cancel = pressed(VK_ESCAPE) || pressed('B');
     const bool select = enter || (padEdge & kPadA);
     const bool roll = xKey || (padEdge & kPadX);
+    const bool leave = cancel || (padEdge & kPadB);
     // 0.1.3.408: while the overlay panel, a field being typed in or the lobby-screen browser has
     // the keys, this page leaves them alone (the presses above are still read, so none comes back
     // as a new press once it closes). Before, Enter in the overlay's password box started the same
@@ -1347,6 +1354,15 @@ void ExtraTick(DWORD now) {
     const Item item = items[selection];
     // a press the game may have handled as left/right on the same row just opened a page
     if (pageOpenedAt && now - pageOpenedAt < 300) return;
+    // 0.1.3.471: B (pad), the B key or Escape leaves any sub page for the page above it, wherever
+    // the cursor is; while a seed is typed it is saved first. Main is the top: the game's own
+    // cancel closes Extra, and A on a sub page's Back row still works as before.
+    if (leave && extraPage != Page::Main) {
+        if (seedTyping) { FinishSeed("B"); RedrawSlot(selection); return; }
+        gate::Event("native settings: Extra: B left the %s page", PageTitle(extraPage));
+        GoBack(extraPage);
+        return;
+    }
     if (item.kind == Kind::Seed) {
         if (roll) {
             seedTyping = false;
