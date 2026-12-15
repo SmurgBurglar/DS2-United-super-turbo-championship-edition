@@ -1470,10 +1470,6 @@ survival::Rng rng(1);
 std::map<std::string, unsigned> best;
 volatile LONG runsStarted = 0, wavesStarted = 0, wavesCleared = 0, totalSpawned = 0, totalKilled = 0, tickFaults = 0, driverFrame = 0, driverMachine = 0;
 volatile LONG stateMirror = 0, waveMirror = 0, aliveMirror = 0, leftMirror = 0;
-// Super Stasis (27.11. (13), the Nuke's slot): until then (director time) nothing spawns, and the
-// state export says "between waves" (the store opens) until superStasisTickEnd (GetTickCount)
-uint32_t superStasisUntil = 0;
-volatile LONG superStasisTickEnd = 0, superStasisRuns = 0, superStasisHeld = 0;
 
 void LoadBest() {
     std::ifstream file(bestPath, std::ios::binary);
@@ -2853,8 +2849,6 @@ void RecoverVent(uint32_t now) {
 }
 void SpawnStep(uint32_t now, const Viewer* viewers, unsigned viewerCount) {
     if (run.next >= run.queue.size()) return;
-    if (superStasisUntil && static_cast<int32_t>(superStasisUntil - now) > 0) { ++superStasisHeld; return; }   // Super Stasis: no spawns
-    superStasisUntil = 0;
     if (now - run.waveAt < cfg.waveStartDelayMs) return;
     const survival::Item& item = run.queue[run.next];
     const unsigned cap = WaveCap();
@@ -4353,12 +4347,8 @@ void Take(const survival_buffs::Drop& d, uint32_t now, const char* who, int mach
         else Event("buff #%u %s: the taker's machine is unknown, nobody gets it", d.id, survival_buffs::Name(d.buff));
         return;
     }
-    if (d.buff == survival_buffs::kNuke) {   // Super Stasis: every machine freezes its enemies (buffs.inc); here no spawns
-        superStasisUntil = now + static_cast<uint32_t>(ms);
-        InterlockedExchange(&superStasisTickEnd, static_cast<LONG>(GetTickCount() + static_cast<DWORD>(ms)));
-        InterlockedIncrement(&superStasisRuns);
-        Event("buff SUPER STASIS: no spawns for %d ms, the store opens", ms);
-    }
+    // Super Stasis (0.1.3.459): every machine's player gets the stronger stasis for ms (buffs.inc,
+    // namespace superstasis); the spawns go on and the store stays shut (before: all frozen, no spawns, store open)
     if (survival_buffs::Timed(d.buff)) host.Start(d.buff, now, static_cast<uint32_t>(ms));
     if (buffFn) buffFn(d.buff, ms);   // the banner, the shields and Max Ammo on every machine
 }

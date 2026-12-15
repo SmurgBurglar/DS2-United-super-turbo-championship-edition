@@ -62,6 +62,7 @@
 #include "generated_curse_icon_atlas.h"
 #include "coop_killstats.h"
 #include "coop_chat.h"
+#include "coop_superstasis.h"  // [Buffs] Super Stasis: freeze length, reach, the co-op packet (runtime_coop_buffs.inc)
 #include "coop_buff_air.h"     // [Buffs] AirTimer: a buff on the vacuum air counter (runtime_coop_buffs.inc)
 #include "coop_stats_sync.h"
 #include "coop_camfade.h"     // [Coop] FadeBlockingPlayers (runtime_coop_bot.inc)
@@ -2521,6 +2522,7 @@ namespace lobby { int SurvivalCheck(const char* map, int mode, char (&why)[240],
 #include "runtime_coop_notice.inc"
 namespace mirror { void OnLocalDirect(uint32_t hash, const void* message, uint32_t target); void OnLocalCall(const uint32_t* guid, uint32_t callId, uint32_t a0, uint32_t a1, const char* what, bool anyMachine, bool journal); }
 namespace buffs { namespace lineLasers { void InstallBolasSpin(FILE* log); } }   // runtime_coop_linegun.inc: the stuck bolas spins (0.1.3.457)
+namespace buffs { namespace superstasis { int OnBytes(const void* data, int size, unsigned slot); } }   // runtime_coop_buffs.inc: a partner's Super Stasis freeze (0.1.3.459)
 namespace buffs { namespace probe { void Message(uint32_t hash, uint32_t target); } }   // runtime_coop_buffs.inc: [Buffs] AirProbe
 #include "runtime_coop_ghosttrigger.inc"
 #include "runtime_coop_guidfix.inc"
@@ -2704,7 +2706,10 @@ void ExchangePlayerState() {
         if (got == static_cast<int>(sizeof(cutscene::leadinput::Packet))) std::memcpy(&leadMagic, buffer, 4);
         if (got == static_cast<int>(sizeof(hits::WorldPacket)) || got == static_cast<int>(sizeof(hits::terminalprop::Packet))) std::memcpy(&worldMagic, buffer, 4);
         if (got == static_cast<int>(sizeof(necro::PoolPacket))) std::memcpy(&poolMagic, buffer, 4);
-        if (story_objects::Receive(buffer, got, slot)) {
+        if (const int superStasis = buffs::superstasis::OnBytes(buffer, got, slot)) {
+            accepted = superStasis == 2;   // 0.1.3.459: a partner's Super Stasis freeze (SST1, 284 bytes); the host passes a new one on
+            if (accepted) RelayToOthers(buffer, got, slot);
+        } else if (story_objects::Receive(buffer, got, slot)) {
             accepted = true;
         } else if (specials::Receive(buffer, got, source->machine, source->token, fromHostEndpoint, now)) {
             accepted = true;

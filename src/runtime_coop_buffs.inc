@@ -1509,7 +1509,9 @@ void OnTextFx(safetyhook::Context& ctx) {
 // mode, its box and the beep mute install hooks: those stay as the game started.
 std::string settingsFile;
 FILETIME settingsWritten{};
+namespace superstasis { void ReadSettings(const std::string& file); void Install(FILE* log, const std::string& file); }   // below (0.1.3.459)
 void ReadSettings(const std::string& file) {
+    superstasis::ReadSettings(file);   // 0.1.3.459: [Buffs] SuperStasisLengthPercent, SuperStasisRadiusMeters
     // 0.1.3.339: the beacon flash: the drop's life (the director's own [Buffs] LifeSeconds) and how
     // long before it goes the beacon flashes
     markLifeMs = static_cast<unsigned>(GetPrivateProfileIntA("Buffs", "LifeSeconds", 30, file.c_str())) * 1000u;
@@ -1857,6 +1859,7 @@ void Install(FILE* log, const std::string& ini) {
     berserkKillHeal = std::min(100u, static_cast<unsigned>(GetPrivateProfileIntA("Buffs", "BerserkKillHealPercent", 25, file.c_str())));
     hitmsg::Install(log, file);
     hide::InstallLocalPlayer(log);
+    superstasis::Install(log, file);   // 0.1.3.459: the players' own stasis freezes outright, longer, 3x the reach
     vignetteOn = GetPrivateProfileIntA("Buffs", "Vignette", 0, file.c_str()) != 0;   // off unless asked (26.11.)
     {
         const int v = static_cast<int>(GetPrivateProfileIntA("Buffs", "VignetteStrength", 45, file.c_str()));
@@ -5193,67 +5196,279 @@ void NodeNoticeTick() {
     seenPlayer = me;
     seenNodes = nodes;
 }
-// SUPER STASIS (27.11. (13), in the Nuke's slot): while it runs, on every machine, each enemy is hit
-// by the player's own stasis once (its look and the game's slow; gadgets::StasisRaw, as the stasis
-// mine does) and its time multiplier (+0x84, what stasis lowers) is held near 0 every tick, so it
-// stands frozen; at the end each one gets 1.0 back. The host's director spawns nothing meanwhile
-// and says "between waves", so the store opens (runtime_survival.inc, observer.cpp).
-struct Frozen { uint32_t entity; DWORD hitAt; };
-Frozen frozen[128]{};
-unsigned frozenCount = 0;
-volatile LONG frozenTotal = 0, frozenHits = 0;
-void SuperStasisTick(DWORD now) {
-    constexpr float kHold = 0.0001f, kBack = 1.0f;
-    if (!On(survival_buffs::kNuke)) {
-        if (frozenCount) {
-            for (unsigned i = 0; i < frozenCount; ++i) {
-                uint32_t vt = 0;
-                if (Read(frozen[i].entity, &vt, 4) && bot_sense::KindOf(vt) != coop_bot::EnemyKind::Unknown) WriteBytes(frozen[i].entity + gadgets::kTimeMultiplier, &kBack, 4);
-            }
-            gate::Event("buffs: SUPER STASIS over: %u enemies let go", frozenCount);
-            frozenCount = 0;
-        }
+// SUPER STASIS (0.1.3.459, the user: "change super stasis to make the players stasis completely
+// freeze an enemy in time, last longer and have 3X the radius"; from 27.11. (13) to 0.1.3.448 it
+// froze every enemy on the map, held the spawns and opened the store). The power-up is not
+// personal: it runs on every machine, and while it runs each human player's own stasis shot
+//  - freezes outright: the hit goes out at 100% strength and the enemy's time multiplier (+0x84,
+//    what stasis lowers) is held near 0 every tick until its time is up, then set back to 1.0;
+//  - lasts [Buffs] SuperStasisLengthPercent of the player's own stasis duration (300 = 3x),
+//    counted from the hit, also once the power-up itself has run out; per enemy times what the
+//    game's stasis does to it (its resistance; an immune one is not held) and the escalation's
+//    cut (Stasis Jam, the bosses' resistance), so it is 3x what a normal stasis gives that enemy;
+//  - reaches [Buffs] SuperStasisRadiusMeters around the first enemy the shot caught (6 m: 3x the
+//    2 m this assumes for the game's own burst; "super stasis: shot" logs how far apart the game's
+//    own hits of that shot were, to set it by). A shot that catches no enemy spreads nothing.
+// The hits come through FireStasisFunction::Hit (PC 0x00889730, thiscall(fn, entity, collidable),
+// ret 8) with the object PlayerFireStasisSM::ProcessAttackCollision builds, owner at fn+0x10
+// (runtime_coop_gadgets.inc). The mod's own stasis calls (gadgets::StasisRaw: the mine, the
+// coating, the spread below) pass through untouched. Bots, partners' bodies, immune enemies and
+// the rest of the game's stasis (canisters) keep the game's own stasis.
+// Co-op: the shooter's machine sends the frozen enemies' GUIDs and the time left (SST1); every
+// other machine hits the same enemies with its own player's stasis look and holds them for that
+// time, so they stand still on every screen.
+namespace superstasis {
+using coop_superstasis::V3;
+safetyhook::InlineHook hitHook;
+bool hooked = false;
+coop_superstasis::Config cfg;
+coop_superstasis::HeldList held;
+// The local human's super hits from the hook, worked off in Tick (spread, send).
+struct Shot { uint32_t entity; uint32_t durationMs; DWORD at; float playerSeconds; };
+Shot shots[32]{};
+unsigned shotCount = 0;
+// One shot: its first enemy is the centre, the game's later hits of it widen "spread".
+uint32_t shotCentre = 0;
+DWORD shotAt = 0;
+V3 shotCentrePos{};
+float shotSpread = 0.0f;
+unsigned shotGameHits = 0;
+bool shotOpen = false;
+// Received from partners, worked off in Tick.
+coop_superstasis::Packet inbox[8]{};
+unsigned inboxCount = 0;
+uint32_t sequence = 0;
+struct Seen { uint32_t token, sequence; };
+Seen seen[coop_peers::kMaxPeers]{};
+volatile LONG gameHits = 0, superHits = 0, spreadHits = 0, spreadPasses = 0, released = 0, sent = 0, received = 0, receivedFrozen = 0, missing = 0, refused = 0;
+unsigned lines = 0;
+
+bool Enemy(uint32_t entity) {
+    uint32_t vt = 0;
+    return entity && Read(entity, &vt, 4) && bot_sense::KindOf(vt) != coop_bot::EnemyKind::Unknown && !IsPlayerOrNecroEntity(entity) && !IsBotEntity(entity) &&
+           !guidfix::IsGhostEntity(entity);
+}
+bool PosOf(uint32_t entity, V3& out) {
+    coop_gadgets::V3 at;
+    if (!gadgets::Pos(entity, at)) return false;
+    out = V3{at.x, at.y, at.z};
+    return coop_superstasis::Finite(out);
+}
+float PlayerSeconds(uint32_t player) {
+    float s = -1.0f;
+    return player && Read(player + gadgets::kPlayerStasisDuration, &s, 4) ? s : -1.0f;
+}
+// Our own hit (through gadgets::StasisRaw, which the hook lets pass): the look and the game's slow.
+bool SuperHit(uint32_t entity, uint32_t owner, uint32_t durationMs) {
+    if (!hooked || !owner) return false;
+    const gadgets::StasisFn fn{static_cast<uint32_t>(base + gadgets::kStasisFnVtableRva), static_cast<uint8_t>(gadgets::Multiplayer() ? 1 : 0), {}, 100.0f,
+                               static_cast<float>(durationMs) / 1000.0f, owner};
+    return gadgets::StasisRaw(&fn, entity);
+}
+// How long this enemy stays frozen: the shot's length times what the game's stasis does to it
+// (its resistance; 0 or immune = not at all) and the escalation's cut (Stasis Jam, the bosses).
+uint32_t HoldMs(uint32_t entity, uint32_t baseMs) {
+    float resistance = 1.0f;
+    bool immune = false;
+    if (gadgets::Resistance(entity, resistance, immune) && (immune || !(resistance > 0.0f))) return 0;
+    if (!std::isfinite(resistance) || resistance <= 0.0f) resistance = 1.0f;
+    float factor = std::min(resistance, 4.0f) * escalation::StasisFactor(entity);
+    if (!std::isfinite(factor) || factor <= 0.0f) return 0;
+    const float ms = static_cast<float>(baseMs) * factor;
+    return ms >= 1000.0f * coop_superstasis::kMaxSeconds ? coop_superstasis::Ms(coop_superstasis::kMaxSeconds) : static_cast<uint32_t>(ms);
+}
+// false: this enemy is not frozen (immune, resistance 0)
+bool Hold(uint32_t entity, uint32_t baseMs, DWORD now) {
+    constexpr float kHold = coop_superstasis::kHoldMultiplier;
+    const uint32_t ms = HoldMs(entity, baseMs);
+    if (ms < 100) return false;
+    held.Add(entity, static_cast<uint32_t>(now) + ms);
+    WriteBytes(entity + gadgets::kTimeMultiplier, &kHold, 4);
+    return true;
+}
+// Held already for (nearly) as long as this would give it.
+bool HeldEnough(uint32_t entity, uint32_t baseMs, DWORD now) { return held.LeftMs(entity, now) + 250 >= HoldMs(entity, baseMs); }
+
+// FireStasisFunction::Hit. Every Player's stasis hit and the mod's own pass here.
+void __fastcall OnHit(const gadgets::StasisFn* fn, void*, uint32_t entity, const void* collidable) {
+    InterlockedIncrement(&gameHits);
+    uint32_t owner = 0;
+    if (gadgets::ownHitDepth || !fn || !entity || !On(survival_buffs::kNuke) || !Read(reinterpret_cast<uintptr_t>(fn) + 0x10, &owner, 4) || !owner ||
+        owner != LocalCampaignPlayer() || IsBotEntity(owner) || !Enemy(entity)) {
+        hitHook.thiscall<void>(fn, entity, collidable);
         return;
     }
-    // the ones held: near 0 again (the game puts its own stasis value back as that runs out)
-    for (unsigned i = 0; i < frozenCount; ++i) {
-        uint32_t vt = 0;
-        if (!Read(frozen[i].entity, &vt, 4) || bot_sense::KindOf(vt) == coop_bot::EnemyKind::Unknown) continue;
-        WriteBytes(frozen[i].entity + gadgets::kTimeMultiplier, &kHold, 4);
-    }
-    static DWORD scanAt = 0;
-    if (now - scanAt < 250) return;
-    scanAt = now;
+    gadgets::StasisFn strong = *fn;
+    const float playerSeconds = std::isfinite(fn->duration) && fn->duration > 0.0f ? fn->duration : PlayerSeconds(owner);
+    const uint32_t ms = coop_superstasis::Ms(coop_superstasis::SuperSeconds(playerSeconds, cfg.lengthPercent));
+    strong.strength = 100.0f;
+    strong.duration = static_cast<float>(ms) / 1000.0f;
+    hitHook.thiscall<void>(&strong, entity, collidable);
+    InterlockedIncrement(&superHits);
+    if (shotCount < std::size(shots)) shots[shotCount++] = Shot{entity, ms, GetTickCount(), playerSeconds};
+}
+
+void SendSome(const uint32_t* entities, unsigned n, uint32_t durationMs) {
+    if (!network || !inLevel || !levelSettled || !peerTable.Count() || !n) return;
+    coop_superstasis::Packet p{};
+    p.magic = coop_superstasis::kMagic;
+    p.token = peerReadiness.token;
+    p.map = loadsync::SceneMapHash();
+    p.generation = loadsync::SceneGeneration();
+    p.durationMs = durationMs;
+    for (unsigned i = 0; i < n && p.count < coop_superstasis::kMaxGuids; ++i)
+        if (Read(entities[i] + hits::kEntityGuid, p.guid[p.count], 16) && coop_superstasis::GuidSet(p.guid[p.count])) ++p.count;
+    if (!p.count) return;
+    p.sequence = ++sequence;
+    if (!coop_superstasis::Valid(p)) return;
+    SendToPeers(&p, sizeof(p));
+    InterlockedIncrement(&sent);
+}
+// in packets of 16
+void Send(const uint32_t* entities, unsigned n, uint32_t durationMs) {
+    for (unsigned at = 0; at < n; at += coop_superstasis::kMaxGuids)
+        SendSome(entities + at, std::min(n - at, coop_superstasis::kMaxGuids), durationMs);
+}
+
+// The shot's spread: every other enemy within the reach of its first one.
+void Spread(const Shot& s, DWORD now, bool centreFrozen) {
+    uint32_t frozenNow[64]{};
+    unsigned n = 0;
+    if (centreFrozen) frozenNow[n++] = s.entity;
     const uint32_t me = LocalCampaignPlayer();
     uint32_t sim = 0;
-    if (!Read(base + phasing::kSimRva, &sim, 4) || !sim) return;
-    AcquireSRWLockShared(&lock);
-    const uint32_t left = active.LeftMs(survival_buffs::kNuke, GetTickCount());
-    ReleaseSRWLockShared(&lock);
-    for (uint32_t b = 0; b < 4096 && frozenCount < std::size(frozen); ++b) {
-        uint32_t node = 0;
-        if (!Read(sim + 0x70 + b * 4, &node, 4)) break;
-        for (unsigned guard = 0; node && guard < 64 && frozenCount < std::size(frozen); ++guard) {
-            uint32_t object = 0, vt = 0;
-            if (Read(node + 0x40, &object, 4) && object && Read(object, &vt, 4) && bot_sense::KindOf(vt) != coop_bot::EnemyKind::Unknown && !IsPlayerOrNecroEntity(object) &&
-                phasing::Alive(object)) {
-                bool known = false;
-                for (unsigned i = 0; i < frozenCount && !known; ++i) known = frozen[i].entity == object;
-                if (!known) {
-                    if (gadgets::stasisHitOk && me) {
-                        const gadgets::StasisFn fn{static_cast<uint32_t>(base + gadgets::kStasisFnVtableRva), static_cast<uint8_t>(gadgets::Multiplayer() ? 1 : 0), {}, 100.0f,
-                                                   static_cast<float>(left) / 1000.0f + 1.0f, me};
-                        if (gadgets::StasisRaw(&fn, object)) InterlockedIncrement(&frozenHits);
-                    }
-                    WriteBytes(object + gadgets::kTimeMultiplier, &kHold, 4);
-                    frozen[frozenCount++] = Frozen{object, now};
-                    InterlockedIncrement(&frozenTotal);
+    if (cfg.radiusMeters > 0.0f && me && Read(base + phasing::kSimRva, &sim, 4) && sim) {
+        InterlockedIncrement(&spreadPasses);
+        for (uint32_t b = 0; b < 4096; ++b) {
+            uint32_t node = 0;
+            if (!Read(sim + 0x70 + b * 4, &node, 4)) break;
+            for (unsigned guard = 0; node && guard < 64; ++guard) {
+                uint32_t object = 0;
+                V3 at;
+                if (Read(node + 0x40, &object, 4) && object != s.entity && Enemy(object) && phasing::Alive(object) && PosOf(object, at) &&
+                    coop_superstasis::InReach(shotCentrePos, at, cfg.radiusMeters) && !HeldEnough(object, s.durationMs, now)) {
+                    if (SuperHit(object, me, s.durationMs)) InterlockedIncrement(&spreadHits);
+                    if (Hold(object, s.durationMs, now) && n < std::size(frozenNow)) frozenNow[n++] = object;
                 }
+                if (!Read(node + 0x34, &node, 4)) break;
             }
-            if (!Read(node + 0x34, &node, 4)) break;
         }
     }
+    Send(frozenNow, n, s.durationMs);
 }
+
+void Tick(DWORD now) {
+    constexpr float kHold = coop_superstasis::kHoldMultiplier, kBack = 1.0f;
+    // the local player's super hits: the first of a shot spreads, the game's later hits of the
+    // same shot (its own burst) only widen the measured spread
+    for (unsigned i = 0; i < shotCount; ++i) {
+        const Shot& s = shots[i];
+        V3 at;
+        const bool pos = PosOf(s.entity, at);
+        if (shotOpen && s.at - shotAt <= coop_superstasis::kShotGroupMs) {
+            const bool already = HeldEnough(s.entity, s.durationMs, now);   // the spread took it
+            ++shotGameHits;
+            if (pos) shotSpread = std::max(shotSpread, coop_superstasis::Distance(shotCentrePos, at));
+            if (!already && Hold(s.entity, s.durationMs, now)) Send(&s.entity, 1, s.durationMs);
+            continue;
+        }
+        if (shotOpen && lines < 40) {
+            ++lines;
+            gate::Event("super stasis: shot on %08X: %u of the game's own hits, %.2f m apart at most (reach %.1f m)", shotCentre, shotGameHits, shotSpread, cfg.radiusMeters);
+        }
+        shotOpen = pos;
+        shotCentre = s.entity;
+        shotAt = s.at;
+        shotCentrePos = at;
+        shotSpread = 0.0f;
+        shotGameHits = 1;
+        const bool frozen = Hold(s.entity, s.durationMs, now);
+        if (pos) Spread(s, now, frozen);
+        else if (frozen) Send(&s.entity, 1, s.durationMs);
+        if (lines < 40) {
+            ++lines;
+            gate::Event("super stasis: %08X %s for %.1f s (player's own %.1f s x%u%%), spread %s", s.entity, frozen ? "frozen" : "NOT held (immune or resistance 0)",
+                        HoldMs(s.entity, s.durationMs) / 1000.0f, s.playerSeconds, cfg.lengthPercent, pos ? "done" : "skipped (no position)");
+        }
+    }
+    shotCount = 0;
+    if (shotOpen && now - shotAt > 1000) {
+        if (lines < 40) {
+            ++lines;
+            gate::Event("super stasis: shot on %08X: %u of the game's own hits, %.2f m apart at most (reach %.1f m)", shotCentre, shotGameHits, shotSpread, cfg.radiusMeters);
+        }
+        shotOpen = false;
+    }
+    // the partners' freezes: the same enemies, the same time left
+    const uint32_t me = LocalCampaignPlayer();
+    for (unsigned k = 0; k < inboxCount; ++k) {
+        const coop_superstasis::Packet& p = inbox[k];
+        if (p.map != loadsync::SceneMapHash() || p.generation != loadsync::SceneGeneration()) { InterlockedIncrement(&refused); continue; }
+        for (unsigned i = 0; i < p.count; ++i) {
+            const uint32_t object = mirror::ObjectByGuid(p.guid[i]);
+            if (!Enemy(object) || !phasing::Alive(object)) { InterlockedIncrement(&missing); continue; }
+            if (HeldEnough(object, p.durationMs, now)) continue;
+            SuperHit(object, me, p.durationMs);
+            if (Hold(object, p.durationMs, now)) InterlockedIncrement(&receivedFrozen);
+        }
+    }
+    inboxCount = 0;
+    // hold the frozen ones near 0; at their end (or death) 1.0 back
+    for (unsigned i = 0; i < held.count;) {
+        const uint32_t entity = held.items[i].entity;
+        uint32_t vt = 0;
+        const bool there = Read(entity, &vt, 4) && bot_sense::KindOf(vt) != coop_bot::EnemyKind::Unknown;
+        if (!there) { held.RemoveAt(i); continue; }
+        if (held.Expired(i, now) || !phasing::Alive(entity)) {
+            if (!bot::endlessStasis) WriteBytes(entity + gadgets::kTimeMultiplier, &kBack, 4);
+            InterlockedIncrement(&released);
+            held.RemoveAt(i);
+            continue;
+        }
+        WriteBytes(entity + gadgets::kTimeMultiplier, &kHold, 4);
+        ++i;
+    }
+}
+
+// From the receive loop: a partner's freeze (checked here, applied in Tick). 0 not this packet,
+// 1 ours but refused or seen already, 2 a new one (the host passes it on).
+int OnBytes(const void* data, int size, unsigned slot) {
+    if (size != static_cast<int>(sizeof(coop_superstasis::Packet))) return 0;
+    coop_superstasis::Packet p{};
+    std::memcpy(&p, data, sizeof(p));
+    if (p.magic != coop_superstasis::kMagic) return 0;
+    if (!coop_superstasis::Valid(p) || !KnownPeerToken(p.token) || p.token == peerReadiness.token || slot >= coop_peers::kMaxPeers ||
+        (IsHost() && peerTable.peers[slot].token != p.token)) {
+        InterlockedIncrement(&refused);
+        return 1;
+    }
+    auto* peer = peerTable.FindByToken(p.token);
+    if (!peer) { InterlockedIncrement(&refused); return 1; }
+    Seen& s = seen[PeerSlot(peer)];
+    if (s.token == p.token && !coop_superstasis::Newer(p.sequence, s.sequence)) return 1;
+    s = Seen{p.token, p.sequence};
+    InterlockedIncrement(&received);
+    if (inboxCount < std::size(inbox)) inbox[inboxCount++] = p;
+    return 2;
+}
+
+void ReadSettings(const std::string& file) {
+    coop_superstasis::Config c;
+    c.lengthPercent = static_cast<unsigned>(GetPrivateProfileIntA("Buffs", "SuperStasisLengthPercent", static_cast<int>(c.lengthPercent), file.c_str()));
+    char text[32]{};
+    GetPrivateProfileStringA("Buffs", "SuperStasisRadiusMeters", "6", text, sizeof(text), file.c_str());
+    c.radiusMeters = static_cast<float>(std::atof(text));
+    cfg = coop_superstasis::Sanitized(c);
+}
+void Install(FILE* log, const std::string& file) {
+    ReadSettings(file);
+    // push ebp / mov ebp,esp / and esp,-16 / sub esp,0B4h / push ebx / push esi / mov esi,[ebp+..]
+    static const unsigned char kHit[] = {0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0, 0x81, 0xEC, 0xB4, 0x00, 0x00, 0x00, 0x53, 0x56, 0x8B, 0x75};
+    hooked = hook_site::Install(log, "super stasis FireStasisFunction::Hit", base + gadgets::kStasisHitRva, kHit, sizeof(kHit), reinterpret_cast<void*>(OnHit), hitHook);
+    std::fprintf(log, "buffs: super stasis hooked=%d length %u%% of the player's stasis, reach %.1f m ([Buffs] SuperStasisLengthPercent, SuperStasisRadiusMeters)\n",
+                 hooked ? 1 : 0, cfg.lengthPercent, cfg.radiusMeters);
+}
+}  // namespace superstasis
 // STASIS COATING (0.230): while it runs, every enemy this Isaac's shots hit is stasis-coated: the
 // stasis mine's look and slow (gadgets::StasisRaw) plus its time multiplier (+0x84) held near 0, so
 // it stands frozen until the buff ends. One application per enemy per 250 ms (the coating sticks);
@@ -9011,7 +9226,7 @@ void SafeTick(DWORD now) {
 void Tick(DWORD now) {
     PauseTick(now);
     campaigndeaths::SafeTick(now);   // 0.1.3.271
-    SuperStasisTick(now);
+    superstasis::Tick(now);   // 0.1.3.459: the players' own stasis freezes outright, longer, 3x the reach
     coat::Tick(now);   // 0.230: the player's shots freeze the ones they hit
     limbglow::Tick(now);
     rider::Tick(now);
@@ -9093,6 +9308,17 @@ void WriteDiagnostics(FILE* log) {
             killstats::accuracy::Text(run, acc, sizeof(acc));
             std::fprintf(log, "kinesis picks=%ld blades_preferred=%ld canisters_preferred=%ld bodies_preferred=%ld (%s)  | run %s\n",
                          pick::picks, pick::bladesPreferred, pick::canistersPreferred, pick::bodies, pick::on ? "blades and canisters first" : "the game's choice", acc[0] ? acc : "accuracy: no shots yet");
+        }
+    }
+    {   // 0.1.3.459: Super Stasis
+        namespace ss = superstasis;
+        static LONG last = -1;
+        const LONG sum = ss::superHits + ss::spreadHits * 3 + ss::released * 5 + ss::sent * 7 + ss::received * 11 + ss::receivedFrozen * 13 + ss::missing * 17 + ss::refused * 19;
+        if (sum != last) {
+            last = sum;
+            std::fprintf(log, "super stasis hooked=%d game_hits=%ld super_hits=%ld spread_passes=%ld spread_frozen=%ld held_now=%u released=%ld sent=%ld received=%ld received_frozen=%ld missing=%ld refused=%ld (x%u%%, %.1f m)\n",
+                         ss::hooked ? 1 : 0, ss::gameHits, ss::superHits, ss::spreadPasses, ss::spreadHits, ss::held.count, ss::released, ss::sent, ss::received,
+                         ss::receivedFrozen, ss::missing, ss::refused, ss::cfg.lengthPercent, ss::cfg.radiusMeters);
         }
     }
     WriteAirDiagnostics(log);

@@ -535,13 +535,22 @@ const char* NotNowWhy(uint32_t player) {
 // --- the stasis mine ---
 struct StasisFn { uint32_t vtable; uint8_t multiplayer, pad[3]; float strength, duration; uint32_t owner; };
 static_assert(sizeof(StasisFn) == 0x14, "FireStasisFunction layout");
-__declspec(noinline) bool StasisRaw(const StasisFn* fn, uint32_t entity) {
+__declspec(noinline) bool StasisRawInner(const StasisFn* fn, uint32_t entity) {
     __try {
         reinterpret_cast<void(__thiscall*)(const void*, uint32_t, const void*)>(base + kStasisHitRva)(fn, entity, nullptr);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
+}
+// 0.1.3.459: above 0 while one of the mod's own stasis hits runs, so Super Stasis's hook on the hit
+// (buffs::superstasis::OnHit) lets it pass unchanged (game thread only)
+unsigned ownHitDepth = 0;
+bool StasisRaw(const StasisFn* fn, uint32_t entity) {
+    ++ownHitDepth;
+    const bool ok = StasisRawInner(fn, entity);
+    --ownHitDepth;
+    return ok;
 }
 __declspec(noinline) uint32_t ComponentRaw(uint32_t entity, unsigned char type) {
     __try {

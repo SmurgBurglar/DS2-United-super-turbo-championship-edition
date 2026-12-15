@@ -977,8 +977,10 @@ namespace DS2CoopConfig
             add(C(Curses, "Buffs", "BeaconMarkerScale", 100, 10, 400, "Beacon Marker: size %", "Its size against the menu's Marker (visual only)."));
             add(C(Curses, "Buffs", "BeaconMarkerLiftCm", 0, -300, 300, "Beacon Marker: lift (cm)", "Raised or lowered over the drop."));
             add(B(Curses, "Buffs", "CurseIcons", 1, "Curse icons on cards", "Shows the active curse icons with the Survival wave and campaign curse announcements."));
-            add(C(Curses, "Buffs", "SuperStasis", 2, 0, 100, "Super Stasis (weight)", "How often this power-up drops against the others. 0 = never. Every enemy is frozen in stasis, nothing spawns and the store opens."));
-            add(C(Curses, "Buffs", "SuperStasisSeconds", 20, 3, 120, "Super Stasis: seconds", "How long the enemies stay frozen (and the store stays open)."));
+            add(C(Curses, "Buffs", "SuperStasis", 2, 0, 100, "Super Stasis (weight)", "How often this power-up drops against the others. 0 = never. While it runs, every player's own stasis freezes enemies completely, for longer and over a wider area."));
+            add(C(Curses, "Buffs", "SuperStasisSeconds", 20, 3, 120, "Super Stasis: seconds", "How long the power-up lasts. A freeze started in it runs its full length."));
+            add(C(Curses, "Buffs", "SuperStasisLengthPercent", 300, 100, 1000, "Super Stasis: freeze length %", "How long a freeze lasts, in percent of what your stasis normally gives that enemy (300 = three times as long, at most 120 s)."));
+            add(C(Curses, "Buffs", "SuperStasisRadiusMeters", 6, 0, 15, "Super Stasis: reach (m)", "How far each stasis shot reaches around the first enemy it hits (6 = three times the game's own burst)."));
             add(C(Curses, "Buffs", "DoublePoints", 3, 0, 100, "Double Points (weight)", "How often this power-up drops against the others. 0 = never. Kills pay twice."));
             add(C(Curses, "Buffs", "Invulnerable", 0, 0, 100, "Invulnerable (weight)", "How often this power-up drops against the others. 0 = never. Nothing can hurt the players."));
             add(C(Curses, "Buffs", "Berserk", 2, 0, 100, "Berserk (weight)", "How often this power-up drops against the others. 0 = never. Melee hits much harder."));

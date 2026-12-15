@@ -1147,9 +1147,6 @@ DWORD WINAPI Worker(void* module) {
 extern "C" __declspec(dllexport) int __cdecl DS2Survival_State(int* wave) {
     if (wave) *wave = static_cast<int>(InterlockedCompareExchange(&survival_rt::waveMirror, 0, 0));
     const int state = static_cast<int>(InterlockedCompareExchange(&survival_rt::stateMirror, 0, 0));
-    // Super Stasis (27.11. (13)): a wave reads as the break while it runs, so the store opens
-    const LONG end = InterlockedCompareExchange(&survival_rt::superStasisTickEnd, 0, 0);
-    if (state == 2 && end && static_cast<LONG>(GetTickCount() - static_cast<DWORD>(end)) < 0) return 3;
     return state;
 }
 

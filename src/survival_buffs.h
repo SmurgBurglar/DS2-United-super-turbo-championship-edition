@@ -56,7 +56,7 @@ inline const char* Name(int b) {
 inline const char* Line(int b) {
     switch (b) {
     case kMaxAmmo: return "Your mag never runs dry";
-    case kNuke: return "Every enemy frozen: no spawns, the store opens";
+    case kNuke: return "Your stasis freezes solid, 3x longer, 3x the reach";
     case kDoublePoints: return "Kills pay twice";
     case kInvulnerable: return "Nothing can hurt you";
     case kBerserk: return "8x melee damage: punch and stomp";
@@ -104,7 +104,7 @@ struct Config {
     unsigned durationMs = 30000;   // Double Points, Invulnerable, Berserk, Super Kinesis
     unsigned ammoPerGun = 4;       // Max Ammo: ammo pickups per gun carried
     unsigned handCannonMs = 30000; // Hand Cannon: how long the taker keeps it
-    unsigned superStasisMs = 20000; // Super Stasis: how long every enemy stays frozen
+    unsigned superStasisMs = 20000; // Super Stasis: how long the players' stasis stays super (0.1.3.459)
     unsigned stasisCoatMs = 20000;  // Stasis Coating: how long the shots keep freezing the ones they hit
     unsigned weights[kBuffCount] = {2, 2, 3, 0, 2, 2, 2, 0, 2, 2, 2, 2};   // 0.222: Repellant 2   // Super Stasis (Nuke's slot) 2, 27.11. (13)   // ..., Chaos, Cloak   // ... Super Kinesis, (Power Node: own roll), Chaos   // Endless Mag in Max Ammo's slot (26.11.)   // Max Ammo, Nuke, Invulnerable off (25.11.)   // Max Ammo, Nuke, Double Points, Invulnerable, Berserk, Hand Cannon, Super Kinesis
     float berserkMelee = 8.0f;     // Berserk: melee damage times this

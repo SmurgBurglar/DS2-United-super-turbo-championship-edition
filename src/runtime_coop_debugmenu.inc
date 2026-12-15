@@ -2067,7 +2067,7 @@ void RowText(int tab, int row, uint32_t player, DWORD now, coop_shop::Row& r, ch
                                               : row == coop_debug::kTwitchyEnemies ? "The run's enemies lunge in sudden bursts of speed (the curse TWITCHY), every wave"
                                               : row == coop_debug::kSuperKinesisZone ? "Each press: the next zone (0 head, 1-4 limbs, 5 tail, 6 sac, 7-9 other, 10 torso) Super Kinesis rips, then AUTO"
                                               : row == coop_debug::kPowerMaxAmmo ? "Ammo for every gun each player carries, at his feet"
-                                              : row == coop_debug::kPowerNuke ? "Every enemy frozen in stasis for 20 s, no spawns, the store opens"
+                                              : row == coop_debug::kPowerNuke ? "Your stasis freezes enemies solid, 3x as long, 3x the reach, for 20 s"
                                               : row == coop_debug::kPowerDoublePoints ? "Kills pay twice for [Buffs] DurationSeconds"
                                               : row == coop_debug::kPowerInvulnerable ? "Nothing hurts any player's Isaac for [Buffs] DurationSeconds"
                                               : row == coop_debug::kPowerHandCannon ? "The Hand Cannon for you, for [Buffs] HandCannonSeconds (needs [Shop] Enabled=1)"
