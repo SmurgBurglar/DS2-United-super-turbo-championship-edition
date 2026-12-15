@@ -519,6 +519,8 @@ namespace DS2CoopConfig
                 "Puts the heal field down.", v => v < 0 || v > 255 ? 0 : v));
             add(B(Extras, "Gadgets", "PadGadgets", 1, "Gadgets on the d-pad (hold A)",
                 "Controller: hold A and press the d-pad to place gadgets: up = turret, left = stasis mine, right = heal field. The d-pad does not change guns while A is held."));
+            add(C(Extras, "Gadgets", "DpadMenuProbe", 0, 0, 2, "Research: d-pad menu probe",
+                "For the gadget menu on the game's own d-pad menu. 1: after each d-pad press the game gets (or weapon key 1..4), logs the gun in hand, the weapon slots' icons and every UI element and text the game puts up for 2 s (\"dpad probe\" lines in DS2United.log). 2: also hands the game the gun in hand's own d-pad direction when the gadget menu comes up (A held). 0: off."));
             add(B(Extras, "Gadgets", "Story", 1, "Turret and gadgets in the story",
                 "Off: the turret, the stasis mine and the heal field only work in the game modes, and the campaign plays as shipped."));
             add(B(Extras, "Voices", "Enabled", 1, "Voice packs",

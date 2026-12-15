@@ -509,28 +509,37 @@ void DrawView(int W, int H) {
 // was already up when the loading screen came just runs out unseen. The panels (debug menu, server
 // browser), the chat and the curtain are not messages and keep drawing.
 // The loading screen is up while the level manager loads or waits at OkToStart (state 1 to 15),
-// and after RUNNING while the Flash loading screen SP99 is still open (it closes when the camera is
-// back on Isaac), at most kLoadingTailMs after RUNNING (a missed CloseScreen keeps nothing away).
-constexpr DWORD kLoadingTailMs = 10000;
+// and while the Flash loading screen SP99 is open: with the level manager RUNNING (it closes when the
+// camera is back on Isaac) for at most kLoadingTailMs after RUNNING or after SP99 last showed, and
+// with no level (0.1.3.452: between two levels, or the level manager not readable) for at most
+// kLoadingNoLevelMs after it last showed. A missed CloseScreen keeps nothing away for good.
+// 0.1.3.452 (the user: "remove the overlay messages in the loading screen", still seen on 0.1.3.404):
+// while it is up the overlay draws nothing but an open panel, the chat being typed and the curtain:
+// no HUD line, power-up marks, subtitles, gadget menu, veil, timers or messages.
+constexpr DWORD kLoadingTailMs = 10000, kLoadingNoLevelMs = 60000;
 volatile LONG loadingNow = 0;      // render thread, each frame: the loading screen is up
 volatile LONG loadingGen = 0;      // +1 when a loading screen comes (0: none seen yet)
 volatile LONG loadingEndAt = 0;    // when the last one went (GetTickCount | 1)
-volatile LONG loadingScreens = 0, loadingHeld = 0, loadingHidden = 0;
+volatile LONG loadingScreens = 0, loadingHeld = 0, loadingHidden = 0, loadingLines = 0;
 DWORD loadingRunningSince = 0;   // render thread: when the level manager reached RUNNING
 bool loadingRunning = false;
 bool LoadingScreenUp() { return InterlockedCompareExchange(&loadingNow, 0, 0) != 0; }
 // Render thread, once a frame before the messages are taken.
 void NoteLoadingScreen(DWORD now) {
     const uint32_t state = mpmap::LmState(nullptr);
+    const bool open = focusrate::padhold::LoadingOpen();
+    const DWORD shownAt = focusrate::padhold::LoadingShownAt();
+    const bool shownLately = shownAt && now - shownAt < kLoadingTailMs;
     bool up = false;
     if (state >= 1 && state < coop_mpmap::kRunning) {
         up = true;
         loadingRunning = false;
     } else if (state == coop_mpmap::kRunning) {
         if (!loadingRunning) { loadingRunning = true; loadingRunningSince = now; }
-        up = focusrate::padhold::LoadingOpen() && now - loadingRunningSince < kLoadingTailMs;
+        up = open && (now - loadingRunningSince < kLoadingTailMs || shownLately);
     } else {
         loadingRunning = false;
+        up = open && shownAt && now - shownAt < kLoadingNoLevelMs;
     }
     const bool was = InterlockedCompareExchange(&loadingNow, 0, 0) != 0;
     if (up && !was) {
@@ -539,6 +548,9 @@ void NoteLoadingScreen(DWORD now) {
     } else if (!up && was) {
         InterlockedExchange(&loadingEndAt, static_cast<LONG>(now | 1));
     }
+    if (up != was && InterlockedIncrement(&loadingLines) <= 60)
+        Line("loading screen %s: level manager state %u (%s), SP99 %s", up ? "up, overlay messages held" : "gone, overlay messages back", state,
+             state <= coop_mpmap::kRunning ? coop_mpmap::StateName(state) : "no level manager", open ? "open" : "closed");
     InterlockedExchange(&loadingNow, up ? 1 : 0);
 }
 // Any thread, as a message is raised: the loading screen it waits for (0: it shows at once).
@@ -2049,8 +2061,9 @@ void DrawFrame(uint32_t device) {
         BindBackBuffer(d, taken);
     }
     SetStates(d, desc.width, desc.height);
-    if (veilNow) DrawVeil(static_cast<int>(desc.width), static_cast<int>(desc.height));
-    if (vignetteNow) DrawVignette(static_cast<int>(desc.width), static_cast<int>(desc.height));
+    const bool loadingUp = LoadingScreenUp();   // 0.1.3.452: nothing but a panel, the chat typed and the curtain over it
+    if (veilNow && !loadingUp) DrawVeil(static_cast<int>(desc.width), static_cast<int>(desc.height));
+    if (vignetteNow && !loadingUp) DrawVignette(static_cast<int>(desc.width), static_cast<int>(desc.height));
     if (CurtainUp()) DrawCurtain(static_cast<int>(desc.width), static_cast<int>(desc.height));
     const bool panel = InterlockedCompareExchange(&visible, 0, 0) != 0;
     // 0.1.3.415: the Spawn Editor's zones, under its panel
@@ -2062,24 +2075,24 @@ void DrawFrame(uint32_t device) {
     }
     if (panel && InterlockedCompareExchange(&pointerOn, 0, 0))
         DrawPointer(static_cast<int>(InterlockedCompareExchange(&pointerX, 0, 0)), static_cast<int>(InterlockedCompareExchange(&pointerY, 0, 0)));
-    if (curseIconsNow && !CurtainUp() && (!panel || curseIconPreview))
+    if (curseIconsNow && !loadingUp && !CurtainUp() && (!panel || curseIconPreview))
         DrawCurseIcons(static_cast<int>(desc.width), static_cast<int>(desc.height));
     if (bannerView.until && static_cast<LONG>(bannerView.until - GetTickCount()) > 0) DrawBanner(static_cast<int>(desc.width), static_cast<int>(desc.height));
     if (noteView.until && static_cast<LONG>(noteView.until - GetTickCount()) > 0) DrawNote();
     if (cornerView.until && static_cast<LONG>(cornerView.until - GetTickCount()) > 0) DrawCornerNotice(static_cast<int>(desc.width), static_cast<int>(desc.height));
     if (hintView.until && static_cast<LONG>(hintView.until - GetTickCount()) > 0) DrawHint(static_cast<int>(desc.width), static_cast<int>(desc.height));
     if (pageView.until && static_cast<LONG>(pageView.until - GetTickCount()) > 0) DrawPage(static_cast<int>(desc.width), static_cast<int>(desc.height));
-    if (!panel && InterlockedCompareExchange(&gadgetMenuVisible, 0, 0) && !InterlockedCompareExchange(&cameraHidden, 0, 0) && !CurtainUp())
+    if (!panel && !loadingUp && InterlockedCompareExchange(&gadgetMenuVisible, 0, 0) && !InterlockedCompareExchange(&cameraHidden, 0, 0) && !CurtainUp())
         DrawGadgetMenu(static_cast<int>(desc.width), static_cast<int>(desc.height));
     {
         bool chatNow = chatView.typing;
         for (int i = 0; i < chatView.count && !chatNow; ++i) chatNow = GetTickCount() - chatView.at[i] < chatView.showMs + 1000;
-        if (chatNow) DrawChat(static_cast<int>(desc.width), static_cast<int>(desc.height));
+        if (chatNow && (!loadingUp || chatView.typing)) DrawChat(static_cast<int>(desc.width), static_cast<int>(desc.height));
     }
     Flush();
     // The panel shows the wave itself; the HUD keeps out of its way. The marks
     // stay under the HUD and away from the curtain, the panel and the banner.
-    const bool clean = InterlockedCompareExchange(&cameraHidden, 0, 0) != 0;
+    const bool clean = InterlockedCompareExchange(&cameraHidden, 0, 0) != 0 || loadingUp;   // 0.1.3.452
     const bool hudNow = !panel && !clean && hudView.line[0] && InterlockedCompareExchange(&hudVisible, 0, 0);
     const bool subtitlesNow = !panel && !clean && !CurtainUp() && subtitleView.count > 0 && InterlockedCompareExchange(&subtitlesVisible, 0, 0);
     const bool marksNow = !panel && !clean && !CurtainUp() && !(bannerView.until && static_cast<LONG>(bannerView.until - GetTickCount()) > 0) && marksView.count > 0 &&

@@ -208,6 +208,7 @@ struct Slot {
     DWORD retryAt = 0;     // not connected: asked again then
     WORD gadgetDpad = 0;   // d-pad directions pressed with the gadget modifier: hidden until let go
     WORD zoneHeld = 0;     // d-pad left/right taken for the Super Kinesis zone (ZonePlay)
+    WORD gameDpad = 0;     // the d-pad directions the game itself got on its last read (the d-pad menu probe)
 };
 Slot slots[4];
 const WORD kWatched[2] = {kBrowserButton, kDebugButton};
@@ -239,6 +240,15 @@ void ZonePlay() { InterlockedExchange(&zonePlayAt, static_cast<LONG>(GetTickCoun
 bool ZonePlayNow() {
     const DWORD at = static_cast<DWORD>(InterlockedCompareExchange(&zonePlayAt, 0, 0));
     return at && GetTickCount() - at < 250;
+}
+// The gadgets' d-pad menu probe ([Gadgets] DpadMenuProbe, runtime_coop_gadgets.inc dpadprobe):
+// the d-pad directions the game itself got fresh (after every filter here) and when, and a
+// direction handed to the game for a moment (DpadMenuProbe=2: the gun in hand's own direction, to
+// see whether the game's d-pad menu opens without a gun change).
+volatile LONG gameDpadFresh = 0, gameDpadAt = 0, handBits = 0, handUntil = 0;
+void HandToGame(WORD bits, DWORD ms) {
+    InterlockedExchange(&handBits, bits);
+    InterlockedExchange(&handUntil, static_cast<LONG>((GetTickCount() + ms) | 1));
 }
 bool GadgetPlayNow() {
     const DWORD at = static_cast<DWORD>(InterlockedCompareExchange(&gadgetPlayAt, 0, 0));
@@ -294,6 +304,11 @@ void Filter(DWORD user, void* state) {
         s.gadgetDpad = static_cast<WORD>((s.gadgetDpad & dpad) | (mod ? dpad : 0));
         if (s.gadgetDpad & ~before) InterlockedIncrement(&gadgetPresses);
         b = static_cast<WORD>(b & ~s.gadgetDpad);
+        const DWORD until = static_cast<DWORD>(InterlockedCompareExchange(&handUntil, 0, 0));
+        if (until) {
+            if (static_cast<LONG>(now - until) < 0) b = static_cast<WORD>(b | static_cast<WORD>(InterlockedCompareExchange(&handBits, 0, 0)));
+            else InterlockedCompareExchange(&handUntil, 0, static_cast<LONG>(until));
+        }
     }
     if (ZonePlayNow() && static_cast<BYTE>(st[6]) > 30) {   // while aiming (the left trigger)
         const WORD lr = static_cast<WORD>(b & (kLeft | kRight));
@@ -308,6 +323,15 @@ void Filter(DWORD user, void* state) {
     if (s.swallow) {
         if (s.raw || static_cast<BYTE>(st[6]) > 30 || static_cast<BYTE>(st[7]) > 30) { std::memset(st + 4, 0, 12); InterlockedIncrement(&swallowedPolls); }
         else s.swallow = false;
+    }
+    {
+        const WORD seen = static_cast<WORD>(b & (kUp | kDown | kLeft | kRight));
+        const WORD fresh = static_cast<WORD>(seen & ~s.gameDpad);
+        s.gameDpad = seen;
+        if (fresh) {
+            InterlockedExchange(&gameDpadFresh, fresh);
+            InterlockedExchange(&gameDpadAt, static_cast<LONG>(now | 1));
+        }
     }
 }
 PadFn ownPad = nullptr;   // XInputGetState itself, when the game's slot was not taken
@@ -367,6 +391,7 @@ Screen open[16]{};
 uint32_t seq = 0;
 volatile LONG topId = 0;
 volatile LONG loadingOpen = 0;   // 0.1.3.404: the loading screen SP99 shown (ShowInfo) and not closed yet
+volatile LONG loadingShownAt = 0;   // 0.1.3.452: when SP99 was last shown (ShowInfo comes again as the streams load)
 uint32_t blocked[32]{};
 int blockedCount = 0;
 uint32_t Id(const char* s4) { uint32_t v = 0; std::memcpy(&v, s4, 4); return v; }
@@ -394,7 +419,10 @@ void NoteScreen(const char* name, const char* screen) {
     for (int i = 0; i < 16; ++i) if (open[i].id && (top < 0 || open[i].seq > open[top].seq)) top = i;
     InterlockedExchange(&topId, top < 0 ? 0 : static_cast<LONG>(open[top].id));
     // 0.1.3.404: the loading screen (SP99) open or not, whatever is on top of it (overlay::LoadingScreenUp)
-    if (id == Id("SP99")) InterlockedExchange(&loadingOpen, show ? 1 : 0);
+    if (id == Id("SP99")) {
+        InterlockedExchange(&loadingOpen, show ? 1 : 0);
+        if (show) InterlockedExchange(&loadingShownAt, static_cast<LONG>(GetTickCount() | 1));   // 0.1.3.452
+    }
 }
 // The top screen as text ("" for none).
 void TopName(char out[5]) {
@@ -404,6 +432,7 @@ void TopName(char out[5]) {
 }
 bool TopIs(const char* s4) { return static_cast<uint32_t>(InterlockedCompareExchange(&topId, 0, 0)) == Id(s4); }
 bool LoadingOpen() { return InterlockedCompareExchange(&loadingOpen, 0, 0) != 0; }
+DWORD LoadingShownAt() { return static_cast<DWORD>(InterlockedCompareExchange(&loadingShownAt, 0, 0)); }
 bool TopBlocked() {
     const uint32_t id = static_cast<uint32_t>(InterlockedCompareExchange(&topId, 0, 0));
     for (int i = 0; i < blockedCount; ++i) if (blocked[i] == id) return true;

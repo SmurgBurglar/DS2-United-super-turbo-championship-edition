@@ -458,6 +458,12 @@ void UiTextProbe(uint32_t esp) {
     gate::Event("ui probe text (copy %ld): from %08X: \"%s\"", static_cast<long>(InterlockedCompareExchange(&uiTextCalls, 0, 0)), ret, t);
 }
 void OnTextCopy(safetyhook::Context& ctx) {
+    if (gadgets::dpadprobe::texts) {   // 0.1.3.452: the gadgets' d-pad menu probe ([Gadgets] DpadMenuProbe)
+        __try {
+            gadgets::dpadprobe::Text(static_cast<uint32_t>(ctx.esp), static_cast<uint32_t>(ctx.ecx));
+        } __except (DbFilter(GetExceptionCode())) {
+        }
+    }
     if (uiTextProbe) {
         __try {
             UiTextProbe(static_cast<uint32_t>(ctx.esp));
@@ -494,6 +500,7 @@ void OnDbSpawnInner(safetyhook::Context& ctx) {
     const uint32_t esp = static_cast<uint32_t>(ctx.esp);
     uint32_t args[3]{}, guid[4]{};
     if (!Read(esp, args, sizeof(args)) || !Read(args[2], guid, 16)) return;   // return address, parent, the GUID's address
+    gadgets::dpadprobe::Spawn(esp, args[0], args[1], guid);   // 0.1.3.452: the gadgets' d-pad menu probe ([Gadgets] DpadMenuProbe)
     {   // 0.1.3.234: the effect probe ([Debug] FxProbe): the slot is the third argument
         uint32_t slotAt = 0;
         if (Read(esp + 12, &slotAt, 4)) buffs_fxprobe_Note(slotAt, guid, args[1], args[0]);
@@ -1094,6 +1101,12 @@ bool ArmUiSpawns(FILE* log) {
     if (dbSpawnHook) return true;
     return hook_site::InstallMid(log, "menu element spawns (UI elements: the grab icon probe)", base + kSpawnRva, kSpawnHead, sizeof(kSpawnHead), OnDbSpawn, dbSpawnHook);
 }
+// 0.1.3.452: the gadgets' d-pad menu probe wants the UI text copies too (installed once; the
+// store's DATABASE title shares the hook).
+bool ArmUiTexts(FILE* log) {
+    if (dbTextCopyHook) return true;
+    return hook_site::InstallMid(log, "menu text copies (the d-pad menu probe)", base + kTextCopyRva, kTextCopyHead, sizeof(kTextCopyHead), OnTextCopy, dbTextCopyHook);
+}
 void InstallDb(FILE* log, const std::string& ini) {
     dbWanted = GetPrivateProfileIntA("Shop", "RigDatabase", 1, ini.c_str()) != 0;
     const int iconMode = static_cast<int>(GetPrivateProfileIntA("Shop", "RigDatabaseIcons", 1, ini.c_str()));
@@ -1125,8 +1138,8 @@ void InstallDb(FILE* log, const std::string& ini) {
         if (store) {
             dbTitleWanted = GetPrivateProfileIntA("Shop", "RigDatabaseTitle", 1, ini.c_str()) != 0;
             if (dbTitleWanted || probe || uiTextProbe) {
-                const bool copies = hook_site::InstallMid(log, "menu text copies (the DATABASE title)", base + kTextCopyRva, kTextCopyHead, sizeof(kTextCopyHead), OnTextCopy,
-                                                      dbTextCopyHook);
+                const bool copies = dbTextCopyHook || hook_site::InstallMid(log, "menu text copies (the DATABASE title)", base + kTextCopyRva, kTextCopyHead, sizeof(kTextCopyHead), OnTextCopy,
+                                                                        dbTextCopyHook);
                 dbTitleWanted = dbTitleWanted && copies;
             }
             char text[64] = "";

@@ -23,6 +23,7 @@
 //
 // Bodies: global PowerUps (a stasis pack, a small med pack) spawned and made
 // unpickable exactly like the turret's ammo box.
+namespace shop { bool ArmUiSpawns(FILE* log); bool ArmUiTexts(FILE* log); }   // runtime_coop_shopdb.inc: the UI hooks the d-pad menu probe reads
 namespace gadgets {
 using coop_gadgets::V3;
 
@@ -841,6 +842,201 @@ void Forget(const char* why, bool worldKept) {
 }
 
 
+// 0.1.3.452 (the user: the gadget menu on the game's own d-pad menu instead of the overlay):
+// research first, as nothing in this mod knows yet how the game draws its d-pad menu (the weapon
+// select; class WeaponSelectVFX, vtable 0x01B5B0E8): which code opens it, which 3D elements it
+// spawns for its four slots, and whether it shows text. [Gadgets] DpadMenuProbe=1 logs, for 2 s
+// after each d-pad direction the game gets (or weapon key 1..4), the gun in hand and the four
+// slots' items with their UI GUIDs (item data +0x23C..+0x28C), then every UI element spawned
+// (0x00B94010: caller, parent, GUID, which slot's icon it is) and every UI text set (0x006F4230:
+// caller, text). DpadMenuProbe=2 also hands the game the gun in hand's own direction for 80 ms
+// when the gadget menu comes up (A held), to see whether the game's d-pad menu opens without a
+// gun change. Read only otherwise; the overlay menu stays as it is.
+namespace dpadprobe {
+int mode = 0;
+bool spawns = false, texts = false;
+constexpr DWORD kWindowMs = 2000, kHandMs = 80;
+constexpr LONG kWindowLines = 120, kSessionLines = 3000;
+volatile LONG openAt = 0, windowLines = 0, sessionLines = 0, windows = 0, handed = 0, iconHits = 0, spawnLines = 0, textLines = 0;
+const uint32_t kIconFields[6] = {0x23C, 0x24C, 0x25C, 0x26C, 0x27C, 0x28C};
+const char* const kIconNames[6] = {"inventory icon", "inventory icon lit", "inventory text", "inventory new", "upgrade", "store icon"};
+const char* const kDirNames[4] = {"up", "left", "right", "down"};
+const WORD kDirBits[4] = {focusrate::padhold::kUp, focusrate::padhold::kLeft, focusrate::padhold::kRight, focusrate::padhold::kDown};
+struct SlotIcons { uint32_t item = 0, vtable = 0, data = 0, guid[6][4]{}; };
+SlotIcons icons[4];
+uint32_t isaac = 0;
+SRWLOCK lock = SRWLOCK_INIT;
+DWORD handedAt = 0;
+WORD handedBit = 0;
+
+int DirOf(WORD bits) {
+    for (int i = 0; i < 4; ++i) if (bits & kDirBits[i]) return i;
+    return -1;
+}
+bool Budget() {
+    if (InterlockedCompareExchange(&windowLines, 0, 0) >= kWindowLines || InterlockedCompareExchange(&sessionLines, 0, 0) >= kSessionLines) return false;
+    InterlockedIncrement(&windowLines);
+    InterlockedIncrement(&sessionLines);
+    return true;
+}
+uint32_t VtableRva(uint32_t object) {
+    uint32_t vt = 0;
+    return object && Read(object, &vt, 4) && vt > static_cast<uint32_t>(base) ? vt - static_cast<uint32_t>(base) : 0;
+}
+// The weapon slot (0 up, 1 left, 2 right, 3 down) of the gun in hand, -1 for none.
+int HeldSlot(uint32_t player) {
+    uint32_t held = 0, entries = 0, size = 0;
+    if (!player || !Read(player + bot::kActiveItem, &held, 4) || held < 0x10010 || !Read(player + bot::kWeaponInventory + bot::kInventoryEntries, &entries, 4) || !entries ||
+        !Read(player + bot::kWeaponInventory + bot::kInventorySize, &size, 4))
+        return -1;
+    for (uint32_t i = 0; i < size && i < 4; ++i) {
+        uint32_t ref = 0;
+        if (Read(entries + i * bot::kInventoryEntry + 4, &ref, 4) && ref == held) return static_cast<int>(i);
+    }
+    return -1;
+}
+// A window opens: what the slots hold now, logged, and kept for matching the spawns.
+void Open(const char* why, int dir) {
+    const uint32_t player = LocalCampaignPlayer();
+    if (!player) return;
+    SlotIcons fresh[4]{};
+    uint32_t entries = 0, size = 0;
+    if (Read(player + bot::kWeaponInventory + bot::kInventoryEntries, &entries, 4) && entries && Read(player + bot::kWeaponInventory + bot::kInventorySize, &size, 4))
+        for (uint32_t i = 0; i < size && i < 4; ++i) {
+            uint32_t ref = 0;
+            if (!Read(entries + i * bot::kInventoryEntry + 4, &ref, 4) || ref < 0x10010) continue;
+            SlotIcons& s = fresh[i];
+            s.item = ref - 0x10;
+            s.vtable = VtableRva(s.item);
+            if (!Read(s.item + bot::kGunAttributes, &s.data, 4) || !s.data) continue;
+            for (int f = 0; f < 6; ++f) Read(s.data + kIconFields[f], s.guid[f], 16);
+        }
+    uint32_t held = 0, desired = 0;
+    Read(player + bot::kActiveItem, &held, 4);
+    Read(player + bot::kDesiredItem, &desired, 4);
+    AcquireSRWLockExclusive(&lock);
+    std::memcpy(icons, fresh, sizeof(icons));
+    isaac = player;
+    ReleaseSRWLockExclusive(&lock);
+    const DWORD now = GetTickCount();
+    InterlockedExchange(&windowLines, 0);
+    InterlockedExchange(&openAt, static_cast<LONG>(now | 1));
+    InterlockedIncrement(&windows);
+    if (!Budget()) return;
+    gate::Event("dpad probe: %s%s%s at tick %lu, isaac %08X, in hand %08X (slot %d), wished %08X", why, dir >= 0 ? " " : "", dir >= 0 ? kDirNames[dir] : "",
+                static_cast<unsigned long>(now), player, held >= 0x10010 ? held - 0x10 : held, HeldSlot(player), desired >= 0x10010 ? desired - 0x10 : desired);
+    for (int i = 0; i < 4; ++i) {
+        const SlotIcons& s = fresh[i];
+        if (!s.item || !Budget()) continue;
+        gate::Event("dpad probe: slot %s item %08X vtable rva %06X data %08X | icon %08X-%08X-%08X-%08X lit %08X-%08X-%08X-%08X text %08X-%08X-%08X-%08X store %08X-%08X-%08X-%08X",
+                    kDirNames[i], s.item, s.vtable, s.data, s.guid[0][0], s.guid[0][1], s.guid[0][2], s.guid[0][3], s.guid[1][0], s.guid[1][1], s.guid[1][2], s.guid[1][3],
+                    s.guid[2][0], s.guid[2][1], s.guid[2][2], s.guid[2][3], s.guid[5][0], s.guid[5][1], s.guid[5][2], s.guid[5][3]);
+    }
+}
+// Milliseconds into the open window, or -1 outside one.
+long Into() {
+    const DWORD at = static_cast<DWORD>(InterlockedCompareExchange(&openAt, 0, 0));
+    if (!at) return -1;
+    const DWORD into = GetTickCount() - at;
+    return into <= kWindowMs ? static_cast<long>(into) : -1;
+}
+// The UI element spawn (runtime_coop_shopdb.inc OnDbSpawnInner, the game thread): esp at the
+// call, its return address, the parent, the GUID.
+void Spawn(uint32_t esp, uint32_t ret, uint32_t parent, const uint32_t* guid) {
+    if (!mode) return;
+    const long into = Into();
+    if (into < 0 || !Budget()) return;
+    char match[64] = "";
+    uint32_t me = 0;
+    AcquireSRWLockShared(&lock);
+    me = isaac;
+    for (int i = 0; i < 4 && !match[0]; ++i)
+        for (int f = 0; f < 6 && !match[0]; ++f)
+            if (icons[i].item && (icons[i].guid[f][0] | icons[i].guid[f][3]) && std::memcmp(icons[i].guid[f], guid, 16) == 0)
+                std::snprintf(match, sizeof(match), ", slot %s's %s", kDirNames[i], kIconNames[f]);
+    ReleaseSRWLockShared(&lock);
+    if (match[0]) InterlockedIncrement(&iconHits);
+    InterlockedIncrement(&spawnLines);
+    uint32_t slot = 0, posAt = 0, pos[3]{};
+    Read(esp + 12, &slot, 4);
+    if (Read(esp + 16, &posAt, 4) && posAt) Read(posAt, pos, sizeof(pos));
+    const char* who = !me ? "?" : parent == me ? "isaac" : parent == me + 0x10 ? "isaac+10" : "other";
+    gate::Event("dpad probe spawn +%ldms from %08X parent %08X (%s, vtable rva %06X) GUID %08X-%08X-%08X-%08X slot %08X place %08X %08X %08X%s", into, ret, parent, who,
+                VtableRva(parent), guid[0], guid[1], guid[2], guid[3], slot, pos[0], pos[1], pos[2], match);
+}
+// The UI text copy (runtime_coop_shopdb.inc OnTextCopy, the game thread): esp at the call, the
+// text object (ecx).
+void Text(uint32_t esp, uint32_t object) {
+    if (!mode) return;
+    const long into = Into();
+    if (into < 0) return;
+    uint32_t ret = 0, text = 0;
+    if (!Read(esp, &ret, 4) || !Read(esp + 4, &text, 4) || text < 0x10000) return;
+    char t[96]{};
+    for (size_t at = 0; at + 1 < sizeof(t); at += 8) {   // in short steps: a short text may end near a page's end
+        const size_t n = sizeof(t) - 1 - at < 8 ? sizeof(t) - 1 - at : 8;
+        if (!Read(text + static_cast<uint32_t>(at), t + at, n)) { t[at] = 0; break; }
+        if (std::memchr(t + at, 0, n)) break;
+    }
+    if (!t[0]) return;
+    for (char* c = t; *c; ++c) if (static_cast<unsigned char>(*c) < 32) *c = ' ';
+    if (!Budget()) return;
+    InterlockedIncrement(&textLines);
+    gate::Event("dpad probe text +%ldms from %08X object %08X: \"%s\"", into, ret, object, t);
+}
+// The gadgets' tick: a fresh d-pad direction the game got, or a weapon key, opens a window.
+void Tick(bool focused) {
+    if (!mode) return;
+    static LONG seenAt = 0;
+    const LONG at = InterlockedCompareExchange(&focusrate::padhold::gameDpadAt, 0, 0);
+    if (at != seenAt) {
+        seenAt = at;
+        const WORD fresh = static_cast<WORD>(InterlockedCompareExchange(&focusrate::padhold::gameDpadFresh, 0, 0));
+        const bool ours = handedBit && (fresh & handedBit) && GetTickCount() - handedAt < 500;
+        Open(ours ? "the game got the d-pad (handed by the probe, the gun in hand's):" : "the game got the d-pad:", DirOf(fresh));
+    }
+    static bool keyDown[4]{};
+    for (int i = 0; i < 4; ++i) {
+        const bool down = focused && (GetAsyncKeyState('1' + i) & 0x8000) != 0;
+        if (down && !keyDown[i]) {
+            char why[32];
+            std::snprintf(why, sizeof(why), "weapon key %d", i + 1);
+            Open(why, -1);
+        }
+        keyDown[i] = down;
+    }
+}
+// DpadMenuProbe=2: the gadget menu came up (A held): the game gets the gun in hand's direction.
+void MenuOpened() {
+    if (mode != 2) return;
+    const int slot = HeldSlot(LocalCampaignPlayer());
+    if (slot < 0) { gate::Event("dpad probe: the gadget menu came up, no gun in hand in a d-pad slot: nothing handed"); return; }
+    handedBit = kDirBits[slot];
+    handedAt = GetTickCount();
+    focusrate::padhold::HandToGame(handedBit, kHandMs);
+    InterlockedIncrement(&handed);
+    gate::Event("dpad probe: the gadget menu came up: the game gets d-pad %s (the gun in hand's) for %lu ms", kDirNames[slot], static_cast<unsigned long>(kHandMs));
+}
+void Install(FILE* log, const std::string& ini) {
+    mode = static_cast<int>(GetPrivateProfileIntA("Gadgets", "DpadMenuProbe", 0, ini.c_str()));
+    if (mode < 0 || mode > 2) mode = 0;
+    if (!mode) return;
+    spawns = shop::ArmUiSpawns(log);
+    texts = shop::ArmUiTexts(log);
+    std::fprintf(log, "gadgets: d-pad menu probe %d ([Gadgets] DpadMenuProbe): UI element spawns %s, UI texts %s%s\n", mode, spawns ? "watched" : "NOT hooked",
+                 texts ? "watched" : "NOT hooked", mode == 2 ? ", the gun in hand's direction handed to the game when the gadget menu comes up" : "");
+}
+void WriteDiagnostics(FILE* log) {
+    if (!mode) return;
+    static LONG last = -1;
+    const LONG sum = windows + handed * 3 + spawnLines * 7 + textLines * 11 + iconHits * 13;
+    if (sum == last) return;
+    last = sum;
+    std::fprintf(log, "gadgets d-pad menu probe: windows=%ld handed=%ld spawns=%ld slot_icons=%ld texts=%ld lines=%ld/%ld\n", windows, handed, spawnLines, iconHits,
+                 textLines, sessionLines, kSessionLines);
+}
+}  // namespace dpadprobe
+
 // The gadget menu ([Gadgets] PadGadgets; overlay::DrawGadgetMenu): up while the modifier (A) is
 // held with the left stick at rest for 0.3 s (A also runs: no menu while running), and for 1.5 s
 // after a gadget is pressed on the d-pad, that one lit.
@@ -859,6 +1055,10 @@ void MenuTick(WORD pad, bool play) {
     const bool held = focusrate::padhold::gadgetPad && focusrate::padhold::GadgetModifier(idle);
     if (held && idle) { if (!menuIdleSince) menuIdleSince = now; }
     else menuIdleSince = 0;
+    static bool menuWasUp = false;   // the d-pad menu probe: the menu came up by the held modifier
+    const bool upNow = play && menuIdleSince && now - menuIdleSince >= 300;
+    if (upNow && !menuWasUp) dpadprobe::MenuOpened();
+    menuWasUp = upNow;
     const bool picked = static_cast<LONG>(menuPickedUntil - now) > 0;
     if (!play || !focusrate::padhold::gadgetPad || (!(menuIdleSince && now - menuIdleSince >= 300) && !picked)) return;   // not told: it goes
     coop_gadgets::Menu m{};
@@ -911,6 +1111,7 @@ void TickInner() {
     if (fieldCharge.Advance(dt)) { InterlockedIncrement(&fieldReadyAgain); Line("heal field recharged"); Notice("HEAL FIELD READY"); }
 
     const bool focused = necro::GameWindowFocused();
+    dpadprobe::Tick(focused);
     const bool ready = player && turret::WorldReady() && !turret::CutsceneNow();
     if (ready && focused && !paused) focusrate::padhold::GadgetPlay();   // the d-pad may place gadgets (held A)
     const WORD pad = focusrate::padhold::GadgetPad();
@@ -1014,6 +1215,7 @@ bool Install(FILE* log, const std::string& ini) {
     mineKey = GetPrivateProfileIntA("Gadgets", "StasisMineKey", 103, ini.c_str());
     fieldKey = GetPrivateProfileIntA("Gadgets", "HealFieldKey", 104, ini.c_str());
     bodyWanted = GetPrivateProfileIntA("Gadgets", "Body", 1, ini.c_str()) != 0;
+    dpadprobe::Install(log, ini);
     IniGuid(log, ini, "StasisMineBodyGuid", mineGuid);
     IniGuid(log, ini, "HealFieldBodyGuid", fieldGuid);
     coop_gadgets::MineConfig m;
@@ -1117,6 +1319,7 @@ bool Install(FILE* log, const std::string& ini) {
 
 void WriteDiagnostics(FILE* log) {
     if (!mineWanted && !fieldWanted) return;
+    dpadprobe::WriteDiagnostics(log);
     static LONG last = -1;
     const LONG sum = minePresses + minePlaced + minePickedUp + mineForgotten + mineTriggers + mineStunned + mineSlowed + mineNoEffect + mineReadyAgain + fieldPresses +
                      fieldPlaced + fieldEnded + fieldReadyAgain + healSteps + healApplied + stasisFaults + healFaults + bodyFaults + tickFaults + castFaults + bodyGone +
