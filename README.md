@@ -119,6 +119,31 @@ them while any player lacks the file.
 - **Dementia**, an optional survival mutator with a sanity meter and
   hallucinations.
 
+### Dead Space 3 weapons (optional pack)
+
+Two weapons from Dead Space 3 as real guns, in the place of two Dead Space 2
+variants. They sit in a normal weapon slot and are saved with the game; the normal
+Plasma Cutter, Line Gun and Hand Cannon stay as they are.
+
+- **The Devil Horns** (in place of the Brushed Aluminum Plasma Cutter): Dead Space
+  3's Hand Cannon, with its model, damage, "pew pew" alt fire and its reload with
+  sound. Shots use no ammo.
+- **Bolas Gun** (in place of the Brushed Aluminum Line Gun): the trigger throws a
+  bolas that bounces and goes off on an enemy. Alt fire throws one that sticks,
+  spins, hurts enemies near it and goes off after 3 seconds. It uses Line Gun ammo.
+
+Get them for free at the end of the supply terminal's weapons list, or from the last
+two rows of the debug menu's WEAPONS tab. A Brushed Aluminum Plasma Cutter or Line Gun
+you already own turns into the Dead Space 3 gun too.
+
+The plugin only holds the code for them. The guns themselves are game data, so they are
+not in this repository or the release: they come in a separate pack with an installer
+(`install_ds3_weapons.py`, with `--undo` to put the game's files back) that needs
+Python 3 and 0.1.3.456 or newer. Without the pack nothing changes.
+
+Not in yet: the Bolas Gun's own Dead Space 3 sounds and trail. Co-op with the two guns
+has not been tested; every PC needs the pack.
+
 ### Customisation
 
 - Colours for the RIG, inventory, HUD, stasis, kinesis, visor and the menus.
