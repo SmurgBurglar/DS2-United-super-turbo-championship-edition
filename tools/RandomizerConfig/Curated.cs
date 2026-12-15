@@ -407,14 +407,20 @@ namespace DS2CoopConfig
                 "While your Isaac plays a scripted scene, partner bodies are hidden, so each screen shows one Isaac.")
                 .Under("Names and scenes"));
             add(C(Coop, "CutsceneSpeed", "Mode", 1, 0, 2, "Cutscene fast-forward",
-                "0 off, 1 fast while the key or pad button below is held, 2 every cutscene plays fast. Only cinematics: a button prompt, a QTE or an aiming part plays at normal speed. The whole game runs faster meanwhile, spoken lines too, so they may overlap. In co-op every player in the scene runs it at the same speed, and anybody in it can hold the key."));
-            add(Dec(Coop, "CutsceneSpeed", "Speed", "3", 1.25, 8, "Cutscene fast-forward speed",
-                "How many times as fast (3 = three times)."));
+                "0 off, 1 fast while the key or pad button below is held, 2 every cutscene plays fast. Only cinematics: an aiming part plays at normal speed, and a QTE too unless it passes by itself (below). The whole game runs faster meanwhile, spoken lines too, so they may overlap. In co-op every player in the scene runs it at the same speed, and anybody in it can hold the key."));
+            add(Dec(Coop, "CutsceneSpeed", "Speed", "3", 1.25, 50, "Cutscene fast-forward speed",
+                "How many times as fast (3 = three times, 30 = thirty times). Above about 10x the guard below may hold a slow frame lower."));
             add(Key(Coop, "CutsceneSpeed", "Key", 32, "Cutscene fast-forward key", "Held, it fast-forwards a cutscene (Space by default; Space is also the stomp, so a key still held when the scene ends stomps once).", null));
             add(T(Coop, "CutsceneSpeed", "Pad", "Y", "Cutscene fast-forward pad button",
                 "Held on a controller, it fast-forwards a cutscene: A B X Y LB RB Back Start L3 R3 Up Down Left Right, joined with + for a combination, none for no button."));
             add(B(Coop, "CutsceneSpeed", "AllInScene", 1, "Fast-forward only with everybody in the scene",
                 "Co-op: a cutscene only plays fast while every partner is in it. A partner elsewhere in the level would otherwise see the world around him run faster."));
+            add(B(Coop, "CutsceneSpeed", "AutoQte", 1, "QTEs pass by themselves while fast",
+                "While a cutscene plays fast, a button prompt (QTE) in it passes by itself and the scene keeps its speed. Off: the prompt plays at normal speed and you press it. A struggle or shake-off without a button prompt always plays at normal speed."));
+            add(C(Coop, "CutsceneSpeed", "MaxStepMs", 1000, 0, 5000, "Fast-forward step guard (ms)",
+                "One frame never hands the game more than this many milliseconds of game time (real frame time times the speed). At 60 fps 1000 allows 60x, at 30 fps 30x; a slow frame or a hitch is held lower for that moment. 0 = no guard (100 is the lowest guard). In co-op the slowest machine in the scene sets it."));
+            add(C(Coop, "CutsceneSpeed", "RampMs", 300, 0, 3000, "Fast-forward ramp (ms)",
+                "The speed climbs to its target over this many milliseconds when you start holding (0 = at once). It always drops back to normal at once."));
             add(B(Coop, "Nameplate", "Enabled", 1, "Nameplates",
                 "Partners' and bots' names over their heads on the multiplayer maps. The campaign has none."));
             add(B(Coop, "Marks", "Enabled", 1, "Waypoints on screen",

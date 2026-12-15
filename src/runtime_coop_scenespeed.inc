@@ -18,6 +18,20 @@
 // - Evidence for the next run: every scene that ran fast logs its real time against the
 //   game's own clock ("scene speed: ... game ms / real ms"), so a frame timer that caps the
 //   step (and so the speed) shows as a lower measured factor.
+// - 0.1.3.406 (the user: "8x faster is not enough can it go to 30X+?"): Speed up to 50. At 30x
+//   one 60 fps frame hands the world a 500 ms step, so two guards: MaxStepMs (the step of one
+//   frame, real frame ms times the speed, stays under it; a machine with slow frames holds a
+//   shared scene to what it allows, sent in the packet's former spare byte) and RampMs (the
+//   speed climbs to its target instead of jumping; it still drops to 1 at once). While fast, a
+//   line every real second says what was asked and what the game clock really did
+//   ("scene speed: last second ..."): a frame timer that caps its step shows there.
+// - 0.1.3.453 (the user: "make qte's automatically succeed when fast forwarded"): [CutsceneSpeed]
+//   AutoQte. TestInputEvent::Activate (0x010AECB0, the site runtime_coop_necro.inc also wraps;
+//   hook_site chains the two) notes each prompt; every frame the scene runs fast, an active prompt
+//   bound to the local Isaac gets its press count raised past what it needs, so it passes on its
+//   own on every machine in the scene. A QTE kind with such a prompt no longer drops the scene to
+//   normal speed; one without (a struggle, a shake-off) still does. Each pass is logged
+//   ("scene speed: QTE ... passed").
 namespace scenespeed {
 using coop_scenespeed::Mode;
 Mode mode = coop_scenespeed::kHold;
@@ -26,13 +40,15 @@ int key = VK_SPACE;
 coop_camtools::PadBind pad;
 std::string padText = "Y";
 bool allInScene = true, installed = false, speedOk = false;
+int maxStepMs = coop_scenespeed::kDefaultMaxStepMs, rampMs = coop_scenespeed::kDefaultRampMs;
+bool autoQte = true, qteHooked = false;
 
 constexpr uint32_t kSpeedReadRva = 0x36FA14, kSpeedRva = 0x1AC51F0;
 const unsigned char kSpeedReadBytes[] = {0xF3, 0x0F, 0x10, 0x05, 0xF0, 0x51, 0xEC, 0x01};   // movss xmm0,[0x01EC51F0]
 constexpr DWORD kSendMs = 100, kFreshMs = 400, kAfterSceneMs = 1000, kPausedMs = 300;
 
 // What the partners said last (filed by the token's slot).
-struct PartnerState { DWORD at; uint32_t token, sequence, followsToken; float applied; bool inScene, wants, cinematic; };
+struct PartnerState { DWORD at; uint32_t token, sequence, followsToken; float applied; bool inScene, wants, cinematic; uint8_t cap; };
 PartnerState partners[coop_peers::kMaxPeers]{};
 std::mutex lock;   // packets arrive on the network poll, the decision is made on the game thread
 
@@ -54,7 +70,70 @@ DWORD fastRealMs = 0;
 uint32_t fastSimMs = 0;
 float fastMax = 1.0f;
 bool sceneWasFast = false;
+// The real frame time (QueryPerformanceCounter between two ticks) for the step guard and the ramp.
+LARGE_INTEGER qpcFreq{}, qpcLast{};
+float frameMs = 16.7f, frameAvgMs = 16.7f, localCap = 0.0f;
+// The last second while fast: real ms, game ms, and the speeds asked, for the line once a second.
+DWORD secFrom = 0;
+uint32_t secSimFrom = 0;
+float secAskedMax = 0.0f, secCapMin = 0.0f, secFrameMax = 0.0f;
+volatile LONG secLines = 0, capped = 0;
 volatile LONG writes = 0, restores = 0, takenBack = 0, sent = 0, received = 0, rejected = 0, fastScenes = 0, blockedLines = 0, held = 0, notNormal = 0, pauseLines = 0;
+
+// The prompts (TestInputEvent) activated lately, filled on the game thread by the Activate hook.
+safetyhook::InlineHook qteActivateHook;
+constexpr uint32_t kQteActivateRva = 0xCAECB0, kTestInputVtableRva = 0x1776F7C;
+constexpr uint32_t kQteActive = 0x64, kQteBound = 0x5C, kQteAttributes = 0x0C, kQtePresses = 0x58, kQteNeeds = 0x3C;
+constexpr unsigned kQteSlots = 8;
+constexpr DWORD kQteForgetMs = 120000;
+struct QteSlot { uint32_t at; DWORD since; bool passed; };
+QteSlot qtes[kQteSlots]{};
+volatile LONG qteActivations = 0, qtesPassed = 0, qteLines = 0;
+void __fastcall OnQteActivate(void* self, void*) {
+    qteActivateHook.thiscall<void>(self);
+    InterlockedIncrement(&qteActivations);
+    const uint32_t qte = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self));
+    unsigned slot = kQteSlots;
+    for (unsigned i = 0; i < kQteSlots; ++i) {
+        if (qtes[i].at == qte) { slot = i; break; }
+        if (slot == kQteSlots && !qtes[i].at) slot = i;
+    }
+    if (slot == kQteSlots) {   // all taken: the oldest goes
+        slot = 0;
+        for (unsigned i = 1; i < kQteSlots; ++i) if (qtes[i].since - qtes[slot].since > 0x7FFFFFFFu) slot = i;
+    }
+    const DWORD t = GetTickCount();
+    qtes[slot] = QteSlot{qte, t ? t : 1, false};
+}
+void ForgetQtes() { for (QteSlot& q : qtes) q = QteSlot{}; }
+// An active prompt of the local Isaac's; with pass, it also gets the presses it needs.
+bool PromptActive(uint32_t isaac, DWORD now, bool pass) {
+    bool any = false;
+    for (QteSlot& q : qtes) {
+        if (!q.at) continue;
+        uint32_t vtable = 0, bound = 0, attributes = 0;
+        uint8_t flags = 0;
+        if (now - q.since > kQteForgetMs || !Read(q.at, &vtable, 4) || vtable != base + kTestInputVtableRva || !Read(q.at + kQteActive, &flags, 1) ||
+            !(flags & 1)) {
+            q = QteSlot{};   // over (or freed): forgotten
+            continue;
+        }
+        if (!isaac || !Read(q.at + kQteBound, &bound, 4) || bound != isaac + 0x10) continue;   // another player's prompt
+        any = true;
+        if (!pass) continue;
+        float count = 0.0f, need = 0.0f;
+        if (!Read(q.at + kQteAttributes, &attributes, 4) || !attributes || !Read(attributes + kQteNeeds, &need, 4) || !Read(q.at + kQtePresses, &count, 4)) continue;
+        const float write = coop_scenespeed::QtePresses(count, need);
+        if (write < 0.0f || !WriteBytes(q.at + kQtePresses, &write, 4)) continue;
+        if (!q.passed) {
+            q.passed = true;
+            InterlockedIncrement(&qtesPassed);
+            if (InterlockedIncrement(&qteLines) <= 60)
+                gate::Event("scene speed: QTE %08X passed while fast (it needs %.0f presses, had %.0f)", q.at, need, count);
+        }
+    }
+    return any;
+}
 
 bool Held() {
     if (mode == coop_scenespeed::kAlways) return true;
@@ -122,6 +201,7 @@ void Send(DWORD now, bool inScene, bool cinematic) {
     p.inScene = inScene ? 1 : 0;
     p.wants = localWants ? 1 : 0;
     p.cinematic = cinematic ? 1 : 0;
+    p.cap = coop_scenespeed::EncodeCap(localCap);
     if (SendToPeers(&p, sizeof(p))) InterlockedIncrement(&sent);
     lastSendAt = now;
 }
@@ -138,7 +218,7 @@ bool OnBytes(const void* data, int size, unsigned slot, DWORD now) {
     PartnerState& s = partners[from];
     // the clients are meshed and the host relays too: the same packet can come twice
     if (s.token == p.token && s.at && static_cast<int32_t>(p.sequence - s.sequence) <= 0 && now - s.at < 2000) return true;
-    s = PartnerState{now ? now : 1, p.token, p.sequence, p.followsToken, p.applied, p.inScene != 0, p.wants != 0, p.cinematic != 0};
+    s = PartnerState{now ? now : 1, p.token, p.sequence, p.followsToken, p.applied, p.inScene != 0, p.wants != 0, p.cinematic != 0, p.cap};
     InterlockedIncrement(&received);
     return true;
 }
@@ -149,15 +229,33 @@ void Tick(DWORD now) {
     const bool level = inLevel && LocalCampaignPlayer();
     if (!level) {
         Restore("no level");
+        ForgetQtes();
         localWants = false;
         applied = 1.0f;
         return;
     }
     const bool inScene = cutscene::running;
-    const bool cinematic = scenekind::local == scenekind::kCinematic;
+    const uint32_t isaac = LocalCampaignPlayer();
+    const bool cinematic = coop_scenespeed::FastKind(scenekind::local == scenekind::kCinematic, scenekind::local == scenekind::kQte, autoQte && qteHooked,
+                                                     qteHooked && PromptActive(isaac, now, false));
     localWants = inScene && Held();
     if (localWants) InterlockedIncrement(&held);
     if (inScene) sceneSeenAt = now ? now : 1;
+
+    // the real frame time: the larger of the last frame and a running average, so one hitch counts at once
+    {
+        LARGE_INTEGER t{};
+        if (!qpcFreq.QuadPart) QueryPerformanceFrequency(&qpcFreq);
+        QueryPerformanceCounter(&t);
+        if (qpcLast.QuadPart && qpcFreq.QuadPart) {
+            float ms = static_cast<float>(static_cast<double>(t.QuadPart - qpcLast.QuadPart) * 1000.0 / static_cast<double>(qpcFreq.QuadPart));
+            if (ms > 2000.0f) ms = 2000.0f;   // a load or a breakpoint: not a frame rate
+            frameMs = ms;
+            frameAvgMs += (ms - frameAvgMs) * 0.2f;
+        }
+        qpcLast = t;
+    }
+    localCap = coop_scenespeed::FrameCap(frameMs > frameAvgMs ? frameMs : frameAvgMs, maxStepMs);
 
     // the game clock: a pause stops it, and a paused game goes back to normal speed
     const uint32_t sim = turret::SimMs();
@@ -191,11 +289,18 @@ void Tick(DWORD now) {
                 view[s].inScene = ps.inScene;
                 view[s].followsMe = ps.followsToken && ps.followsToken == peerReadiness.token;
                 view[s].wants = ps.wants;
+                view[s].cap = coop_scenespeed::DecodeCap(ps.cap);
             }
             d = coop_scenespeed::Lead(mode, inScene, cinematic, localWants, view, coop_peers::kMaxPeers, fast, allInScene);
         }
     }
     float want = d.speed;
+    // this machine's own step guard, then the ramp (a follower takes his leader's ramp as it is)
+    const float guarded = coop_scenespeed::UnderCap(want, localCap);
+    if (guarded < want && InterlockedIncrement(&capped) <= 20)
+        gate::Event("scene speed: x%.2f held to x%.2f by MaxStepMs %d (frame %.1f ms, average %.1f ms)", want, guarded, maxStepMs, frameMs, frameAvgMs);
+    want = guarded;
+    if (!following && want > 1.0f) want = coop_scenespeed::Ramp(applied, want, frameMs, rampMs);
     if (paused) want = 1.0f;
 
     // a wish that is held back says why, once per reason and scene
@@ -221,14 +326,31 @@ void Tick(DWORD now) {
         Apply(want, paused ? "the game is paused" : coop_scenespeed::WhyName(d.why));
     }
     applied = touched ? written : 1.0f;
+    // the scene runs fast: the local Isaac's prompts pass by themselves
+    if (autoQte && qteHooked && applied > 1.0f) PromptActive(isaac, now, true);
 
     // the measurement of a scene that ran fast
     if (applied > 1.0f) {
+        // once a real second: what was asked and what the game clock did
+        if (!secFrom) { secFrom = now ? now : 1; secSimFrom = sim; secAskedMax = 0.0f; secCapMin = 0.0f; secFrameMax = 0.0f; }
+        if (applied > secAskedMax) secAskedMax = applied;
+        if (localCap > 0.0f && (secCapMin == 0.0f || localCap < secCapMin)) secCapMin = localCap;
+        if (frameMs > secFrameMax) secFrameMax = frameMs;
+        if (now - secFrom >= 1000) {
+            const DWORD realMs = now - secFrom;
+            const uint32_t simMs = sim - secSimFrom;
+            if (InterlockedIncrement(&secLines) <= 120)
+                gate::Event("scene speed: last second x%.2f asked, x%.2f measured (%lu game ms in %lu real ms), frames %.1f ms average, %.1f ms slowest, step guard x%.1f",
+                            secAskedMax, realMs ? static_cast<double>(simMs) / realMs : 0.0, static_cast<unsigned long>(simMs), static_cast<unsigned long>(realMs),
+                            frameAvgMs, secFrameMax, secCapMin);
+            secFrom = 0;
+        }
         if (!fastRealFrom) { fastRealFrom = now ? now : 1; fastSimFrom = sim; }
         if (applied > fastMax) fastMax = applied;
         sceneWasFast = true;
         // 0.1.3.413: no overlay note any more (the user: "remove the overlay message"); the log keeps the measurement
     } else if (fastRealFrom) {
+        secFrom = 0;
         fastRealMs += now - fastRealFrom;
         fastSimMs += sim - fastSimFrom;
         fastRealFrom = 0;
@@ -260,6 +382,9 @@ void ReadSettings(const std::string& ini) {
     if (!coop_camtools::ParseBind(text, pad)) { coop_camtools::ParseBind("Y", pad); padText = "Y (the ini's value is no button name)"; }
     else padText = text;
     allInScene = GetPrivateProfileIntA("CutsceneSpeed", "AllInScene", 1, f) != 0;
+    maxStepMs = coop_scenespeed::ClampMaxStep(GetPrivateProfileIntA("CutsceneSpeed", "MaxStepMs", coop_scenespeed::kDefaultMaxStepMs, f));
+    rampMs = coop_scenespeed::ClampRamp(GetPrivateProfileIntA("CutsceneSpeed", "RampMs", coop_scenespeed::kDefaultRampMs, f));
+    autoQte = GetPrivateProfileIntA("CutsceneSpeed", "AutoQte", 1, f) != 0;
     if (mode == coop_scenespeed::kOff) Restore("[CutsceneSpeed] Mode=0");
 }
 void Install(FILE* log, const std::string& ini) {
@@ -267,15 +392,22 @@ void Install(FILE* log, const std::string& ini) {
     unsigned char seen[sizeof(kSpeedReadBytes)]{};
     speedOk = Read(base + kSpeedReadRva, seen, sizeof(seen)) && std::memcmp(seen, kSpeedReadBytes, sizeof(kSpeedReadBytes)) == 0;
     installed = true;
-    std::fprintf(log, "scene speed: mode %d (0 off, 1 hold, 2 every cinematic), x%.2f, key %d, pad %s, all in scene %d; speed float %s\n",
-                 static_cast<int>(mode), fast, key, padText.c_str(), allInScene ? 1 : 0,
+    // push esi / mov esi,ecx / test byte [esi+64h],1 / jne / or byte [esi+64h],1 / push edi / push 0204D4D4 (as runtime_coop_necro.inc)
+    static const unsigned char kQte[] = {0x56, 0x8B, 0xF1, 0xF6, 0x46, 0x64, 0x01, 0x75, 0x57, 0x80, 0x4E, 0x64, 0x01, 0x57, 0x68, 0xD4, 0xD4, 0x04, 0x02};
+    qteHooked = hook_site::Install(log, "scene speed TestInputEvent::Activate", base + kQteActivateRva, kQte, sizeof(kQte), reinterpret_cast<void*>(OnQteActivate),
+                                   qteActivateHook);
+    std::fprintf(log, "scene speed: QTEs while fast %s\n", !qteHooked ? "NOT passed (the prompt hook is not in)" : autoQte ? "pass by themselves ([CutsceneSpeed] AutoQte=1)" : "are played ([CutsceneSpeed] AutoQte=0)");
+    std::fprintf(log, "scene speed: mode %d (0 off, 1 hold, 2 every cinematic), x%.2f (up to x%.0f), max step %d ms, ramp %d ms, key %d, pad %s, all in scene %d; speed float %s\n",
+                 static_cast<int>(mode), fast, coop_scenespeed::kMaxFast, maxStepMs, rampMs, key, padText.c_str(), allInScene ? 1 : 0,
                  speedOk ? "ok" : "MISMATCH (no fast-forward: the frame timer is not where it was)");
 }
 void WriteDiagnostics(FILE* log) {
     if (!installed) return;
-    std::fprintf(log, "scene_speed mode=%d x%.2f applied=%.2f touched=%d writes=%ld restores=%ld taken_back=%ld fast_scenes=%ld sent=%ld received=%ld rejected=%ld held_polls=%ld\n",
+    std::fprintf(log, "scene_speed mode=%d x%.2f applied=%.2f touched=%d writes=%ld restores=%ld taken_back=%ld fast_scenes=%ld sent=%ld received=%ld rejected=%ld held_polls=%ld capped=%ld frame_ms=%.1f qte_seen=%ld qte_passed=%ld\n",
                  static_cast<int>(mode), fast, applied, touched ? 1 : 0, InterlockedCompareExchange(&writes, 0, 0), InterlockedCompareExchange(&restores, 0, 0),
                  InterlockedCompareExchange(&takenBack, 0, 0), InterlockedCompareExchange(&fastScenes, 0, 0), InterlockedCompareExchange(&sent, 0, 0),
-                 InterlockedCompareExchange(&received, 0, 0), InterlockedCompareExchange(&rejected, 0, 0), InterlockedCompareExchange(&held, 0, 0));
+                 InterlockedCompareExchange(&received, 0, 0), InterlockedCompareExchange(&rejected, 0, 0), InterlockedCompareExchange(&held, 0, 0),
+                 InterlockedCompareExchange(&capped, 0, 0), frameAvgMs,
+                 InterlockedCompareExchange(&qteActivations, 0, 0), InterlockedCompareExchange(&qtesPassed, 0, 0));
 }
 }  // namespace scenespeed
