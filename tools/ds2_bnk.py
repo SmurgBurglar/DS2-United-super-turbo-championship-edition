@@ -540,6 +540,24 @@ def _put_leaf(appender: _Appender, owner: int, clip: Clip, leaf_id: int = 1) -> 
     return leaf
 
 
+def _put_root(appender: _Appender, owner: int, clip: Clip) -> int:
+    """A one-child node with an empty parameter block, then its leaf, in retail's order. The order
+    matters: the game plays a state only when the root's child lies above it and less than 0x200
+    bytes away (0x013AD730, asked by the state start 0x013ADE20); else it refuses without a word."""
+    root = appender.put(struct.pack("<BBhIII", 0x02, 1, 0, 0, 0, 0))
+    block = appender.put(bytes(8) + bytes([FILLER]) * 8)
+    leaf = _put_leaf(appender, owner, clip)
+    appender.pointer(root + 4, block)
+    appender.pointer(root + 0x0C, leaf)
+    return root
+
+
+def state_plays(bank_data: bytes, root: int) -> bool:
+    """The game's own test of a state's root (0x013AD730)."""
+    kind, children, node_id, _, _, child = struct.unpack_from("<BBhIII", bank_data, root)
+    return kind < 0x24 and 0 < children < 8 and 0 <= node_id < 0x80 and root < child < root + 0x200
+
+
 def add_action(bank_data: bytes, name: str, clip: Clip, rig: Rig, mode: str = "quantized") -> bytes:
     """A copy of the bank with one more action holding `clip`."""
     bank = read_bank(bank_data)
@@ -547,12 +565,7 @@ def add_action(bank_data: bytes, name: str, clip: Clip, rig: Rig, mode: str = "q
         raise BankError("action %r (or its hash) exists already" % name)
     appender = _Appender(bank)
     owner = _put_owner(appender, sdbm(name), clip, rig, mode)
-    leaf = _put_leaf(appender, owner, clip)
-    # root: a one-child node with an empty parameter block, as in retail
-    block = appender.put(bytes(8) + bytes([FILLER]) * 8)
-    root = appender.put(struct.pack("<BBhIII", 0x02, 1, 0, 0, 0, 0))
-    appender.pointer(root + 4, block)
-    appender.pointer(root + 0x0C, leaf)
+    root = _put_root(appender, owner, clip)
     name_bytes = name.encode("ascii") + b"\x00"
     header = appender.put(bytes(8) + bytes([FILLER]) * 8 + name_bytes)
     appender.pointer(header, header + 0x10)
@@ -605,11 +618,7 @@ def new_bank(clips: dict, rig: Rig, mode: str = "quantized", bank_set: int = BAN
     headers, owners = [], []
     for name, clip in clips.items():
         owner = _put_owner(appender, sdbm(name), clip, rig, mode)
-        leaf = _put_leaf(appender, owner, clip)
-        block = appender.put(bytes(8) + bytes([FILLER]) * 8)
-        root = appender.put(struct.pack("<BBhIII", 0x02, 1, 0, 0, 0, 0))
-        appender.pointer(root + 4, block)
-        appender.pointer(root + 0x0C, leaf)
+        root = _put_root(appender, owner, clip)
         action = appender.put(bytes(8) + bytes([FILLER]) * 8 + name.encode("ascii") + b"\x00")
         appender.pointer(action, action + 0x10)
         appender.pointer(action + 4, root)

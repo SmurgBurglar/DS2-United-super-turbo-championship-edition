@@ -79,6 +79,9 @@ __declspec(noinline) bool ReloadPressed(uint32_t player) {
 // sound, which the hands' motion plays. PlayReloadAnim (0x00874470) starts the motion whose id is
 // at player+0x464, set when the gun was taken out, so the id is changed there, when the game knows
 // the motion (Animated::IsValidStateId) and the field holds the Rivet Gun's.
+// 0.1.3.455 (the user: "the devil had no reload still"): the game knew the motion but refused to play it
+// (0x013AD730: the state's child node must lie above its root), and the reload ended a frame later. The
+// stream's bank is written in that order now (tools/ds2_bnk.py); nothing changes here.
 constexpr uint32_t kReloadMotion = 0x464, kRivetReload = 0x3BC21D00, kDs3Reload = 0xC50A2322, kValidStateRva = 0x34D500;
 __declspec(noinline) bool KnowsMotion(uint32_t player, uint32_t id) {
     static const unsigned char kSite[] = {0x8B, 0x89, 0x94, 0x01, 0x00, 0x00, 0x32, 0xC0};   // mov ecx,[ecx+194h] / xor al,al

@@ -134,7 +134,7 @@ void CollectMines(uint32_t me) {
         if (vt != base + mineVtableRva || mineCount >= kMaxMines) return;
         if (IsBolas(o)) {
             static bool told = false;
-            if (!told) { told = true; Line("bolas: %08X is the Bolas Gun's, left out of the mines", o); }
+            if (!told) { told = true; gate::Event("linegun: bolas: %08X is the Bolas Gun's, left out of the mines", o); }
             return;
         }
         float p[3]{};
@@ -275,7 +275,7 @@ void UpdateLife(uint32_t me, DWORD now) {
     // 0.1.3.451: a stuck bolas lasts DS3's 3 s, whatever the Line Gun's Duration says
     static bool bolasFuse = false;
     if (me && specials::Equipped(me) == 2) {
-        if (!bolasFuse) Line("bolas: a stuck one lasts %.1f s", kBolasFuse);
+        if (!bolasFuse) gate::Event("linegun: bolas: a stuck one lasts %.1f s", kBolasFuse);
         bolasFuse = true;
         mineFuse = kBolasFuse;
         return;
@@ -431,9 +431,14 @@ void DamageTick(DWORD now) {
 // game's own gun hit from the player (turret::SendHitRaw, the turret's shots), on the limb nearest
 // the bolas. And when a stuck bolas is gone it has gone off: the same hit, 40, within DS3's 3 m (the
 // user's tick: the blast hurt nobody).
+// 0.1.3.455 (the user: "no visable bola anymore nor does the alt fire seem to do damage"): the log has no
+// stuck bolas at all. The stream's two projectiles kept the Line Gun's parameter ids, which the game
+// skips when another Line Gun has loaded them already, so this gun could fire that one's mine. They
+// have ids of their own now, and every shot says here which projectile it was. The bolas is drawn
+// twice as wide (ends 60 cm out), so it reaches 2 m.
 constexpr DWORD kBolasTickMs = 250, kBolasIdleMs = 1000, kBolasSeenMs = 6000;
 constexpr float kBolasBlastDamage = 40.0f, kBolasBlastReach = 3.0f;
-constexpr float kBolasTickDamage = 10.0f, kBolasReach = 1.7f, kBolasStill = 0.05f, kBodyHeight = 1.8f;
+constexpr float kBolasTickDamage = 10.0f, kBolasReach = 2.0f, kBolasStill = 0.05f, kBodyHeight = 1.8f;
 constexpr unsigned kMaxBolas = 16;
 Mine bolas[kMaxBolas];
 unsigned bolasCount = 0;
@@ -455,7 +460,7 @@ int BolasHit(uint32_t me, uint32_t o, const float (&feet)[3], const Mine& from, 
         alignas(16) float at[4] = {parts[best].at.x, parts[best].at.y, parts[best].at.z, 1.0f}, start[4] = {from.x, from.y, from.z, 1.0f};
         if (coop_turret::Distance(parts[best].at, centre) < 0.05f) start[1] -= 0.1f;   // the push needs a direction
         if (!turret::SendHitRaw(o, me, damage, parts[best].bone, at, start)) return parts[best].zone;
-        if (++bolasFaults == 3) Line("bolas: three hits faulted, back to plain damage");
+        if (++bolasFaults == 3) gate::Event("linegun: bolas: three hits faulted, back to plain damage");
     }
     hits::ApplyDamage(o, damage);
     return -1;
@@ -485,8 +490,43 @@ void BolasHurt(uint32_t me, const Mine* from, unsigned count, float reach, float
         const Victim& v = victims[i];
         const float before = turret::Health(v.o);
         const int zone = BolasHit(me, v.o, v.p, from[v.from], damage);
-        if (++lines <= 30) Line("bolas: %08X (health %.0f) hit for %.0f by %s %.2f m away, %s %d", v.o, before, damage, what, v.d, zone < 0 ? "plain damage" : "zone", zone);
+        if (++lines <= 30) gate::Event("linegun: bolas: %08X (health %.0f) hit for %.0f by %s %.2f m away, %s %d", v.o, before, damage, what, v.d, zone < 0 ? "plain damage" : "zone", zone);
     }
+}
+
+// What the Bolas Gun fires, outside Line's 150 lines: 30 of its own.
+void BolasSay(const char* format, ...) {
+    static LONG lines = 0;
+    if (++lines > 30) return;
+    char buffer[240];
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(buffer, sizeof(buffer), format, args);
+    va_end(args);
+    gate::Event("linegun: bolas: %s", buffer);
+}
+void BolasShots(uint32_t me) {
+    static uint32_t last = 0;
+    static bool told = false;
+    uint32_t ref = 0, fired = 0, spec = 0, fly[4]{};
+    if (specials::Equipped(me) != 2 || !Read(me + bot::kActiveItem, &ref, 4) || ref <= 0x10010) return;
+    if (!told) {
+        told = true;
+        const uint32_t inv = me + bot::kWeaponInventory;
+        uint32_t entries = 0, size = 0, others = 0;
+        if (Read(inv + bot::kInventoryEntries, &entries, 4) && entries && Read(inv + bot::kInventorySize, &size, 4))
+            for (uint32_t i = 0; i < size && i < 8; ++i) {
+                uint32_t item = 0, vt = 0;
+                if (Read(entries + i * bot::kInventoryEntry + 4, &item, 4) && item > 0x10010 && Read(item - 0x10, &vt, 4) &&
+                    vt == base + kLineGunVtableRva && specials::Variant(item - 0x10) != 2) ++others;
+            }
+        BolasSay("the Bolas Gun is in hand, %u other Line Gun(s) carried", others);
+    }
+    if (!Read(ref - 0x10 + kLineGunFired, &fired, 4) || fired == last) return;
+    last = fired;
+    if (fired <= 0x10010) return;
+    if (!Read(fired - 0x10 + kObjectSpec, &spec, 4) || spec < 0x10000 || !Read(spec + kSpecFlyVfx, fly, 16)) return;
+    BolasSay("alt fire sent %08X, %s (flight effect %08X-%08X)", fired - 0x10, IsBolas(fired - 0x10) ? "a bolas" : "NOT a bolas", fly[0], fly[3]);
 }
 
 void BolasTick(DWORD now) {
@@ -496,6 +536,7 @@ void BolasTick(DWORD now) {
     const bool busy = specials::Equipped(me) == 2 || (bolasSeen && now - bolasSeen < kBolasSeenMs);
     if (now - bolasAt < (busy ? kBolasTickMs : kBolasIdleMs)) return;
     bolasAt = now;
+    BolasShots(me);
     Mine seen[kMaxBolas], stuck[kMaxBolas];
     unsigned seenCount = 0, stuckCount = 0;
     EachObject([&](uint32_t o, uint32_t) {
@@ -504,6 +545,9 @@ void BolasTick(DWORD now) {
         float p[3]{};
         if (!ObjectPos(o, p)) return;
         seen[seenCount++] = Mine{o, p[0], p[1], p[2]};
+        bool before = false;
+        for (unsigned i = 0; i < bolasCount; ++i) before = before || bolas[i].object == o;
+        if (!before) BolasSay("%08X in flight at %.1f %.1f %.1f", o, p[0], p[1], p[2]);
         for (unsigned i = 0; i < bolasCount; ++i) {
             if (bolas[i].object != o) continue;
             const float dx = p[0] - bolas[i].x, dy = p[1] - bolas[i].y, dz = p[2] - bolas[i].z;
@@ -524,7 +568,7 @@ void BolasTick(DWORD now) {
     bolasStuckCount = stuckCount;
     if (goneCount) BolasHurt(me, gone, goneCount, kBolasBlastReach, kBolasBlastDamage, "the blast", bolasBlastLines);
     if (!stuckCount) return;
-    if (++bolasStuckLines <= 10) Line("bolas: %u stuck, the first (%08X) at %.1f %.1f %.1f", stuckCount, stuck[0].object, stuck[0].x, stuck[0].y, stuck[0].z);
+    if (++bolasStuckLines <= 10) gate::Event("linegun: bolas: %u stuck, the first (%08X) at %.1f %.1f %.1f", stuckCount, stuck[0].object, stuck[0].x, stuck[0].y, stuck[0].z);
     BolasHurt(me, stuck, stuckCount, kBolasReach, kBolasTickDamage, "a stuck one", bolasLines);
 }
 

@@ -102,6 +102,10 @@ for path in sorted(BANKS.glob("*.bnk")):
             clip = bnk.Clip(clip.frames, clip.layout, clip.mask, clip.bones, clip.extras, clip.step)
             out = bnk.add_action(data, name, clip, rig, mode="raw")
             new_bank = bnk.read_bank(out)
+            alone = bnk.new_bank({name: clip}, rig)
+            for made in (out, alone):   # the game must be willing to play it
+                if not bnk.state_plays(made, bnk.read_bank(made).action(name).root):
+                    failures.append("%s %s: the game would refuse the state" % (path.name, action.name))
             back = bnk.decode_owner(new_bank, new_bank.action(name).leaves[0].owner, rig)
             if any(not same([f32(v) for v in a], b) for a, b in zip(ours, flat(back))):
                 failures.append("%s %s: raw round trip changed samples" % (path.name, action.name))
