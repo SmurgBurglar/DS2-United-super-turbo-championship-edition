@@ -49,6 +49,7 @@ Enabled = 1
 Miasma = 1
 
 [Debug]
+DecompressionProbe = 1
 MarkerStream = frontend\frontend
 MarkerGuid = 58CB6A5A-054D0F28-324E4559-58343632
 
@@ -156,3 +157,6 @@ UIInputDevice = 0
 [Shop]
 CustomFontFile = ""
 FontCycleSeconds = 0
+
+[Menu]
+GrabIconProbe = 1

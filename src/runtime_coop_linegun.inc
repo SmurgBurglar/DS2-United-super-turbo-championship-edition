@@ -413,7 +413,7 @@ void DamageTick(DWORD now) {
 float pullRadius = 6.0f, pullForce = 12.0f, pullDamage = 0.0f;
 bool pull = true;
 float Reach() { return pullRadius * (durationRadius ? radiusScale : 1.0f); }   // 0.1.3.377
-bool vacuumProbe = true;   // 0.1.3.357: [Debug] DecompressionProbe, the vacuum probe below
+bool vacuumProbe = false;   // 0.1.3.357 (off by default since 0.1.3.437): [Debug] DecompressionProbe, the vacuum probe below
 bool vacuum = true;        // 0.1.3.359: [Loadout] LineGunVacuum, the vacuum pull below
 DWORD vacuumMs = 4000;     // 0.1.3.359: [Loadout] LineGunVacuumMs
 bool pullItems = true;     // 0.1.3.363: [Loadout] LineGunPullItems, PullItem below
@@ -519,7 +519,7 @@ void Install(const std::string& ini) {
         Line("mine life: %s (fully upgraded %.0f s); walls %.1f m high%s", durationLife ? "the Duration nodes lengthen it" : "off, 5 s", lifeFull, fieldHeight,
              fieldsOn ? ", three or more mines make a field" : ", walls only (LineGunField=0)");
     }
-    vacuumProbe = GetPrivateProfileIntA("Debug", "DecompressionProbe", 1, ini.c_str()) != 0;   // 0.1.3.357
+    vacuumProbe = GetPrivateProfileIntA("Debug", "DecompressionProbe", 0, ini.c_str()) != 0;   // 0.1.3.357
     vacuum = GetPrivateProfileIntA("Loadout", "LineGunVacuum", 1, ini.c_str()) != 0;   // 0.1.3.359
     pullItems = GetPrivateProfileIntA("Loadout", "LineGunPullItems", 1, ini.c_str()) != 0;   // 0.1.3.363
     {
@@ -560,7 +560,7 @@ void Install(const std::string& ini) {
 // source would run that machine on nothing, so nothing is raised yet: the first caught enemy of
 // each kind logs its component and the component's vtable slots, which is what the trigger needs
 // (what +0x20 reads from the source, so a mine can stand in for the window). Read-only.
-// [Debug] DecompressionProbe (on by default; also the campaign probe in runtime_coop_phasing.inc).
+// [Debug] DecompressionProbe (off by default since 0.1.3.437; also the campaign probe in runtime_coop_phasing.inc).
 constexpr uint32_t kDecompTypeByteRva = 0x1C9001A, kCompMap = 0x44, kCompTable = 0x48, kFlagSet = 0x298;
 uint32_t probedKinds[8]{};
 unsigned probedCount = 0;

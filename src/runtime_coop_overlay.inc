@@ -2165,7 +2165,11 @@ constexpr size_t kSetBytes = 512 * 256 + 256 * 128 + 128 * 64;
 // a chosen set is checked every second (one read-only lock of a 512x256 texture), so a picture
 // the game loads again shows the other set for at most about a second (0.1.3.424); a texture
 // not found is looked for again every 5 s
-constexpr DWORD kCheckMs = 1000, kRetryMs = 5000, kScanMs = 15000;
+// 0.1.3.437: once found, no more searches every 15 s (each read ~860 MB of the game's memory,
+// 0.4-0.9 s on another thread, and the game stuttered with it). A search runs again only when
+// none is known, a known one is gone, at a grab, and once 3 s after each level start.
+constexpr DWORD kCheckMs = 1000, kRetryMs = 5000, kScanMs = 15000, kLevelScanMs = 3000;
+constexpr DWORD kNoScan = 0x40000000;   // "not until asked": about 12 days ahead
 std::vector<uint8_t> sets[2];   // 0 Xbox, 1 PS3
 // 0.1.3.425: per set, the A cell (64x64 at 192,128) showing B, X, Y, up, left, down, right, each
 // its 3 levels of DXT5 blocks row by row (built: the arrows are not on block bounds)
@@ -2173,7 +2177,7 @@ constexpr uint32_t kFaces = 7, kFaceBytes = 64 * 64 + 32 * 32 + 16 * 16;
 std::vector<uint8_t> faceCells[2];
 char tags[2][9]{};
 bool loaded = false, usable = false, keyWas = false, byKey = false;
-bool probeWanted = true;   // [Menu] GrabIconProbe (0.1.3.428 test)
+bool probeWanted = false;   // [Menu] GrabIconProbe (0.1.3.428 test; off by default since 0.1.3.437)
 int key = 122;   // F11
 int wanted = -1, shown = -1;   // set asked for (-1: none yet) and the set the texture holds
 struct Copy { uintptr_t p; int set; int face; };   // face -1: unknown, write it
@@ -2225,7 +2229,7 @@ void Load(const std::string& ini) {
         }
         std::fclose(f);
     }
-    probeWanted = GetPrivateProfileIntA("Menu", "GrabIconProbe", 1, ini.c_str()) != 0;   // 0.1.3.428 test
+    probeWanted = GetPrivateProfileIntA("Menu", "GrabIconProbe", 0, ini.c_str()) != 0;   // 0.1.3.428 test
     usable = !std::strcmp(why, "ok");   // 0.1.3.425: the grab button needs it with the key off too
     loaded = true;
     Say("switch key %d (%s): %s", key, key ? "[Menu] ButtonPromptsKey" : "off", why);
@@ -2631,7 +2635,12 @@ void TickBody(uint32_t device) {
         } else if (copies.empty() && InterlockedIncrement(&failures) <= 5) {
             Say("button texture not found among %d texture objects; trying again in 5 s", checked);
         }
-        nextScan = now + (copies.empty() ? kRetryMs : kScanMs);
+        nextScan = now + (copies.empty() ? kRetryMs : kNoScan);
+    }
+    {
+        static bool wasInLevel = false;
+        if (inLevel && !wasInLevel) nextScan = now + kLevelScanMs;   // a level started: its copies may be new
+        wasInLevel = inLevel;
     }
     if (static_cast<LONG>(now - nextScan) >= 0 && LearnVtable(device) && InterlockedCompareExchange(&scanState, 1, 0) == 0) {
         HANDLE t = CreateThread(nullptr, 0, Collect, nullptr, 0, nullptr);
@@ -2663,7 +2672,8 @@ void TickBody(uint32_t device) {
     InterlockedExchange(&knownCount, static_cast<LONG>(copies.size()));
     if (copies.empty()) {
         shown = -1;
-        if (static_cast<LONG>(now - nextScan) > static_cast<LONG>(kRetryMs)) nextScan = now;
+        if (static_cast<LONG>(now - nextScan) > static_cast<LONG>(kRetryMs) ||
+            static_cast<LONG>(nextScan - now) > static_cast<LONG>(kRetryMs)) nextScan = now + kRetryMs;   // none known: look again soon
         return;
     }
     shown = copies.front().set;
