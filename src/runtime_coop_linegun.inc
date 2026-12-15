@@ -425,18 +425,72 @@ void DamageTick(DWORD now) {
 // (IsBolas) that stays where it was a tick ago is stuck, and every living enemy within reach of its
 // arcs takes damage four times a second, as DS3's does. DS3: 3.75 a tick, here 10 for DS2's
 // healthier enemies (120 over the 3 s). The reach is the 1 m arcs, DS3's 0.4 m cutting radius and
-// some for the body, which counts 1.8 m up from its feet. Same health path and same ownership
-// test as the mine walls above.
+// some for the body, which counts 1.8 m up from its feet. Same ownership test as the mine walls above.
+// 0.1.3.454 (the user: "the stick bola still does nothing"): the 453 log has 20 enemies' ticks landing,
+// but the mine walls' path only lowers the health: no flinch, no limb lost. Now each tick is the
+// game's own gun hit from the player (turret::SendHitRaw, the turret's shots), on the limb nearest
+// the bolas. And when a stuck bolas is gone it has gone off: the same hit, 40, within DS3's 3 m (the
+// user's tick: the blast hurt nobody).
 constexpr DWORD kBolasTickMs = 250, kBolasIdleMs = 1000, kBolasSeenMs = 6000;
+constexpr float kBolasBlastDamage = 40.0f, kBolasBlastReach = 3.0f;
 constexpr float kBolasTickDamage = 10.0f, kBolasReach = 1.7f, kBolasStill = 0.05f, kBodyHeight = 1.8f;
 constexpr unsigned kMaxBolas = 16;
 Mine bolas[kMaxBolas];
 unsigned bolasCount = 0;
 DWORD bolasAt = 0, bolasSeen = 0;
-LONG bolasLines = 0, bolasStuckLines = 0;
+LONG bolasLines = 0, bolasStuckLines = 0, bolasBlastLines = 0, bolasFaults = 0;
+Mine bolasStuck[kMaxBolas];   // the last tick's stuck ones
+unsigned bolasStuckCount = 0;
+
+// The game's hit on the limb of `o` nearest `from`; the health path when its limbs are not known.
+// The zone hit, -1 for the health path.
+int BolasHit(uint32_t me, uint32_t o, const float (&feet)[3], const Mine& from, float damage) {
+    coop_turret::Part parts[turret::kMaxJoints];
+    const turret::V3 centre{from.x, from.y, from.z};
+    const int n = turret::damageReady && bolasFaults < 3 ? turret::Joints(o, turret::V3{feet[0], feet[1], feet[2]}, parts, turret::kMaxJoints) : 0;
+    int best = -1;
+    for (int i = 0; i < n; ++i)
+        if (best < 0 || coop_turret::Distance(parts[i].at, centre) < coop_turret::Distance(parts[best].at, centre)) best = i;
+    if (best >= 0) {
+        alignas(16) float at[4] = {parts[best].at.x, parts[best].at.y, parts[best].at.z, 1.0f}, start[4] = {from.x, from.y, from.z, 1.0f};
+        if (coop_turret::Distance(parts[best].at, centre) < 0.05f) start[1] -= 0.1f;   // the push needs a direction
+        if (!turret::SendHitRaw(o, me, damage, parts[best].bone, at, start)) return parts[best].zone;
+        if (++bolasFaults == 3) Line("bolas: three hits faulted, back to plain damage");
+    }
+    hits::ApplyDamage(o, damage);
+    return -1;
+}
+// Every living enemy of ours within `reach` of one of these, once.
+void BolasHurt(uint32_t me, const Mine* from, unsigned count, float reach, float damage, const char* what, LONG& lines) {
+    struct Victim { uint32_t o; float p[3]; unsigned from; float d; };
+    Victim victims[32];
+    unsigned n = 0;
+    EachObject([&](uint32_t o, uint32_t vt) {
+        if (n >= 32 || bot_sense::KindOf(vt) == coop_bot::EnemyKind::Unknown || IsPlayerOrNecroEntity(o) || phantom::Is(o)) return;
+        for (unsigned i = 0; i < n; ++i) if (victims[i].o == o) return;
+        uint32_t proxy = 0;
+        if (Read(o + bot_sense::kEntityReflectable + hits::kReflectableProxy, &proxy, 4) && proxy && !hits::Authoritative(proxy)) return;
+        float p[3]{};
+        if (!ObjectPos(o, p) || !(turret::Health(o) > 0.0f)) return;
+        for (unsigned i = 0; i < count; ++i) {
+            const float dx = p[0] - from[i].x, dz = p[2] - from[i].z, up = from[i].y - p[1];
+            const float dy = up < 0.0f ? up : up > kBodyHeight ? up - kBodyHeight : 0.0f;
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 > reach * reach) continue;
+            victims[n++] = Victim{o, {p[0], p[1], p[2]}, i, std::sqrt(d2)};
+            return;
+        }
+    });
+    for (unsigned i = 0; i < n; ++i) {   // after the walk: a hit may change the list
+        const Victim& v = victims[i];
+        const float before = turret::Health(v.o);
+        const int zone = BolasHit(me, v.o, v.p, from[v.from], damage);
+        if (++lines <= 30) Line("bolas: %08X (health %.0f) hit for %.0f by %s %.2f m away, %s %d", v.o, before, damage, what, v.d, zone < 0 ? "plain damage" : "zone", zone);
+    }
+}
 
 void BolasTick(DWORD now) {
-    if (!specials::available || !inLevel) { bolasCount = 0; return; }
+    if (!specials::available || !inLevel) { bolasCount = bolasStuckCount = 0; return; }
     const uint32_t me = LocalCampaignPlayer();
     if (!me) return;
     const bool busy = specials::Equipped(me) == 2 || (bolasSeen && now - bolasSeen < kBolasSeenMs);
@@ -459,24 +513,19 @@ void BolasTick(DWORD now) {
     std::memcpy(bolas, seen, sizeof(seen));
     bolasCount = seenCount;
     if (seenCount) bolasSeen = now ? now : 1;
+    Mine gone[kMaxBolas];
+    unsigned goneCount = 0;
+    for (unsigned i = 0; i < bolasStuckCount; ++i) {
+        bool there = false;
+        for (unsigned k = 0; k < seenCount; ++k) there = there || seen[k].object == bolasStuck[i].object;
+        if (!there) gone[goneCount++] = bolasStuck[i];
+    }
+    std::memcpy(bolasStuck, stuck, sizeof(stuck));
+    bolasStuckCount = stuckCount;
+    if (goneCount) BolasHurt(me, gone, goneCount, kBolasBlastReach, kBolasBlastDamage, "the blast", bolasBlastLines);
     if (!stuckCount) return;
     if (++bolasStuckLines <= 10) Line("bolas: %u stuck, the first (%08X) at %.1f %.1f %.1f", stuckCount, stuck[0].object, stuck[0].x, stuck[0].y, stuck[0].z);
-    EachObject([&](uint32_t o, uint32_t vt) {
-        if (bot_sense::KindOf(vt) == coop_bot::EnemyKind::Unknown || IsPlayerOrNecroEntity(o) || phantom::Is(o)) return;
-        uint32_t proxy = 0;
-        if (Read(o + bot_sense::kEntityReflectable + hits::kReflectableProxy, &proxy, 4) && proxy && !hits::Authoritative(proxy)) return;
-        float p[3]{};
-        if (!ObjectPos(o, p)) return;
-        for (unsigned i = 0; i < stuckCount; ++i) {
-            const float dx = p[0] - stuck[i].x, dz = p[2] - stuck[i].z, up = stuck[i].y - p[1];
-            const float dy = up < 0.0f ? up : up > kBodyHeight ? up - kBodyHeight : 0.0f;
-            const float d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 > kBolasReach * kBolasReach) continue;
-            hits::ApplyDamage(o, kBolasTickDamage);   // once a tick, however many bolas reach it
-            if (++bolasLines <= 20) Line("bolas: %08X took %.0f from a stuck one %.2f m away", o, kBolasTickDamage, std::sqrt(d2));
-            return;
-        }
-    });
+    BolasHurt(me, stuck, stuckCount, kBolasReach, kBolasTickDamage, "a stuck one", bolasLines);
 }
 
 // --- the pull (0.1.3.347, the user: "special final linegun node upgrade makes it's mines pull
