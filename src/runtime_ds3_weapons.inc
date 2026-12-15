@@ -140,6 +140,7 @@ bool Rebound(uint32_t player, V3& origin, coop_marks::Camera& cam) {
     }
     return true;
 }
+LONG shotLines=0;
 void Resolve(uint32_t player, uint32_t now, int weapon, coop_marks::Camera camera, View& trace) {
     trace={};
     trace.slot=weapon;
@@ -175,6 +176,23 @@ void Resolve(uint32_t player, uint32_t now, int weapon, coop_marks::Camera camer
         trace.points[trace.count++] = at;
         origin = at;
     }
+    // 0.1.3.439 (the user: it does not seem to fire): a shot with no enemy in reach still shows,
+    // at the first surface along the aim (40 m at most).
+    const V3 start{feet.x,feet.y+1.25f,feet.z};
+    if (!trace.count) {
+        const V3 dir{camera.axis[2][0],camera.axis[2][1],camera.axis[2][2]};
+        float fraction = 1;
+        uint32_t obstacle = 0;
+        V3 normal{};
+        const V3 end = Add(start,Scale(dir,40));
+        if (!turret::Cast(start,end,player,fraction,obstacle,&normal) || !(fraction > 0 && fraction <= 1)) fraction = 1;
+        const V3 at = Add(start,Scale(dir,40*fraction));
+        turret::ShotEffects(coop_turret::Part{at,10,-1,true}, 0, start);
+        trace.points[trace.count++] = at;
+    }
+    if (InterlockedIncrement(&shotLines) <= 20)
+        gate::Event("DS3 shot: %s from %.1f %.1f %.1f, %d point(s), first %.1f %.1f %.1f, enemy %08X", weapon == 2 ? "Bolas Gun" : "Devil Horns",
+                    start.x, start.y, start.z, trace.count, trace.points[0].x, trace.points[0].y, trace.points[0].z, hit[0]);
 }
 
 // Requests only carry the aim. Resolve from the matching ghost, with host
@@ -199,7 +217,7 @@ void Remote(uint32_t now,bool active) {
             continue;
         }
         const auto ghost=GhostForMachine(i);
-        if (!ghost || nameplate::Dead(ghost) || Equipped(ghost)!=int(p.slot)) continue;
+        if (p.slot!=2 || !ghost || nameplate::Dead(ghost) || Equipped(ghost)!=int(p.slot)) continue;   // 0.1.3.439: the Bolas Gun only
         auto& timer=timers[i];
         timer.slot=int(p.slot);
         V3 origin;
@@ -239,6 +257,7 @@ void Tick(uint32_t player, uint32_t sim, bool play, bool world) {
         return;
     }
     state.slot=Equipped(player);
+    if (state.slot==1) state.slot=0;   // 0.1.3.439: the Devil Horns fire as the Hand Cannon (the game's own shot)
     if (view.slot!=state.slot) view.count=0;
     view.slot=state.slot;
     coop_marks::Camera camera{};

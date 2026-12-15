@@ -7,6 +7,8 @@
 // first, so the live buttons are read once per frame (coop::padFrame), like the Rivet Gun.
 // 0.1.3.436: aimed alt fire too (the plasma head turn / line gun mine): blanked, and a
 // press fires the DS3 shot. Alt fire without aim is the stomp and stays the game's.
+// 0.1.3.439: only the Bolas Gun. The Devil Horns' stream now carries the Hand Cannon's gun
+// definition (DS3-extracted/ds3_devil_hand.py), so the game fires it as a Hand Cannon.
 namespace specials {
 volatile LONG padBlanked = 0;
 void PadTick() {
@@ -15,7 +17,7 @@ void PadTick() {
     static bool prevFire = false, prevAlt = false, blank = false, blankAlt = false;
     const uint32_t me = LocalCampaignPlayer();
     uint32_t controller = ~0u, dm = 0;
-    if (!available || !me || !Equipped(me) || !Read(me + 0x41C, &controller, 4) || controller >= 16 ||
+    if (!available || !me || Equipped(me) != 2 || !Read(me + 0x41C, &controller, 4) || controller >= 16 ||
         !Read(base + bot::kDeviceManagerRva, &dm, 4) || !dm) {
         prevFire = prevAlt = blank = blankAlt = false;
         return;

@@ -61,7 +61,7 @@ void Slow(uint32_t,const StasisFn&,uint32_t){++slowed;}
 }
 namespace nameplate { bool Dead(uint32_t){return false;} }
 namespace guidfix { bool IsGhostEntity(uint32_t){return false;} }
-namespace gate { void Event(const char*){} }
+namespace gate { void Event(const char*,...){} }
 bool inLevel=true, network=false, host=true;
 uint32_t base=0;
 unsigned machineIndex=0;
@@ -183,6 +183,14 @@ int main(int argc,char** argv){
     assert(Receive(&req,sizeof(req),3,77,false,now));
     Remote(9000,true);
     assert(turret::hits==1 && sent==1);
+    // 0.1.3.439: the Devil Horns fire as the game's Hand Cannon; a DS3 request for it is ignored
+    // even while that player holds it.
+    turret::slot=1;
+    req.sequence=4; req.slot=1;
+    assert(Receive(&req,sizeof(req),3,77,false,now));
+    Remote(20000,true);
+    assert(turret::hits==1 && sent==1);
+    turret::slot=2;
 
     // A client accepts results only from the host endpoint.
     host=false;
