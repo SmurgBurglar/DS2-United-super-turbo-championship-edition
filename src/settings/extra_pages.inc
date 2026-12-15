@@ -153,10 +153,10 @@ constexpr MarkerPack kMarkerPacks[] = {
 // (MarkerPatch's own clamps).
 struct MarkerKey { const char* section; const char* key; const char* label; int fallback, lo, hi, step; };
 constexpr MarkerKey kMarkerKeys[] = {
-    {"DLC", "EnableHazardPack", "Hazard Pack (Hazard, Triage, Shockpoint)", 0, 0, 1, 0},
-    {"DLC", "EnableMartialLawPack", "Martial Law Pack (EarthGov, Bloody)", 0, 0, 1, 0},
-    {"DLC", "EnableSupernovaPack", "Supernova Pack (Forged, Heavy Duty, Agility)", 0, 0, 1, 0},
-    {"DLC", "EnableSeveredDLC", "Severed (Patrol Suit, Seeker Rifle)", 0, 0, 1, 0},
+    {"DLC", "EnableHazardPack", "Hazard Pack", 0, 0, 1, 0},
+    {"DLC", "EnableMartialLawPack", "Martial Law Pack", 0, 0, 1, 0},
+    {"DLC", "EnableSupernovaPack", "Supernova Pack", 0, 0, 1, 0},
+    {"DLC", "EnableSeveredDLC", "Severed Pack", 0, 0, 1, 0},
     {"DLC", "EnableHackerDLC", "Hacker Suit and Contact Beam", 0, 0, 1, 0},
     {"DLC", "EnableZealotDLC", "Zealot Suit and Force Gun", 0, 0, 1, 0},
     {"DLC", "EnableRivetGunDLC", "Rivet Gun", 0, 0, 1, 0},
@@ -183,9 +183,9 @@ volatile LONG markerChanges = 0;
 // LineGunFieldHeight is kept in tenths of a metre here.
 struct LineGunOption { const char* label; const char* key; unsigned fallback, lo, hi, step; int kind; };   // kind 0 on/off, 1 seconds, 2 tenths of a metre
 constexpr LineGunOption kLineGunOptions[] = {
-    {"Duration Nodes Lengthen Mine Life", "LineGunDurationLife", 1, 0, 1, 0, 0},
+    {"Duration Nodes Extend Mines", "LineGunDurationLife", 1, 0, 1, 0, 0},
     {"Mine Life Fully Upgraded", "LineGunMineLifeFull", 15, 5, 120, 5, 1},
-    {"Three or More Mines Make a Field", "LineGunField", 1, 0, 1, 0, 0},
+    {"3+ Mines Make a Field", "LineGunField", 1, 0, 1, 0, 0},
     {"Damage Wall Height", "LineGunFieldHeight", 15, 0, 50, 5, 2},
 };
 constexpr int kLineGunCount = static_cast<int>(sizeof(kLineGunOptions) / sizeof(kLineGunOptions[0]));
@@ -596,7 +596,7 @@ void FillItems(Page page) {
     case Page::Dlc:
         Add(Kind::SuitStats, 0, "DLC Suits Share Engineer Stats");
         for (int i = 0; i < coop_suit_stats::kDlcCount; ++i) Add(Kind::Dlc, i, coop_suit_stats::kDlc[i].name);
-        Add(Kind::Link, static_cast<int>(Page::MarkerDlc), "MarkerPatch DLC and Bonus Items");
+        Add(Kind::Link, static_cast<int>(Page::MarkerDlc), "MarkerPatch DLC and Bonuses");
         Add(Kind::Back, static_cast<int>(Page::Dlc), "Back");
         break;
     case Page::Gameplay:   // 0.1.3.399 (the user's layout, 12.12.: "////gameplay")
@@ -616,12 +616,12 @@ void FillItems(Page page) {
     case Page::MarkerGeneral:   // 0.1.3.391: MarkerPatch.ini [General]
         ReadMarkerPatch();
         for (int i = kMarkerDlcRows; i < kMarkerKeyCount; ++i) Add(Kind::MarkerDlc, i, kMarkerKeys[i].label);
-        Add(Kind::Back, static_cast<int>(Page::MarkerGeneral), "Back (saved: used from the next game start)");
+        Add(Kind::Back, static_cast<int>(Page::MarkerGeneral), "Back (applies at next start)");
         break;
     case Page::MarkerDlc:   // 0.1.3.391: MarkerPatch.ini [DLC], read again each time the page fills
         ReadMarkerPatch();
         for (int i = 0; i < kMarkerDlcRows; ++i) Add(Kind::MarkerDlc, i, kMarkerKeys[i].label);
-        Add(Kind::Back, static_cast<int>(Page::MarkerDlc), "Back (saved: used from the next game start)");
+        Add(Kind::Back, static_cast<int>(Page::MarkerDlc), "Back (applies at next start)");
         break;
     case Page::Curses:
         ReadChances();
@@ -646,34 +646,34 @@ void FillItems(Page page) {
         Add(Kind::Link, static_cast<int>(Page::Schematics), "Schematics and Bench");
         Add(Kind::Link, static_cast<int>(Page::Multiplier), "Multiplier");
         Add(Kind::Link, static_cast<int>(Page::Behaviour), "Behaviour");
-        Add(Kind::Back, static_cast<int>(Page::Randomizer), "Back (saved: used from the next loading screen)");
+        Add(Kind::Back, static_cast<int>(Page::Randomizer), "Back (applies at next load)");
         break;
     case Page::Necromorphs:
         ReadEnemies();
         for (int i = 0; i < kWeightCount; ++i) Add(Kind::Weight, i, kWeightFamilies[i].label);
-        Add(Kind::Back, static_cast<int>(Page::Necromorphs), "Back (saved: used from the next loading screen)");
+        Add(Kind::Back, static_cast<int>(Page::Necromorphs), "Back (applies at next load)");
         break;
     case Page::ReplaceChance:
         ReadRandomizer();
         ReadEnemies();
         for (int i = 0; i < kWeightCount; ++i) Add(Kind::SourceChance, i, kWeightFamilies[i].label);
-        Add(Kind::Back, static_cast<int>(Page::ReplaceChance), "Back (saved: used from the next loading screen)");
+        Add(Kind::Back, static_cast<int>(Page::ReplaceChance), "Back (applies at next load)");
         break;
     case Page::SourceScale:
         ReadEnemies();
         for (int i = 0; i < kWeightCount; ++i) Add(Kind::SourceScale, i, kWeightFamilies[i].label);
-        Add(Kind::Back, static_cast<int>(Page::SourceScale), "Back (saved: used from the next loading screen)");
+        Add(Kind::Back, static_cast<int>(Page::SourceScale), "Back (applies at next load)");
         break;
     case Page::Bots:
         ReadBots();
         for (int i = 0; i < kBotFirstPage; ++i) Add(Kind::Bot, i, kBotOptions[i].label);
         Add(Kind::Link, static_cast<int>(Page::BotsMore), "More Bot Settings");
-        Add(Kind::Back, static_cast<int>(Page::Bots), "Back (saved: now or at the next loading screen)");
+        Add(Kind::Back, static_cast<int>(Page::Bots), "Back (now or at next load)");
         break;
     case Page::BotsMore:
         ReadBots();
         for (int i = kBotFirstPage; i < kBotCount; ++i) Add(Kind::Bot, i, kBotOptions[i].label);
-        Add(Kind::Back, static_cast<int>(Page::BotsMore), "Back (saved: now or at the next loading screen)");
+        Add(Kind::Back, static_cast<int>(Page::BotsMore), "Back (now or at next load)");
         break;
     case Page::Schematics:
         ReadRandomizer();
@@ -681,8 +681,8 @@ void FillItems(Page page) {
         for (int i = 0; i < 4; ++i) Add(Kind::PartSwitch, i, kPartSwitches[i].label);
         Add(Kind::PartSeed, 0, "Schematic Seed");
         for (int i = 4; i < kPartSwitchCount; ++i) Add(Kind::PartSwitch, i, kPartSwitches[i].label);
-        Add(Kind::PartSeed, 1, "Bench Seed (keep it for a whole run)");
-        Add(Kind::Back, static_cast<int>(Page::Schematics), "Back (saved: switches and bench seed at restart)");
+        Add(Kind::PartSeed, 1, "Bench Seed");
+        Add(Kind::Back, static_cast<int>(Page::Schematics), "Back (applies at restart)");
         break;
     case Page::Multiplier:
         ReadRandomizer();
@@ -691,12 +691,12 @@ void FillItems(Page page) {
         Add(Kind::RandomSwitch, kRandomizeCopies, kRandomizer[kRandomizeCopies].label);
         Add(Kind::RandomSwitch, kExtraSpawns, kRandomizer[kExtraSpawns].label);
         for (int i = 0; i < kCountCount; ++i) Add(Kind::Count, i, kCountFamilies[i].label);
-        Add(Kind::Back, static_cast<int>(Page::Multiplier), "Back (saved: used from the next loading screen)");
+        Add(Kind::Back, static_cast<int>(Page::Multiplier), "Back (applies at next load)");
         break;
     case Page::Behaviour:
         ReadEnemies();
         for (int i = 0; i < kBehaviourCount; ++i) Add(Kind::Behaviour, i, kBehaviour[i].label);
-        Add(Kind::Back, static_cast<int>(Page::Behaviour), "Back (saved: used from the next loading screen)");
+        Add(Kind::Back, static_cast<int>(Page::Behaviour), "Back (applies at next load)");
         break;
     default:
         break;
@@ -711,6 +711,11 @@ void FillItems(Page page) {
     while (itemCount < kExtraSlots && (itemCount < window || itemCount % window)) Add(Kind::Blank, 0, "");
 }
 
+// 0.1.3.460 (the user, 15.12., Deck screenshots: "100% of its chance" and "100% (weight 0: off)" run
+// into the next row): the value column holds about 12 characters (it wraps at about 15, and the
+// selected row's arrows sit closer), labels about 30. Values say the short form: "100%" for a
+// source scale, "Off (100%)" for a weight-0 curse or buff, "Default 100%", "Main seed"; the long
+// Back labels name only when their page's changes apply.
 const char* ItemText(int slot) {
     if (slot < 0 || slot >= itemCount) return "";
     const Item& item = items[slot];
@@ -733,7 +738,7 @@ const char* ItemText(int slot) {
         coop_browser_menu::Value(*sv, browser::MenuBuild(), out, size);
         return out;
     }
-    case Kind::GameMore: return "Open the full list";
+    case Kind::GameMore: return "Open";
     case Kind::GameCode: return "Open";
     case Kind::Link: return "Open";
     case Kind::Back: return "Return";
@@ -741,23 +746,23 @@ const char* ItemText(int slot) {
     case Kind::LineGun: {
         const auto& o = kLineGunOptions[item.arg];
         const unsigned v = lineGunValues[item.arg];
-        if (o.kind == 0) return item.arg == 0 && v && lineGunRestart ? "On (from the next start)" : kOnOff[v ? 1 : 0];
+        if (o.kind == 0) return item.arg == 0 && v && lineGunRestart ? "On (restart)" : kOnOff[v ? 1 : 0];
         if (o.kind == 1) std::snprintf(out, size, "%u s", v);
         else std::snprintf(out, size, "%u.%u m", v / 10, v % 10);
         return out;
     }
     case Kind::MarkerDlc:
-        if (item.arg == kMarkerAchievements && markerVr) return "Off (DS2PCVR keeps it off)";
-        if (!markerFound) return "No MarkerPatch.ini";
+        if (item.arg == kMarkerAchievements && markerVr) return "Off (VR)";
+        if (!markerFound) return "No ini file";
         if (kMarkerKeys[item.arg].step == 0) return kOnOff[markerOn[item.arg] ? 1 : 0];
         std::snprintf(out, size, "%d", markerOn[item.arg]);
         return out;
     case Kind::SuitStats: return kOnOff[suitstats::enabled ? 1 : 0];
     case Kind::Curse:
-        std::snprintf(out, size, curseWeight[item.arg] ? "%u%%" : "%u%%  (weight 0: off)", curseChance[item.arg]);
+        std::snprintf(out, size, curseWeight[item.arg] ? "%u%%" : "Off (%u%%)", curseChance[item.arg]);
         return out;
     case Kind::Buff:
-        std::snprintf(out, size, buffWeight[item.arg] ? "%u%%" : "%u%%  (weight 0: off)", buffChance[item.arg]);
+        std::snprintf(out, size, buffWeight[item.arg] ? "%u%%" : "Off (%u%%)", buffChance[item.arg]);
         return out;
     case Kind::RandomSwitch: return kOnOff[randomizerValues[item.arg] ? 1 : 0];
     case Kind::RandomPercent:
@@ -768,13 +773,14 @@ const char* ItemText(int slot) {
         else std::snprintf(out, size, "%u", randomizerValues[0]);
         return out;
     case Kind::Weight:   // in percent of normal: 100 = normal, 0 = never
-        std::snprintf(out, size, std::strcmp(kWeightFamilies[item.arg].key, "Brute") ? "%u%%" : "%u%%  (not used in this build)", weightValues[item.arg]);
+        if (!std::strcmp(kWeightFamilies[item.arg].key, "Brute")) return "Not used";   // not used in this build
+        std::snprintf(out, size, "%u%%", weightValues[item.arg]);
         return out;
     case Kind::Count:
         std::snprintf(out, size, "%u", countValues[item.arg]);
         return out;
     case Kind::SourceChance:
-        if (sourceChanceValues[item.arg] < 0) std::snprintf(out, size, "Default (%u%%)", randomizerValues[2]);
+        if (sourceChanceValues[item.arg] < 0) std::snprintf(out, size, "Default %u%%", randomizerValues[2]);
         else std::snprintf(out, size, "%d%%", sourceChanceValues[item.arg]);
         return out;
     case Kind::PartSwitch: return kOnOff[partSwitchValues[item.arg] ? 1 : 0];
@@ -785,11 +791,11 @@ const char* ItemText(int slot) {
         return out;
     }
     case Kind::PartSeed:
-        if (partSeedValues[item.arg] < 0) std::snprintf(out, size, "Main seed (%u)", randomizerValues[0]);
+        if (partSeedValues[item.arg] < 0) std::snprintf(out, size, "%s", "Main seed");
         else std::snprintf(out, size, "%lld", partSeedValues[item.arg]);
         return out;
     case Kind::SourceScale:   // in percent of the family's chance: 100 = as it is, 0 = never
-        std::snprintf(out, size, "%u%% of its chance", sourceScaleValues[item.arg]);
+        std::snprintf(out, size, "%u%%", sourceScaleValues[item.arg]);
         return out;
     case Kind::Behaviour: {
         const auto& o = kBehaviour[item.arg];

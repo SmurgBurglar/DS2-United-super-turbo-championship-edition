@@ -313,6 +313,45 @@ void RestoreControlsRows(void* screen) {
     if (extraScreen == reinterpret_cast<uintptr_t>(screen)) extraScreen = 0;
 }
 
+// 0.1.3.460 (the user, 15.12., Deck screenshots: on every full Extra page the seventh row is greyed
+// out with no value): the Extra page's first slots are the Controls rows the game built, and
+// SetSlotRow replaces only their label, value, cycle, action and value text. Everything else in
+// the row stayed the game's: slot 6 is the game's Aim Assist row, which the game greys out (on the
+// Deck), and its state came along. While the Extra page shows, slots 0-6 get the rest of their
+// bytes from slot 8 (kControlsRows), a row the game's builder never writes (Controls' added row,
+// or an empty one), which the Extra page shows normally. Slot 7 (Change Controls) keeps its own
+// bytes: the game holds it by address (see kControlsClips). The game's rows themselves are kept
+// at rows + kExtraSlots and come back whole (RestoreControlsRows).
+constexpr int kGameStateSlots = 7;
+void ClearGameRowState(RowList& list) {
+    const Row& clean = list.rows[kControlsRows];
+    for (int i = 0; i < kGameStateSlots; ++i) {
+        std::memcpy(list.rows[i].beforeAction, clean.beforeAction, sizeof(clean.beforeAction));
+        std::memcpy(list.rows[i].beforeText, clean.beforeText, sizeof(clean.beforeText));
+    }
+    static bool logged = false;
+    if (logged || !settingsLog) return;
+    logged = true;
+    // Which bytes of the game's own rows differ from a plain row: the greyed state is among them.
+    for (int i = 0; i < kGameStateSlots; ++i) {
+        const auto* game = reinterpret_cast<const uint8_t*>(list.rows + kExtraSlots + i);
+        const auto* plain = reinterpret_cast<const uint8_t*>(&clean);
+        char diff[256]{};
+        size_t used = 0;
+        int count = 0;
+        for (size_t at = offsetof(Row, beforeAction); at < sizeof(Row); ++at) {
+            if (at >= offsetof(Row, action) && at < offsetof(Row, beforeText)) continue;
+            if (at >= offsetof(Row, text)) break;
+            if (game[at] == plain[at]) continue;
+            ++count;
+            if (used + 12 < sizeof(diff))
+                used += std::snprintf(diff + used, sizeof(diff) - used, " %02X:%02X>%02X", static_cast<unsigned>(at), game[at], plain[at]);
+        }
+        std::fprintf(settingsLog, "native settings: Extra: game row %d state cleared (%d bytes differ:%s)\n", i, count, count ? diff : " none");
+    }
+    std::fflush(settingsLog);
+}
+
 void ShowControlsPageRows(void* screen) {
     if (VisibleSlots(reinterpret_cast<uintptr_t>(screen)) != kControlsRows) return;
     if (!extraWanted.load()) {
@@ -331,6 +370,7 @@ void ShowControlsPageRows(void* screen) {
         if (list.count != controlsOwnRows || list.navigationCount != controlsOwnRows) return;
         std::memmove(list.rows + kExtraSlots, list.rows, controlsOwnRows * sizeof(Row));
     }
+    ClearGameRowState(list);   // 0.1.3.460
     if (extraFresh.exchange(false)) extraPage = Page::Main;
     FillItems(extraPage);
     for (int i = 0; i < kExtraSlots; ++i) SetSlotRow(list.rows[i], i);
