@@ -2,7 +2,7 @@
 #include "viewport.h"
 
 namespace gamemode::native { bool SettingsMenuExpanded(); bool SettingsArchivesReady(); }
-namespace grab_prompt { extern bool enabled; }
+namespace grab_prompt { extern bool enabled; extern int buttons; }   // buttons: [Gameplay] GrabPromptButtons (0.1.3.461, the Gameplay page's QTE Buttons)
 namespace suitstats { extern std::atomic<bool> enabled; }   // runtime_coop_suitstats.inc: [Suits] DlcLikeEngineering (the DLC page's top row)   // runtime_grab_prompt.inc: [Gameplay] GrabPrompt (the Extra page's Random QTEs)
 
 // 0.1.3.407: the server browser's way into the Online Games page (runtime_coop_browser.inc, included later)

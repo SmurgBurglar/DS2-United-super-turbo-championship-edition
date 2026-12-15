@@ -601,6 +601,7 @@ void FillItems(Page page) {
         break;
     case Page::Gameplay:   // 0.1.3.399 (the user's layout, 12.12.: "////gameplay")
         Add(Kind::Setting, RandomQte, kOptions[RandomQte].label);
+        Add(Kind::Setting, QteButtons, kOptions[QteButtons].label);   // 0.1.3.461: buttons in a row
         Add(Kind::Setting, RivetShotgun, kOptions[RivetShotgun].label);
         Add(Kind::Setting, DetonatorMines, kOptions[DetonatorMines].label);
         Add(Kind::Locked, 0, "Line Gun Laser Mines");   // "disabled in menu until finished"

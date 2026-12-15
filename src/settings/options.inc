@@ -6,7 +6,8 @@
 
 // 0.1.3.387: the Extra page's switches: Random QTEs (the grab prompt), the Rivet Gun's shotgun
 // alt fire and the Detonator's proximity-mine alt fire (extra_pages.inc).
-enum Setting { QuickTurn, QuickTurnButton, PromptDevice, MasterVolume, RandomQte, RivetShotgun, DetonatorMines, SettingCount };
+// 0.1.3.461: QTE Buttons, how many buttons a grab asks for in a row ([Gameplay] GrabPromptButtons, 1-5).
+enum Setting { QuickTurn, QuickTurnButton, PromptDevice, MasterVolume, RandomQte, RivetShotgun, DetonatorMines, QteButtons, SettingCount };
 
 const char* const kDevices[] = {"Automatic", "Keyboard / Mouse", "Controller"};
 constexpr int kVolumeStep = 5;
@@ -25,7 +26,8 @@ constexpr Option kOptions[] = {
     {"Master Volume", "Audio", "MasterVolume", 100, 100},
     {"Random QTEs", "Gameplay", "GrabPrompt", 1, 1},
     {"Rivet Gun Shotgun", "Loadout", "RivetShotgun", 1, 1},
-    {"Detonator Proximity Mines", "Loadout", "DetonatorProximityMines", 1, 1}
+    {"Detonator Proximity Mines", "Loadout", "DetonatorProximityMines", 1, 1},
+    {"QTE Buttons", "Gameplay", "GrabPromptButtons", grab_sequence::kDefaultButtons, grab_sequence::kMaxButtons}
 };
 static_assert(std::size(kOptions) == SettingCount);
 const char* const kOnOff[] = {"Off", "On"};
@@ -53,7 +55,7 @@ settings_ini::Watch unitedWatch;
 int values[SettingCount]{};
 std::atomic<int> promptDevice{0};
 bool promptHookReady = false;
-char volumeText[16]{};
+char volumeText[16]{}, qteButtonsText[8]{};
 FILE* settingsLog = nullptr;
 
 // 0.1.3.399 (the user, 12.12.: the Rivet Gun and Detonator switches "work but causes a moment of
@@ -83,6 +85,7 @@ void ApplySetting(int setting) {
     else if (setting == RandomQte) grab_prompt::enabled = values[setting] != 0;
     else if (setting == RivetShotgun) rivetShotgunOn.store(values[setting] != 0, std::memory_order_relaxed);
     else if (setting == DetonatorMines) detonatorMinesOn.store(values[setting] != 0, std::memory_order_relaxed);
+    else if (setting == QteButtons) grab_prompt::buttons = grab_sequence::ClampButtons(values[setting]);   // the next grab
 }
 
 const char* SettingText(int setting) {
@@ -93,6 +96,9 @@ const char* SettingText(int setting) {
         std::snprintf(volumeText, sizeof(volumeText), "%02d", values[setting]);
         return volumeText;
     case PromptDevice: return promptHookReady ? kDevices[values[setting]] : "Unavailable";
+    case QteButtons:
+        std::snprintf(qteButtonsText, sizeof(qteButtonsText), "%d", values[setting]);
+        return qteButtonsText;
     default: return kOnOff[values[setting] ? 1 : 0];
     }
 }
@@ -106,6 +112,8 @@ void ChangeSetting(int setting, void* descriptor, int direction) {
     int next;
     if (setting == MasterVolume)
         next = std::clamp(old + (left ? -kVolumeStep : kVolumeStep), 0, option.maximum);   // a slider: stops at the ends
+    else if (setting == QteButtons)
+        next = old <= 1 && left ? option.maximum : (old >= option.maximum && !left ? 1 : old + (left ? -1 : 1));   // 1..5, round
     else
         next = (old + (left ? option.maximum : 1)) % (option.maximum + 1);
     if (next == old) return;
@@ -151,7 +159,7 @@ void ReadOptions() {
         const auto value = static_cast<int>(GetPrivateProfileIntA(option.section, option.key, option.fallback, unitedPath.c_str()));
         if (i == QuickTurn) values[i] = static_cast<int>(settings_quick_turn::ReadMode(value));
         else if (i == QuickTurnButton) values[i] = static_cast<int>(settings_quick_turn::ReadTrigger(value));
-        else values[i] = std::clamp(value, 0, option.maximum);
+        else values[i] = std::clamp(value, i == QteButtons ? 1 : 0, option.maximum);
     }
     for (int i = 0; i < SettingCount; ++i)
         if (i != MasterVolume && i != QuickTurnButton) ApplySetting(i);   // QuickTurn applies both

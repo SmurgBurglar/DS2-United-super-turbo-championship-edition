@@ -43,12 +43,27 @@
 // input is a miss. A on a controller is the game's own button, as before. Needs
 // randomizer\ds2coop_buttons.bin and the texture found; otherwise the shown (shakeoff) button,
 // as before, and the log says why.
+//
+// 0.1.3.461 (the user, 15.12.: "make a qte that requires pressing 3 correct buttons in a
+// sequence"): a grab asks for [Gameplay] GrabPromptButtons buttons (3; 1 = the single button as
+// before) one after another, each shown on the game's own grab icon in turn (grab_sequence.h: never
+// the same button twice in a row, so the icon changes after each right press). Each button has
+// GrabPromptMs from the moment it shows; a wrong button or no press at any of them is the same miss
+// as before (GrabFailDamage, then he is free). A on a controller stays the game's own shakeoff
+// button. Without the button texture (or GrabPromptRandom=0) the icon cannot change, so the prompt
+// stays the single press of the game's own button. While the cutscene fast-forward runs the scene
+// fast (scenespeed::applied above 1) the prompt passes by itself, like the scene QTEs in 0.1.3.453.
+// Co-op: as before, only the machine whose Isaac is held runs it; the game's own grab carries the
+// release, and the health loss goes through the engine's health path. The Extra page's Gameplay
+// page has a QTE Buttons row (1-5), applied at once. Log: "grab prompt: ... button 2 of 3".
+namespace scenespeed { extern float applied; }   // runtime_coop_scenespeed.inc (included later)
 namespace grab_prompt {
 
 bool enabled = true, randomButton = true;
+int buttons = grab_sequence::kDefaultButtons;   // [Gameplay] GrabPromptButtons, 1..5
 DWORD windowMs = 1500;
 float failShare = 0.6f;
-volatile LONG prompts = 0, passes = 0, wrongs = 0, timeouts = 0, endedEarly = 0, damageFaults = 0;
+volatile LONG prompts = 0, passes = 0, wrongs = 0, timeouts = 0, endedEarly = 0, damageFaults = 0, steps = 0, fastPasses = 0;
 
 struct XPad { DWORD packet; WORD buttons; BYTE lt, rt; SHORT lx, ly, rx, ry; };
 using XGetState = DWORD(WINAPI*)(DWORD, XPad*);
@@ -90,14 +105,31 @@ unsigned Inputs(bool& padConnected) {
     return down;
 }
 
+// The picture for a slot (buttonswap: 0 A = the icon's own, 1-3 B/X/Y, 4-7 W/A/S/D arrows).
+int FaceFor(bool pad, bool random, int slot) { return !random ? 0 : pad ? slot : 4 + slot; }
+const char* ButtonName(bool pad, bool random, int slot) { return !random ? "the game's own" : pad ? kPadNames[slot] : kKeyNames[slot]; }
+// "B, X, A" for the log
+void SequenceText(char* out, size_t size, bool pad, bool random, const int* slots, int count) {
+    out[0] = 0;
+    for (int i = 0; i < count; ++i) {
+        if (i) strcat_s(out, size, ", ");
+        strcat_s(out, size, ButtonName(pad, random, slots[i]));
+    }
+}
+
 struct Struggle {
     uint32_t pac = 0, defender = 0;
-    int slot = 0, face = 0;     // face: the picture asked for (buttonswap: 0 A, 1-3 B/X/Y, 4-7 W/A/S/D arrows)
-    bool random = false;        // slot's button is the one to press (else the game's shakeoff input)
-    unsigned held = 0;          // inputs already down when the prompt appeared: they need a fresh press
+    int slot = 0, face = 0;     // the step's button and picture (FaceFor)
+    bool random = false;        // the buttons come from the texture (else the game's shakeoff input, once)
+    int count = 1, step = 0;    // 0.1.3.461: buttons in the sequence and the one asked for now
+    int slots[grab_sequence::kMaxButtons]{};
+    unsigned held = 0;          // inputs already down when the step began: they need a fresh press
     unsigned wrongInputs = 0;   // 0.1.3.426: what was pressed instead (bits as Inputs; 0x100 the game's shakeoff)
-    DWORD start = 0, wrongAt = 0;
+    unsigned ignore = 0;        // 0.1.3.461: pad A read late after the game's shakeoff passed a step (until ignoreUntil)
+    DWORD start = 0, stepStart = 0, wrongAt = 0, ignoreUntil = 0;
     bool resolved = false, freed = false, pad = false, shakeWas = false;
+    // A on a controller, or no texture: the game's own shakeoff input is the button
+    bool Own() const { return !random || (pad && slot == 0); }
 };
 LONG probes = 0;
 uint32_t probedPac = 0;
@@ -116,7 +148,14 @@ Struggle st;
 // began, so the icon showed A through the grab-in and the pick only from the struggle on - a
 // player who pressed the A seen first missed, and the miss put A back at once. Now the button is
 // picked and painted at the grab's first update and the struggle uses that pick.
-struct Pick { uint32_t pac = 0; int slot = 0, face = 0; bool pad = false, random = false; };
+struct Pick { uint32_t pac = 0; int slot = 0, face = 0; bool pad = false, random = false; int count = 1; int slots[grab_sequence::kMaxButtons]{}; };
+// 0.1.3.461: the whole sequence is picked at once (the texture found: GrabPromptButtons buttons,
+// else the single press of the game's own button)
+void PickSequence(DWORD now, uint32_t pac, bool pad, bool& random, int& count, int* slots) {
+    random = randomButton && overlay::buttonswap::Found();
+    count = random ? grab_sequence::ClampButtons(buttons) : 1;
+    grab_sequence::Pick((now * 2654435761u) ^ pac, count, slots);
+}
 Pick pick;
 
 void Fail(const char* why, DWORD now) {
@@ -162,15 +201,16 @@ bool Handle(void* self, void (*original)(void*)) {
         bool padConnected = false;
         pick = Pick{};
         pick.pac = pac;
-        pick.slot = static_cast<int>(((now * 2654435761u) >> 13) & 3u);
         Inputs(padConnected);
         const int device = native_settings::promptDevice.load(std::memory_order_relaxed);
         pick.pad = device == 2 || (device == 0 && padConnected);
-        pick.random = randomButton && overlay::buttonswap::Found() && !(pick.pad && pick.slot == 0);
-        pick.face = !pick.random ? 0 : pick.pad ? pick.slot : 4 + pick.slot;
+        PickSequence(now, pac, pick.pad, pick.random, pick.count, pick.slots);
+        pick.slot = pick.slots[0];
+        pick.face = FaceFor(pick.pad, pick.random, pick.slot);
         if (pick.face) overlay::buttonswap::AskFace(pick.face);
-        gate::Event("grab prompt: grab starts (stage %d): the button is %s, painted now", stage,
-                    pick.random ? (pick.pad ? kPadNames[pick.slot] : kKeyNames[pick.slot]) : "the game's own");
+        char seq[96];
+        SequenceText(seq, sizeof(seq), pick.pad, pick.random, pick.slots, pick.count);
+        gate::Event("grab prompt: grab starts (stage %d): %d button%s: %s; the first painted now", stage, pick.count, pick.count == 1 ? "" : "s", seq);
     }
     if (pick.pac == pac && pick.face && stage < bot::kPacStruggle) overlay::buttonswap::AskFace(pick.face);   // held through the grab-in
     if (stage != probedStage) {
@@ -199,58 +239,96 @@ bool Handle(void* self, void (*original)(void*)) {
         bool padConnected = false;
         st = Struggle{};
         st.pac = pac;
-        st.start = now;
+        st.start = st.stepStart = now;
         st.defender = Read(pac + bot::kPacDefender, &defenderRef, 4) && defenderRef > 0x10010 ? defenderRef - 0x10 : 0;
-        st.slot = static_cast<int>(((now * 2654435761u) >> 13) & 3u);
         st.held = Inputs(padConnected);
         const int device = native_settings::promptDevice.load(std::memory_order_relaxed);
         st.pad = device == 2 || (device == 0 && padConnected);
         const bool picked = pick.pac == pac;   // chosen and painted at the grab's start (0.1.3.429)
-        if (picked) { st.slot = pick.slot; st.pad = pick.pad; }
+        if (picked) {
+            st.pad = pick.pad;
+            st.random = pick.random;
+            st.count = pick.count;
+            for (int i = 0; i < pick.count; ++i) st.slots[i] = pick.slots[i];
+        } else PickSequence(now, pac, st.pad, st.random, st.count, st.slots);
+        st.slot = st.slots[0];
         Read(pac + bot::kPacThreshold, &threshold, 4);
         st.shakeWas = Shakeoff(pac) == 1;
         InterlockedIncrement(&prompts);
         const bool shown = randomButton && overlay::buttonswap::Found();
-        st.random = picked ? pick.random : shown && !(st.pad && st.slot == 0);   // A on a controller: the game's own button
-        st.face = !st.random ? 0 : st.pad ? st.slot : 4 + st.slot;
+        st.face = FaceFor(st.pad, st.random, st.slot);   // A on a controller: the game's own picture and button
         if (st.face) overlay::buttonswap::AskFace(st.face);
-        if (st.random)
-            gate::Event("grab prompt: grabbed (coordinator %08X, Isaac %08X): press %s once within %u ms; %s, shown on the game's icon", pac, st.defender,
-                        st.pad ? kPadNames[st.slot] : kKeyNames[st.slot], windowMs, st.pad ? "controller" : "keyboard");
-        else
+        if (st.random) {
+            char seq[96];
+            SequenceText(seq, sizeof(seq), st.pad, st.random, st.slots, st.count);
+            gate::Event("grab prompt: grabbed (coordinator %08X, Isaac %08X): press %s in turn, each once within %u ms; %s, shown on the game's icon", pac, st.defender,
+                        seq, windowMs, st.pad ? "controller" : "keyboard");
+        } else
             gate::Event("grab prompt: grabbed (coordinator %08X, Isaac %08X, game break at %.1f): press the game's shown (shakeoff) button once within %u ms; %s%s%s",
                         pac, st.defender, threshold, windowMs, st.pad ? "controller" : "keyboard", probeUntil ? "; effect probe on" : "",
                         !randomButton ? "" : shown ? " (random pick: A)" : " (random button: the button texture is not found yet or ds2coop_buttons.bin is missing)");
     }
+    if (!st.resolved && scenespeed::applied > 1.0f) {
+        // 0.1.3.461: the cutscene fast-forward runs the scene fast: the prompt passes by itself
+        st.resolved = st.freed = true;
+        InterlockedIncrement(&passes);
+        InterlockedIncrement(&fastPasses);
+        gate::Event("grab prompt: passed by itself at button %d of %d: the scene runs fast (x%.2f)", st.step + 1, st.count, scenespeed::applied);
+    }
     if (!st.resolved) {
         bool padConnected = false;
         const unsigned down = Inputs(padConnected);
-        const unsigned fresh = down & ~st.held;
+        unsigned fresh = down & ~st.held;
         st.held &= down;   // a button let go counts again on its next press
+        if (st.ignore) {
+            if (static_cast<LONG>(now - st.ignoreUntil) >= 0) st.ignore = 0;
+            else { fresh &= ~st.ignore; st.held |= down & st.ignore; }
+        }
         const int shake = Shakeoff(pac);
         const bool shakeFresh = shake == 1 && !st.shakeWas;
         st.shakeWas = shake == 1;
-        const unsigned need = !st.random ? 0u : st.pad ? 1u << st.slot : 0x10u << st.slot;
-        if (st.random) {
-            if (st.face) overlay::buttonswap::AskFace(st.face);   // still asked for (dropped after 3 s unasked)
-            if (((fresh & ~need) || shakeFresh) && !st.wrongAt) { st.wrongAt = now; st.wrongInputs = (fresh & ~need) | (shakeFresh ? 0x100u : 0u); }
-        } else if (fresh && !st.wrongAt) { st.wrongAt = now; st.wrongInputs = fresh; }
-        if (st.random ? (fresh & need) != 0 : shakeFresh) {
+        const bool own = st.Own();
+        const unsigned need = own ? 0u : st.pad ? 1u << st.slot : 0x10u << st.slot;
+        if (st.face) overlay::buttonswap::AskFace(st.face);   // still asked for (dropped after 3 s unasked)
+        // with the game's own button any other input is a miss unless its shakeoff follows within
+        // 100 ms (the game may read the press a frame after XInput)
+        const unsigned wrongNow = own ? fresh : (fresh & ~need) | (shakeFresh ? 0x100u : 0u);
+        if (wrongNow && !st.wrongAt) { st.wrongAt = now; st.wrongInputs = wrongNow; }
+        const bool right = own ? shakeFresh : (fresh & need) != 0;
+        const auto outcome = grab_sequence::Judge(right, st.wrongAt ? static_cast<int64_t>(now - st.wrongAt) : -1, now - st.stepStart, windowMs, st.step, st.count);
+        if (outcome == grab_sequence::Outcome::Next) {
+            InterlockedIncrement(&steps);
+            gate::Event("grab prompt: button %d of %d (%s) right after %.2f s; next %s", st.step + 1, st.count, ButtonName(st.pad, st.random, st.slot),
+                        (now - st.stepStart) / 1000.0f, ButtonName(st.pad, st.random, st.slots[st.step + 1]));
+            st.ignore = own && st.pad ? 1u : 0u;   // pad A, if XInput shows it a frame after the game's shakeoff
+            st.ignoreUntil = now + 150;
+            ++st.step;
+            st.slot = st.slots[st.step];
+            st.face = FaceFor(st.pad, st.random, st.slot);
+            overlay::buttonswap::AskFace(st.face);   // 0 = the icon's own picture (A)
+            st.held = down;
+            st.stepStart = now;
+            st.wrongAt = 0;
+            st.wrongInputs = 0;
+        } else if (outcome == grab_sequence::Outcome::Passed) {
             st.resolved = st.freed = true;
             InterlockedIncrement(&passes);
-            gate::Event("grab prompt: passed in %.2f s", (now - st.start) / 1000.0f);
-        } else if (st.wrongAt && now - st.wrongAt >= 100) {
+            gate::Event("grab prompt: passed in %.2f s (%d button%s)", (now - st.start) / 1000.0f, st.count, st.count == 1 ? "" : "s");
+        } else if (outcome == grab_sequence::Outcome::Wrong) {
             st.resolved = st.freed = true;
             InterlockedIncrement(&wrongs);
-            char why[96] = "wrong button:";
+            char why[128];
+            std::snprintf(why, sizeof(why), "wrong button at %d of %d (%s asked):", st.step + 1, st.count, ButtonName(st.pad, st.random, st.slot));
             for (int b = 0; b < 4; ++b) if (st.wrongInputs & (1u << b)) { strcat_s(why, " pad "); strcat_s(why, kPadNames[b]); }
             for (int k = 0; k < 4; ++k) if (st.wrongInputs & (0x10u << k)) { strcat_s(why, " key "); strcat_s(why, kKeyNames[k]); }
             if (st.wrongInputs & 0x100u) strcat_s(why, " the game's shakeoff input");
             Fail(why, now);
-        } else if (now - st.start >= windowMs) {
+        } else if (outcome == grab_sequence::Outcome::TimedOut) {
             st.resolved = st.freed = true;
             InterlockedIncrement(&timeouts);
-            Fail("no press in time", now);
+            char why[64];
+            std::snprintf(why, sizeof(why), "no press in time at button %d of %d", st.step + 1, st.count);
+            Fail(why, now);
         }
     }
     float threshold = 0.0f;
@@ -297,6 +375,9 @@ void Load(const std::string& ini, FILE* log) {
     const int pct = GetPrivateProfileIntA("Gameplay", "GrabFailDamage", 60, ini.c_str());
     failShare = (pct < 0 ? 0 : (pct > 100 ? 100 : pct)) / 100.0f;
     randomButton = GetPrivateProfileIntA("Gameplay", "GrabPromptRandom", 1, ini.c_str()) != 0;
+    buttons = grab_sequence::ClampButtons(GetPrivateProfileIntA("Gameplay", "GrabPromptButtons", grab_sequence::kDefaultButtons, ini.c_str()));
+    if (enabled) std::fprintf(log, "grab prompt: %d button%s in a row ([Gameplay] GrabPromptButtons; with the button texture, else the game's own button once)\n", buttons,
+                              buttons == 1 ? "" : "s");
     if (enabled) std::fprintf(log, "grab prompt: random button %s\n", randomButton ? "on (A/B/X/Y or W/A/S/D on the game's icon, once the button texture is found)" : "off ([Gameplay] GrabPromptRandom=0)");
     if (enabled && !buffs::fxprobe::Arm(log)) std::fprintf(log, "grab prompt: the effect probe could not be hooked (the icon's effect will not be logged)\n");
     // 0.1.3.383: and the UI element spawns, where the icon most likely is ("fx probe ... UI ..."
@@ -307,8 +388,8 @@ void Load(const std::string& ini, FILE* log) {
 }
 
 void WriteDiagnostics(FILE* log) {
-    std::fprintf(log, "grab_prompt prompts=%ld passed=%ld wrong=%ld timeouts=%ld ended_early=%ld damage_faults=%ld\n", prompts, passes, wrongs, timeouts, endedEarly,
-                 damageFaults);
+    std::fprintf(log, "grab_prompt buttons=%d prompts=%ld passed=%ld wrong=%ld timeouts=%ld ended_early=%ld damage_faults=%ld steps=%ld passed_fast=%ld\n", buttons,
+                 prompts, passes, wrongs, timeouts, endedEarly, damageFaults, steps, fastPasses);
 }
 
 }  // namespace grab_prompt

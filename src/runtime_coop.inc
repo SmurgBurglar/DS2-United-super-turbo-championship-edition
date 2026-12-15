@@ -66,6 +66,7 @@
 #include "coop_buff_air.h"     // [Buffs] AirTimer: a buff on the vacuum air counter (runtime_coop_buffs.inc)
 #include "coop_stats_sync.h"
 #include "coop_camfade.h"     // [Coop] FadeBlockingPlayers (runtime_coop_bot.inc)
+#include "grab_sequence.h"    // 0.1.3.461: the grab prompt's button sequence (runtime_grab_prompt.inc)
 #include "semiconductors.h"   // [Semiconductors] an enemy's loot can pay credits instead of going into the inventory (runtime_coop_semis.inc)
 #include <algorithm>
 #include <memory>

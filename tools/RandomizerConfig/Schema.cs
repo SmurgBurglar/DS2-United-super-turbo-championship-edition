@@ -587,8 +587,10 @@ namespace DS2CoopConfig
                 "Infectors go for corpses instead of you: they keep infecting human bodies lying within 40 m and making Necromorphs, and only attack you once no corpse is left. The bodies of dead Necromorphs do not count. Off: Infectors behave normally."));
             list.Add(B(Curated.Speed, "Gameplay", "GrabPrompt", 1, "Grabs: press the shown button",
                 "When an enemy grabs you, press the button the game's own grab icon shows, once, in time to break free. Any other face button (or W/A/S/D) or no press costs a share of your maximum health. Off: mash use as in the game."));
+            list.Add(I(Curated.Speed, "Gameplay", "GrabPromptButtons", 3, 1, 5, "Grabs: buttons in a row",
+                "How many buttons a grab asks for, one after another on the game's grab icon (1 = a single button). A wrong button or no press at any of them is a miss."));
             list.Add(I(Curated.Speed, "Gameplay", "GrabPromptMs", 1500, 300, 10000, "Grabs: time to press (ms)",
-                "How long you have to press the shown button."));
+                "How long you have to press each shown button."));
             list.Add(I(Curated.Speed, "Gameplay", "GrabFailDamage", 60, 0, 100, "Grabs: damage for a miss (% of max health)",
                 "60 = two missed prompts kill even from full health."));
             foreach (var mode in SpeedModes)
