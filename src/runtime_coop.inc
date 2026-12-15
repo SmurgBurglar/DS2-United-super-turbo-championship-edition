@@ -4239,7 +4239,7 @@ void Poll() {
         regen::ReadSettings(ini);
         bot::ReloadSettings(ini);
         scenespeed::ReadSettings(ini);   // [CutsceneSpeed]
-        buffs::lineLasers::ReloadMineSettings(ini);   // 0.1.3.391: [Loadout] LineGunMineLifeFull, LineGunField, LineGunFieldHeight
+        buffs::lineLasers::ReloadMineSettings(ini);   // 0.1.3.391: [Loadout] LineGunMineLifeHalf/Full, LineGunField, LineGunFieldHeight
         shop::ReadUpgradeNotices(ini);   // 0.1.3.464: [Shop] UpgradeNotices
         bot::SetNoDamageToHumans(GetPrivateProfileIntA("Bot", "NoDamageToHumans", 1, ini.c_str()) != 0 && cutscene::damageHooked);
         gate::Event("live settings: reloaded controls, HUD, markers, voice playback, Ubermorph rules and the bots' plain settings");

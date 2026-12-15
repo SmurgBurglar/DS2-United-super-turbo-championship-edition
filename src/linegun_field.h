@@ -15,15 +15,18 @@ constexpr float kGameFuse = 5.0f;     // the gun's Duration before any node (s)
 constexpr float kGameFuseFull = 2.5f; // fully upgraded
 
 // How long a mine lasts for the gun's Duration (the game shortens it per node: 5 s -> 2.5 s).
-// No node: the game's 5 s; fully upgraded: fullLife; in between in step with the nodes. A Duration
-// that moves the other way (above 5 s) counts the same, as 0.1.3.377's reach does; one past the
-// game's own range (another mod) carries on, at most twice as far.
-inline float LifeSeconds(float duration, float fullLife) {
-    if (!std::isfinite(fullLife) || fullLife < kGameFuse) fullLife = kGameFuse;
+// The user (13.12.): "make it 5 8 12" - 5 s with no node, halfLife half upgraded, fullLife fully
+// upgraded, in a straight line between those. A Duration that moves the other way (above 5 s)
+// counts the same, as 0.1.3.377's reach does; one past the game's own range (another mod) carries
+// on at the second half's rate, at most twice as far as fully upgraded.
+inline float LifeSeconds(float duration, float halfLife, float fullLife) {
+    if (!std::isfinite(halfLife) || halfLife < kGameFuse) halfLife = kGameFuse;
+    if (!std::isfinite(fullLife) || fullLife < halfLife) fullLife = halfLife;
     if (!std::isfinite(duration)) return kGameFuse;
-    float f = std::fabs(kGameFuse - duration) / (kGameFuse - kGameFuseFull);
+    float f = std::fabs(kGameFuse - duration) / (kGameFuse - kGameFuseFull);   // 0 no node, 1 fully upgraded
     if (f > 2.0f) f = 2.0f;
-    return kGameFuse + f * (fullLife - kGameFuse);
+    if (f <= 0.5f) return kGameFuse + f * 2.0f * (halfLife - kGameFuse);
+    return halfLife + (f - 0.5f) * 2.0f * (fullLife - halfLife);
 }
 
 struct Wall { P3 a, b; };     // from mine a to mine b, from their base up by the height

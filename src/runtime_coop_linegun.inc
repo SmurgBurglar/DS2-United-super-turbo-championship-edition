@@ -260,12 +260,13 @@ void UpdateRadiusScale(uint32_t me) {
 // --- 0.1.3.390 (the user: "the duration nodes make the mines last longer") ---
 // Both fuse copies load mineFuse (this DLL's float) instead of the 5 s constant now, and UpdateLife
 // sets it from the gun's Duration while Isaac holds the Line Gun, so every mine he lays lasts
-// linegun_field::LifeSeconds: 5 s with no node, LineGunMineLifeFull seconds fully upgraded. Works
-// with or without the bench Special. [Loadout] LineGunDurationLife (1; 0 = the 0.1.3.377 fixed 5 s)
-// and LineGunMineLifeFull (15, 5-120). The reach of 0.1.3.377 still grows with the same nodes
+// linegun_field::LifeSeconds: 5 s with no node, LineGunMineLifeHalf (8) half upgraded,
+// LineGunMineLifeFull (12) fully upgraded (0.1.3.467, the user: "make it 5 8 12"; was 5 to 15).
+// Works with or without the bench Special. [Loadout] LineGunDurationLife (1; 0 = the 0.1.3.377
+// fixed 5 s), the two lives 5-120. The reach of 0.1.3.377 still grows with the same nodes
 // while LineGunDurationRadius is on. Log: "linegun: mine life".
 bool durationLife = true;
-float lifeFull = 15.0f;
+float lifeHalf = 8.0f, lifeFull = 12.0f;
 float mineFuse = 5.0f;   // read by the game's own fuse copies once PatchFuse ran
 constexpr float kBolasFuse = 3.0f;
 DWORD lifeAt = 0;
@@ -288,14 +289,14 @@ void UpdateLife(uint32_t me, DWORD now) {
     if (!Read(me + bot::kActiveItem, &ref, 4) || ref <= 0x10010 || !Read(ref - 0x10 + kGunDuration, &duration, 4) ||
         !std::isfinite(duration) || duration < 0.1f || duration > 30.0f)
         return;
-    const float life = linegun_field::LifeSeconds(duration, lifeFull);
+    const float life = linegun_field::LifeSeconds(duration, lifeHalf, lifeFull);
     if (std::fabs(life - mineFuse) > 0.01f) {
         mineFuse = life;
-        Line("mine life: the gun's Duration is %.2f s -> every mine laid lasts %.1f s (fully upgraded %.0f s)", duration, life, lifeFull);
+        Line("mine life: the gun's Duration is %.2f s -> every mine laid lasts %.1f s (half %.0f s, fully upgraded %.0f s)", duration, life, lifeHalf, lifeFull);
     }
 }
 // The 0.1.3.339 arm hold (runtime_detonator_mines.inc: no trigger for 10 s after a mine stands)
-// grows with the fuse for a Line Gun mine, by the same factor (fully upgraded at 15 s: 30 s), so
+// grows with the fuse for a Line Gun mine, by the same factor (8 s: 16 s, 12 s: 24 s), so
 // the fuse and the hold keep the order they had and the longer life is not cut short by either.
 DWORD ArmHoldMs(uint32_t mine, DWORD hold) {
     if (!durationLife || !fusePatched || !mineVtableRva || !(mineFuse > 5.0f) || !mine) return hold;
@@ -740,8 +741,22 @@ bool PullDue(uint32_t e, DWORD now) {
     return false;
 }
 
+// 0.1.3.467: [Loadout] LineGunMineLifeHalf (8) and LineGunMineLifeFull (12), 5-120 s each; a full life
+// under the half counts as the half.
+void ReadLives(const std::string& ini) {
+    auto life = [&](const char* key, const char* def, float fallback) {
+        char text[32] = "";
+        GetPrivateProfileStringA("Loadout", key, def, text, sizeof(text), ini.c_str());
+        const float v = static_cast<float>(std::atof(text));
+        return std::isfinite(v) && v >= 5.0f ? (v > 120.0f ? 120.0f : v) : (std::isfinite(v) && v > 0.0f ? 5.0f : fallback);
+    };
+    lifeHalf = life("LineGunMineLifeHalf", "8", 8.0f);
+    lifeFull = life("LineGunMineLifeFull", "12", 12.0f);
+    if (lifeFull < lifeHalf) lifeFull = lifeHalf;
+}
+
 // 0.1.3.391: DS2United.ini saved while the game runs (the Extra page's Line Gun Mines rows, the
-// configurator or an editor). LineGunMineLifeFull, LineGunField and LineGunFieldHeight apply to
+// configurator or an editor). LineGunMineLifeHalf/Full, LineGunField and LineGunFieldHeight apply to
 // the next beams and fuses at once. LineGunDurationLife needs the fuse patch, which goes in at
 // start only when wanted: off at start, it stays off until a restart. Returns false then.
 bool ReloadMineSettings(const std::string& ini) {
@@ -754,14 +769,12 @@ bool ReloadMineSettings(const std::string& ini) {
     if (!durationLife && fusePatched) mineFuse = 5.0f;
     fieldsOn = GetPrivateProfileIntA("Loadout", "LineGunField", 1, ini.c_str()) != 0;
     char text[32] = "";
-    GetPrivateProfileStringA("Loadout", "LineGunMineLifeFull", "15", text, sizeof(text), ini.c_str());
-    const float lf = static_cast<float>(std::atof(text));
-    lifeFull = std::isfinite(lf) && lf >= 5.0f ? (lf > 120.0f ? 120.0f : lf) : (std::isfinite(lf) && lf > 0.0f ? 5.0f : 15.0f);
+    ReadLives(ini);   // 0.1.3.467
     GetPrivateProfileStringA("Loadout", "LineGunFieldHeight", "1.5", text, sizeof(text), ini.c_str());
     const float fh = static_cast<float>(std::atof(text));
     fieldHeight = std::isfinite(fh) && fh >= 0.0f ? (fh > 5.0f ? 5.0f : fh) : 1.5f;
     lifeAt = 0;   // the next UpdateLife looks again
-    Line("mine settings read again: life %s (fully upgraded %.0f s); walls %.1f m high%s", durationLife ? "lengthened by the Duration nodes" : "5 s", lifeFull, fieldHeight,
+    Line("mine settings read again: life %s (5 s, half upgraded %.0f s, fully upgraded %.0f s); walls %.1f m high%s", durationLife ? "lengthened by the Duration nodes" : "5 s", lifeHalf, lifeFull, fieldHeight,
          fieldsOn ? ", three or more mines make a field" : ", walls only");
     return !(lifeWanted && patchMissing);
 }
@@ -800,13 +813,11 @@ void Install(const std::string& ini) {
     fieldsOn = GetPrivateProfileIntA("Loadout", "LineGunField", 1, ini.c_str()) != 0;
     {
         char text[32] = "";
-        GetPrivateProfileStringA("Loadout", "LineGunMineLifeFull", "15", text, sizeof(text), ini.c_str());
-        const float lf = static_cast<float>(std::atof(text));
-        lifeFull = std::isfinite(lf) && lf >= 5.0f ? (lf > 120.0f ? 120.0f : lf) : (std::isfinite(lf) && lf > 0.0f ? 5.0f : 15.0f);
+        ReadLives(ini);   // 0.1.3.467
         GetPrivateProfileStringA("Loadout", "LineGunFieldHeight", "1.5", text, sizeof(text), ini.c_str());
         const float fh = static_cast<float>(std::atof(text));
         fieldHeight = std::isfinite(fh) && fh >= 0.0f ? (fh > 5.0f ? 5.0f : fh) : 1.5f;
-        Line("mine life: %s (fully upgraded %.0f s); walls %.1f m high%s", durationLife ? "the Duration nodes lengthen it" : "off, 5 s", lifeFull, fieldHeight,
+        Line("mine life: %s (5 s, half upgraded %.0f s, fully upgraded %.0f s); walls %.1f m high%s", durationLife ? "the Duration nodes lengthen it" : "off, 5 s", lifeHalf, lifeFull, fieldHeight,
              fieldsOn ? ", three or more mines make a field" : ", walls only (LineGunField=0)");
     }
     vacuumProbe = GetPrivateProfileIntA("Debug", "DecompressionProbe", 0, ini.c_str()) != 0;   // 0.1.3.357

@@ -31,7 +31,7 @@
 //    Its last row opens MarkerPatch DLC and Bonus Items: every [DLC] switch of MarkerPatch.ini
 //    (the three packs, Severed, Hacker, Zealot, Rivet Gun, Ignition rooms, original Plasma
 //    Cutter), written to MarkerPatch.ini, used from the next game start (0.1.3.391).
-//  - Line Gun Mine Settings (0.1.3.391): [Loadout] LineGunDurationLife, LineGunMineLifeFull,
+//  - Line Gun Mine Settings (0.1.3.391): [Loadout] LineGunDurationLife, LineGunMineLifeHalf (0.1.3.467), LineGunMineLifeFull,
 //    LineGunField, LineGunFieldHeight in DS2United.ini, used at once (DurationLife needs a restart
 //    when it was off at start).
 //  - MarkerPatch Settings (0.1.3.391): MarkerPatch.ini [General] AchievementSupport, SkipIntro,
@@ -185,7 +185,8 @@ volatile LONG markerChanges = 0;
 struct LineGunOption { const char* label; const char* key; unsigned fallback, lo, hi, step; int kind; };   // kind 0 on/off, 1 seconds, 2 tenths of a metre
 constexpr LineGunOption kLineGunOptions[] = {
     {"Duration Nodes Extend Mines", "LineGunDurationLife", 1, 0, 1, 0, 0},
-    {"Mine Life Fully Upgraded", "LineGunMineLifeFull", 15, 5, 120, 5, 1},
+    {"Mine Life Half Upgraded", "LineGunMineLifeHalf", 8, 5, 120, 1, 1},   // 0.1.3.467 ("make it 5 8 12"), steps of 1 s
+    {"Mine Life Fully Upgraded", "LineGunMineLifeFull", 12, 5, 120, 1, 1},
     {"3+ Mines Make a Field", "LineGunField", 1, 0, 1, 0, 0},
     {"Damage Wall Height", "LineGunFieldHeight", 15, 0, 50, 5, 2},
 };

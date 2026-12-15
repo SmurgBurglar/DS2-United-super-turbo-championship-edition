@@ -160,3 +160,6 @@ FontCycleSeconds = 0
 
 [Menu]
 GrabIconProbe = 1
+
+[Loadout]
+LineGunMineLifeFull = 15

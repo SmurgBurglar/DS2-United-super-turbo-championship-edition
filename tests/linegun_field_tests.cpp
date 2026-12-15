@@ -10,17 +10,19 @@ using namespace linegun_field;
 
 bool Near(float a, float b) { return std::fabs(a - b) < 1e-3f; }
 
-void Life() {
-    assert(Near(LifeSeconds(5.0f, 15.0f), 5.0f));     // no node: the game's fuse
-    assert(Near(LifeSeconds(2.5f, 15.0f), 15.0f));    // fully upgraded
-    assert(Near(LifeSeconds(3.75f, 15.0f), 10.0f));   // half way
-    assert(Near(LifeSeconds(6.25f, 15.0f), 10.0f));   // a Duration that grows counts the same
-    assert(Near(LifeSeconds(0.5f, 15.0f), 23.0f));    // past the game's range: carries on
-    assert(Near(LifeSeconds(0.0f, 15.0f), 25.0f));    // ... at most twice as far
-    assert(Near(LifeSeconds(2.5f, 1.0f), 5.0f));      // a full life under 5 s counts as 5
-    assert(Near(LifeSeconds(NAN, 15.0f), 5.0f));
+void Life() {   // the user (13.12.): 5, 8, 12
+    assert(Near(LifeSeconds(5.0f, 8.0f, 12.0f), 5.0f));     // no node: the game's fuse
+    assert(Near(LifeSeconds(3.75f, 8.0f, 12.0f), 8.0f));    // half upgraded
+    assert(Near(LifeSeconds(2.5f, 8.0f, 12.0f), 12.0f));    // fully upgraded
+    assert(Near(LifeSeconds(4.375f, 8.0f, 12.0f), 6.5f));   // a quarter
+    assert(Near(LifeSeconds(3.125f, 8.0f, 12.0f), 10.0f));  // three quarters
+    assert(Near(LifeSeconds(6.25f, 8.0f, 12.0f), 8.0f));    // a Duration that grows counts the same
+    assert(Near(LifeSeconds(0.0f, 8.0f, 12.0f), 20.0f));    // past the game's range: at most twice as far
+    assert(Near(LifeSeconds(2.5f, 1.0f, 1.0f), 5.0f));      // lives under 5 s count as 5
+    assert(Near(LifeSeconds(2.5f, 8.0f, 6.0f), 8.0f));      // a full life under the half counts as the half
+    assert(Near(LifeSeconds(NAN, 8.0f, 12.0f), 5.0f));
     float last = 0.0f;
-    for (float d = 5.0f; d >= 2.5f; d -= 0.25f) { const float l = LifeSeconds(d, 20.0f); assert(l >= last); last = l; }
+    for (float d = 5.0f; d >= 2.5f; d -= 0.25f) { const float l = LifeSeconds(d, 8.0f, 12.0f); assert(l >= last); last = l; }
 }
 
 Zone Z() { return Zone{1.0f, 1.5f, 1.8f}; }
