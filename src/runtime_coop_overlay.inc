@@ -2168,8 +2168,12 @@ constexpr size_t kSetBytes = 512 * 256 + 256 * 128 + 128 * 64;
 // 0.1.3.437: once found, no more searches every 15 s (each read ~860 MB of the game's memory,
 // 0.4-0.9 s on another thread, and the game stuttered with it). A search runs again only when
 // none is known, a known one is gone, at a grab, and once 3 s after each level start.
-constexpr DWORD kCheckMs = 1000, kRetryMs = 5000, kScanMs = 15000, kLevelScanMs = 3000;
-constexpr DWORD kNoScan = 0x40000000;   // "not until asked": about 12 days ahead
+// 0.1.3.438: and no searches at all. The user: the frame rate fell when a grab started (each grab
+// started a search, 0.1.3.437's log: 120 -> 32 fps; 0.1.3.436's: 12 fps after the first ones), and
+// the game later crashed at 80000000: the search called texture methods on whatever looked like a
+// texture, freed ones included. Now each texture is looked at as the game binds it (SetTexture,
+// hooked), while it is surely alive, and the button texture is painted there, before it is drawn.
+constexpr DWORD kCheckMs = 1000, kForgetMs = 10000;   // a bound copy is checked once a second; the table is forgotten every 10 s
 std::vector<uint8_t> sets[2];   // 0 Xbox, 1 PS3
 // 0.1.3.425: per set, the A cell (64x64 at 192,128) showing B, X, Y, up, left, down, right, each
 // its 3 levels of DXT5 blocks row by row (built: the arrows are not on block bounds)
@@ -2179,15 +2183,9 @@ char tags[2][9]{};
 bool loaded = false, usable = false, keyWas = false, byKey = false;
 bool probeWanted = false;   // [Menu] GrabIconProbe (0.1.3.428 test; off by default since 0.1.3.437)
 int key = 122;   // F11
-int wanted = -1, shown = -1;   // set asked for (-1: none yet) and the set the texture holds
-struct Copy { uintptr_t p; int set; int face; };   // face -1: unknown, write it
-std::vector<Copy> copies;   // every copy of the button texture found (render thread only)
-volatile LONG knownCount = 0;
-DWORD nextScan = 0;
+int shown = -1;   // the set the button texture held when last looked at (render thread)
+volatile LONG knownCount = 0;   // 1 once a button texture was bound (Found)
 uint32_t textureVtable = 0;
-DWORD nextCheck = 0;
-volatile LONG scanState = 0;   // 0 idle, 1 running, 2 candidates ready
-std::vector<uint32_t> candidates;
 LONG lines = 0;
 LONG switches = 0, restores = 0, finds = 0, lost = 0, failures = 0;
 void Say(const char* format, ...) {
@@ -2273,46 +2271,11 @@ bool Write(uintptr_t t, const uint8_t* data) {
         return false;
     }
 }
-void CollectRegion(uintptr_t start, size_t size, std::vector<uint32_t>& out) {
-    __try {
-        const uint32_t* w = reinterpret_cast<const uint32_t*>(start);
-        for (size_t i = 0; i < size / 4 && out.size() < 200000; ++i)
-            if (w[i] == textureVtable) out.push_back(static_cast<uint32_t>(start + i * 4));
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-    }
-}
-// 0.1.3.427 (the user: "the fps was low"): what the search and the checks cost, and the frame rate
-volatile LONG scanMsLast = 0, scanMbLast = 0;
-LONG scans = 0, scanMsMax = 0;
+// 0.1.3.427 (the user: "the fps was low"): what the checks cost, and the frame rate
 double Ms(LARGE_INTEGER a, LARGE_INTEGER b) {
     static LARGE_INTEGER f{};
     if (!f.QuadPart) QueryPerformanceFrequency(&f);
     return f.QuadPart ? (b.QuadPart - a.QuadPart) * 1000.0 / f.QuadPart : 0.0;
-}
-DWORD WINAPI Collect(LPVOID) {
-    LARGE_INTEGER t0{}, t1{};
-    QueryPerformanceCounter(&t0);
-    uint64_t bytes = 0;
-    std::vector<uint32_t> found;
-    found.reserve(4096);
-    SYSTEM_INFO si{};
-    GetSystemInfo(&si);
-    uintptr_t at = reinterpret_cast<uintptr_t>(si.lpMinimumApplicationAddress);
-    const uintptr_t end = reinterpret_cast<uintptr_t>(si.lpMaximumApplicationAddress);
-    MEMORY_BASIC_INFORMATION mbi{};
-    while (at < end && VirtualQuery(reinterpret_cast<void*>(at), &mbi, sizeof(mbi)) == sizeof(mbi)) {
-        const uintptr_t rb = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
-        if (mbi.State == MEM_COMMIT && mbi.Type == MEM_PRIVATE && !(mbi.Protect & PAGE_GUARD) && (mbi.Protect & 0xFF) == PAGE_READWRITE)
-            CollectRegion(rb, mbi.RegionSize, found), bytes += mbi.RegionSize;
-        if (!mbi.RegionSize || rb + mbi.RegionSize <= at) break;
-        at = rb + mbi.RegionSize;
-    }
-    candidates.swap(found);
-    QueryPerformanceCounter(&t1);
-    InterlockedExchange(&scanMsLast, static_cast<LONG>(Ms(t0, t1)));
-    InterlockedExchange(&scanMbLast, static_cast<LONG>(bytes >> 20));
-    InterlockedExchange(&scanState, 2);
-    return 0;
 }
 bool LearnVtable(uint32_t device) {
     if (textureVtable) return true;
@@ -2381,6 +2344,106 @@ int CellHolds(uintptr_t t, int set, int face) {
 }
 // Game thread (runtime_grab_prompt.inc). True when a button texture is known, so the icon can show the face.
 bool Found() { return loaded && usable && InterlockedCompareExchange(&knownCount, 0, 0) > 0; }
+
+// --- 0.1.3.438: the button texture, looked at as the game binds it ---
+// OnBound runs in the SetTexture hook (iconprobe::OnSetTexture), on the render thread, before the
+// call goes on. Each new pointer is classified once (Matches: type, level count, size and format,
+// then level 0 against both sets; only DXT5 256x256 textures get locked). The table is forgotten
+// every 10 s, so an address a new texture reuses is classified again. A copy of the button texture
+// is checked at most once a second, or at once when TickBody asks for something new (targetGen),
+// and written when it does not hold what is asked.
+enum : uint8_t { kOther = 1, kButton = 2 };
+struct Bound { uintptr_t p; uint8_t kind; int8_t set, face; LONG gen; DWORD checkedAt; };
+constexpr int kBoundSlots = 4096;
+Bound boundTable[kBoundSlots];
+int boundUsed = 0;
+DWORD boundClearedAt = 0, boundThread = 0;
+volatile LONG targetSet = -1, targetFace = 0, targetGen = 0, keyAt = 0;   // TickBody -> OnBound; set -1: keep, -2: the other one
+LONG binds = 0, classified = 0, buttonBinds = 0, writes = 0, otherThread = 0;
+void OnBound(void* texture) {
+    if (!loaded || !usable || !texture || !textureVtable) return;
+    const DWORD thread = GetCurrentThreadId();
+    if (!boundThread) boundThread = thread;
+    if (thread != boundThread) { ++otherThread; return; }   // the table belongs to one render thread
+    ++binds;
+    const DWORD now = GetTickCount();
+    if (!boundClearedAt) boundClearedAt = now;
+    if (now - boundClearedAt >= kForgetMs || boundUsed >= kBoundSlots * 3 / 4) {
+        std::memset(boundTable, 0, sizeof(boundTable));
+        boundUsed = 0;
+        boundClearedAt = now;
+    }
+    const uintptr_t p = reinterpret_cast<uintptr_t>(texture);
+    Bound* e = nullptr;
+    bool fresh = false;
+    for (unsigned i = static_cast<unsigned>((p >> 4) * 2654435761u) & (kBoundSlots - 1), n = 0; n < kBoundSlots; ++n, i = (i + 1) & (kBoundSlots - 1)) {
+        Bound& b = boundTable[i];
+        if (b.p == p) { e = &b; break; }
+        if (b.p) continue;
+        ++classified;
+        const int m = Matches(p);
+        b = Bound{p, static_cast<uint8_t>(m >= 0 ? kButton : kOther), static_cast<int8_t>(m), -1, -1, 0};
+        ++boundUsed;
+        e = &b;
+        if (m >= 0) {
+            fresh = true;
+            b.face = static_cast<int8_t>(CellHolds(p, m, 0) == 1 ? 0 : -1);
+            InterlockedExchange(&knownCount, 1);
+            if (InterlockedIncrement(&finds) <= 8) Say("button texture %08X bound, holding %s", static_cast<unsigned>(p), tags[m]);
+        }
+        break;
+    }
+    if (!e || e->kind != kButton) return;
+    ++buttonBinds;
+    const LONG gen = InterlockedCompareExchange(&targetGen, 0, 0);
+    if (e->gen == gen && now - e->checkedAt < kCheckMs) return;
+    if (!fresh) {   // still the button texture, and what does it hold now?
+        const int m = Matches(p);
+        if (m < 0) {
+            e->kind = kOther;
+            InterlockedIncrement(&lost);
+            Say("button texture %08X changed (%d): no longer looked after", static_cast<unsigned>(p), m);
+            return;
+        }
+        if (e->set != m || (e->face > 0 && CellHolds(p, m, e->face) != 1)) e->face = -1;   // the game wrote it again
+        e->set = static_cast<int8_t>(m);
+    }
+    e->checkedAt = now;
+    e->gen = gen;
+    shown = e->set;
+    int set = static_cast<int>(InterlockedCompareExchange(&targetSet, 0, 0));
+    if (set == -2) {   // F11 before anything was known: the other set from this one's
+        set = 1 - e->set;
+        InterlockedCompareExchange(&targetSet, set, -2);
+    }
+    if (set < 0 || set > 1) set = e->set;
+    int face = static_cast<int>(InterlockedCompareExchange(&targetFace, 0, 0));
+    if (face < 0 || face > static_cast<int>(kFaces)) face = 0;
+    if (e->set == set && e->face == face) return;
+    if (!Write(p, Composite(set, face))) {
+        e->kind = kOther;
+        InterlockedIncrement(&failures);
+        Say("writing %s into %08X failed: no longer looked after", tags[set], static_cast<unsigned>(p));
+        return;
+    }
+    ++writes;
+    if (e->set != set) {
+        if (now - static_cast<DWORD>(InterlockedCompareExchange(&keyAt, 0, 0)) < 3000)
+            Say("switched %s -> %s at %08X (switch %ld)", tags[e->set], tags[set], static_cast<unsigned>(p), InterlockedIncrement(&switches));
+        else
+            Say("the game loaded the %s pictures again: %s written back at %08X (restore %ld)", tags[e->set], tags[set], static_cast<unsigned>(p), InterlockedIncrement(&restores));
+    }
+    if (e->face != face && InterlockedIncrement(&faceWrites) <= 16) Say("grab icon: the A cell shows %s (%s) at %08X", kFaceNames[face], tags[set], static_cast<unsigned>(p));
+    e->set = static_cast<int8_t>(set);
+    e->face = static_cast<int8_t>(face);
+    shown = set;
+}
+// render thread: the button textures in the table (the icon probe's report)
+std::vector<uintptr_t> ButtonPointers() {
+    std::vector<uintptr_t> out;
+    for (const Bound& b : boundTable) if (b.p && b.kind == kButton) out.push_back(b.p);
+    return out;
+}
 // --- where the grab icon is drawn from (0.1.3.428 test, [Menu] GrabIconProbe) ---
 // 0.1.3.427's log: one button texture, the asked picture written into it every grab, yet the
 // user saw the icon "still shows a with flashes of byx". So the icon mostly comes from another
@@ -2403,6 +2466,7 @@ bool tried = false;
 int probes = 0;
 LONG calls = 0;
 HRESULT __stdcall OnSetTexture(void* device, DWORD stage, void* tex) {
+    OnBound(tex);   // 0.1.3.438: the button prompts, while the texture is surely alive
     const LONG ph = phase;
     if ((ph == 1 || ph == 2) && tex) {
         AcquireSRWLockExclusive(&lock);
@@ -2433,11 +2497,11 @@ void* SlotOf(uint32_t device) {
 volatile LONG shellAsked = 0;   // game thread: the shell test's mode to probe (0 none)
 int shellMode = 0;              // render thread: the mode the windows run for (0: the grab icon)
 void Install(uint32_t device) {
-    if (tried || (!probeWanted && !InterlockedCompareExchange(&shellAsked, 0, 0)) || !device) return;
+    if (tried || !device) return;   // 0.1.3.438: always (the button prompts need it); the probes stay off unless asked
     tried = true;
     void* fn = SlotOf(device);
     if (fn) hook = safetyhook::create_inline(fn, reinterpret_cast<void*>(OnSetTexture));
-    gate::Event("texture probe: SetTexture (%08X) %s", static_cast<unsigned>(reinterpret_cast<uintptr_t>(fn)), hook ? "hooked (grab icon: the first 3 grabs; shell test: each of its effects)" : "NOT hooked");
+    gate::Event("texture probe: SetTexture (%08X) %s", static_cast<unsigned>(reinterpret_cast<uintptr_t>(fn)), hook ? "hooked (button prompts; probes only when asked)" : "NOT hooked");
 }
 // render thread: a grab asked for a picture (face != 0)
 void Clear() {
@@ -2544,8 +2608,7 @@ void AskFace(int slot) {
 // 0.1.3.426 (the user: the grab icon "turns into O, square, triangle but keeps swapping back to
 // X"): the game can hold more than one copy of the button texture (0.1.3.425's log found a second
 // one at another address after a level load) and draws from either; only the first was written.
-// Now every copy is kept and written, a search for more runs every 15 s and when a grab asks for
-// a face, and "button prompts: N button texture(s)" is logged when the count changes.
+// Every copy is written (0.1.3.438: as the game binds it, see OnBound; no memory searches).
 // The frame rate (overlay hook calls, one a frame) and the render-thread time spent here, every 30 s.
 struct Perf { DWORD since = 0; LONG frames = 0; double workMs = 0, worstMs = 0, addMs = 0; int lines = 0; } perf;
 void TickBody(uint32_t device);
@@ -2567,9 +2630,9 @@ void Tick(uint32_t device) {
     if (ms > perf.worstMs) perf.worstMs = ms;
     if (now - perf.since >= 30000) {
         if (perf.lines++ < 60)
-            gate::Event("button prompts perf: %.1f fps over %.0f s; here %.2f ms in all, worst frame %.2f ms (adding found copies %.1f ms); searches %ld (last %ld ms over %ld MB, worst %ld ms), %d copies",
-                        perf.frames * 1000.0 / (now - perf.since), (now - perf.since) / 1000.0, perf.workMs, perf.worstMs, perf.addMs, scans,
-                        InterlockedCompareExchange(&scanMsLast, 0, 0), InterlockedCompareExchange(&scanMbLast, 0, 0), scanMsMax, static_cast<int>(copies.size()));
+            gate::Event("button prompts perf: %.1f fps over %.0f s; here %.2f ms in all, worst frame %.2f ms; binds %ld, textures classified %ld, button binds %ld, writes %ld, other threads %ld",
+                        perf.frames * 1000.0 / (now - perf.since), (now - perf.since) / 1000.0, perf.workMs, perf.worstMs, binds, classified, buttonBinds, writes,
+                        otherThread);
         perf = Perf{now, 0, 0, 0, 0, perf.lines};
     }
 }
@@ -2585,121 +2648,25 @@ void TickBody(uint32_t device) {
     keyWas = down;
     const DWORD now = GetTickCount();
     if (pressed) {
-        wanted = shown >= 0 ? 1 - shown : -2;   // -2: flip whatever is found
-        byKey = true;
-        nextCheck = now;
+        InterlockedExchange(&targetSet, shown >= 0 ? 1 - shown : -2);
+        InterlockedExchange(&keyAt, static_cast<LONG>(now));
+        InterlockedIncrement(&targetGen);
     }
     int face = static_cast<int>(InterlockedCompareExchange(&faceWanted, 0, 0));
     if (face && now - static_cast<DWORD>(InterlockedCompareExchange(&faceAskedAt, 0, 0)) > kFaceHoldMs) {
         InterlockedCompareExchange(&faceWanted, 0, face);
         face = 0;
-        nextCheck = now;
-    }
-    iconprobe::Install(device);
-    {
-        std::vector<uintptr_t> ptrs;
-        for (const Copy& k : copies) ptrs.push_back(k.p);
-        iconprobe::Tick(now, ptrs);
-    }
-    if (InterlockedExchange(&faceKick, 0)) {
-        if (face) iconprobe::Start(now);
-        nextCheck = now;
-        if (face) nextScan = now;   // a grab: look for copies made since the last search
     }
     if (face < 0 || face > static_cast<int>(kFaces)) face = 0;
-    // a search finished: add the copies not known yet
-    if (InterlockedCompareExchange(&scanState, 0, 0) == 2) {
-        LARGE_INTEGER a0{}, a1{};
-        QueryPerformanceCounter(&a0);
-        ++scans;
-        if (InterlockedCompareExchange(&scanMsLast, 0, 0) > scanMsMax) scanMsMax = InterlockedCompareExchange(&scanMsLast, 0, 0);
-        int checked = 0, added = 0;
-        for (const uint32_t c : candidates) {
-            ++checked;
-            bool known = false;
-            for (const Copy& k : copies) known |= k.p == c;
-            if (known) continue;
-            const int m = Matches(c);
-            if (m < 0) continue;
-            copies.push_back({c, m, CellHolds(c, m, 0) == 1 ? 0 : -1});
-            ++added;
-        }
-        candidates.clear();
-        InterlockedExchange(&scanState, 0);
-        QueryPerformanceCounter(&a1);
-        perf.addMs += Ms(a0, a1);
-        if (added) {
-            InterlockedIncrement(&finds);
-            Say("%d button texture(s) now (%d new among %d texture objects), the first holding %s", static_cast<int>(copies.size()), added, checked, tags[copies.front().set]);
-            nextCheck = now;
-        } else if (copies.empty() && InterlockedIncrement(&failures) <= 5) {
-            Say("button texture not found among %d texture objects; trying again in 5 s", checked);
-        }
-        nextScan = now + (copies.empty() ? kRetryMs : kNoScan);
-    }
-    {
-        static bool wasInLevel = false;
-        if (inLevel && !wasInLevel) nextScan = now + kLevelScanMs;   // a level started: its copies may be new
-        wasInLevel = inLevel;
-    }
-    if (static_cast<LONG>(now - nextScan) >= 0 && LearnVtable(device) && InterlockedCompareExchange(&scanState, 1, 0) == 0) {
-        HANDLE t = CreateThread(nullptr, 0, Collect, nullptr, 0, nullptr);
-        if (t) CloseHandle(t);
-        else InterlockedExchange(&scanState, 0);
-        nextScan = now + kScanMs;
-    }
+    if (InterlockedExchange(&targetFace, face) != face) InterlockedIncrement(&targetGen);
     if (!textureVtable && !LearnVtable(device)) {
         if (InterlockedIncrement(&failures) <= 3) Say("could not make a probe texture: no switching, no grab button");
         usable = false;
         return;
     }
-    if (static_cast<LONG>(now - nextCheck) < 0) return;
-    nextCheck = now + kCheckMs;
-    // the copies known: still there, and what do they hold?
-    for (size_t i = 0; i < copies.size();) {
-        Copy& k = copies[i];
-        const int m = Matches(k.p);
-        if (m < 0) {
-            InterlockedIncrement(&lost);
-            Say("button texture %08X gone or changed (%d): %d left", static_cast<unsigned>(k.p), m, static_cast<int>(copies.size()) - 1);
-            copies.erase(copies.begin() + static_cast<std::ptrdiff_t>(i));
-            continue;
-        }
-        if (k.set != m || (k.face && CellHolds(k.p, m, k.face) != 1)) k.face = -1;   // the game wrote it again
-        k.set = m;
-        ++i;
-    }
-    InterlockedExchange(&knownCount, static_cast<LONG>(copies.size()));
-    if (copies.empty()) {
-        shown = -1;
-        if (static_cast<LONG>(now - nextScan) > static_cast<LONG>(kRetryMs) ||
-            static_cast<LONG>(nextScan - now) > static_cast<LONG>(kRetryMs)) nextScan = now + kRetryMs;   // none known: look again soon
-        return;
-    }
-    shown = copies.front().set;
-    if (wanted == -2) wanted = 1 - shown;
-    const int set = wanted >= 0 ? wanted : shown;
-    bool switchedAny = false, restoredAny = false, faceAny = false;
-    for (size_t i = 0; i < copies.size();) {
-        Copy& k = copies[i];
-        if (k.set == set && k.face == face) { ++i; continue; }
-        if (!Write(k.p, Composite(set, face))) {
-            Say("writing %s into %08X failed: dropped", tags[set], static_cast<unsigned>(k.p));
-            copies.erase(copies.begin() + static_cast<std::ptrdiff_t>(i));
-            continue;
-        }
-        if (k.set != set) (byKey ? switchedAny : restoredAny) = true;
-        if (k.face != face) faceAny = true;
-        k.set = set;
-        k.face = face;
-        ++i;
-    }
-    InterlockedExchange(&knownCount, static_cast<LONG>(copies.size()));
-    if (switchedAny) Say("switched %s -> %s in %d texture(s) (switch %ld)", tags[shown], tags[set], static_cast<int>(copies.size()), InterlockedIncrement(&switches));
-    if (restoredAny) Say("the game loaded the %s pictures again: %s written back (restore %ld)", tags[shown], tags[set], InterlockedIncrement(&restores));
-    if (faceAny && InterlockedIncrement(&faceWrites) <= 16) Say("grab icon: the A cell shows %s (%s) in %d texture(s)", kFaceNames[face], tags[set], static_cast<int>(copies.size()));
-    shown = set;
-    byKey = false;
+    iconprobe::Install(device);
+    iconprobe::Tick(now, iconprobe::phase ? ButtonPointers() : std::vector<uintptr_t>{});
+    if (InterlockedExchange(&faceKick, 0) && face) iconprobe::Start(now);
 }
 }  // namespace buttonswap
 
