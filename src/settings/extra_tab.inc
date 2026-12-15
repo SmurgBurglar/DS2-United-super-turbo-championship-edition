@@ -88,6 +88,40 @@ bool __fastcall ExtraSelect(void* screen, void*, int row) {
     return hook.thiscall<bool>(screen, row);
 }
 
+// 0.1.3.473 (the user, 16.12.: "pressing a to open a submenu exits to the highest setting tab"):
+// the settings screens' confirm handler (A) is the screen vtable's +0x80 slot; FE04 and SP19 take
+// 0x688380 / 0x64DD80 (the hooks above), and PC05, PC06 and PC07 share one at 0x00CEFD50. On the
+// Extra page the rows are United's, which the game knows nothing about, so its A there leaves the
+// page. The guard swallows A on the Extra page - ExtraTick's A / Enter opens the row's page - and
+// passes every other screen through. The exe's .text is protected on disk, so the site is read
+// from the vtable at run time and hooked with safetyhook directly (no retail byte pattern).
+bool ExtraScreenShown(uintptr_t screen);   // extra_pages.inc
+safetyhook::InlineHook controlsConfirmHook;
+
+bool __fastcall ExtraConfirmGuard(void* screen, void*, int row) {
+    if (!ExtraScreenShown(reinterpret_cast<uintptr_t>(screen))) return controlsConfirmHook.thiscall<bool>(screen, row);
+    return true;   // the Extra page's rows act on A through ExtraTick, not through the game
+}
+
+void InstallExtraConfirmGuard(FILE* log) {
+    uintptr_t sel = 0;
+    if (!Read(base + 0x177BC58 + 0x80, &sel, sizeof(sel)) || sel < base || sel > base + 0x02000000) {
+        std::fprintf(log, "native settings: Extra: the PC07 confirm slot (%08X) is not readable; A on the page stays the game's\n",
+                     static_cast<unsigned>(base + 0x177BC58 + 0x80));
+        std::fflush(log);
+        return;
+    }
+    auto result = safetyhook::InlineHook::create(reinterpret_cast<void*>(sel), reinterpret_cast<void*>(ExtraConfirmGuard));
+    if (!result) {
+        std::fprintf(log, "native settings: Extra: the PC07 confirm hook failed (%s)\n", hook_site::ErrorName(result.error()));
+        std::fflush(log);
+        return;
+    }
+    controlsConfirmHook = std::move(*result);
+    std::fprintf(log, "native settings: Extra: the game's confirm handler on the Extra page is swallowed (site %08X)\n", static_cast<unsigned>(sel));
+    std::fflush(log);
+}
+
 safetyhook::MidHook mainOpenHook, pauseOpenHook, navigationCountHook;
 bool mainOptionsReady = false, pauseOptionsReady = false;
 
@@ -173,6 +207,7 @@ void InstallExtraTab(FILE* log) {
                                          reinterpret_cast<void*>(ExtraLabel<kSp19Rows>), sp19LabelHook) &&
                       hook_site::Install(log, "native settings Extra: pause Options select", base + kSp19Select, kSp19SelectBytes, sizeof(kSp19SelectBytes),
                                          reinterpret_cast<void*>(ExtraSelect<kSp19Rows>), sp19SelectHook);
+    InstallExtraConfirmGuard(log);   // 0.1.3.473: A on the Extra page must not run the game's confirm handler
     mainOptionsReady = fe04;
     pauseOptionsReady = sp19;
     extraInstalled = fe04 || sp19;

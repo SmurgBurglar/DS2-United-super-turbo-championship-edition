@@ -17,7 +17,9 @@
 // (native_menu.inc, WindowFor) is always on and scrolls them, and slot 7's value is folded into
 // its label as on the other pages. Each slot has its own action and text getter
 // (ChangeSlot<slot>, DisplaySlot<slot>) that look the slot up on the page shown now.
-// 0.1.3.463: Main opens with Button Icons (PC, Xbox, PS3; options.inc, ApplyIcons).
+// 0.1.3.463: the Extra page's Button Icons row; 0.1.3.473 (the user, 16.12.: "the controller ui
+// option shoild be moved and merged with the option in controls"): it moved into the Controls
+// page's UI Button Prompts row (options.inc, kDevices).
 //  - Main: the three Controls rows as before, Random QTEs ([Gameplay] GrabPrompt), the two alt
 //    fires ([Loadout] RivetShotgun, DetonatorProximityMines), Line Gun Laser Mines ([Loadout]
 //    LineGunMineLasers shown as "On (locked)": nothing changes it here and the cursor steps over
@@ -570,7 +572,8 @@ void FillItems(Page page) {
             Add(Kind::Setting, QuickTurnButton, kOptions[QuickTurnButton].label);
             Add(Kind::Setting, PromptDevice, kOptions[PromptDevice].label);
         }
-        Add(Kind::Setting, ButtonIcons, kOptions[ButtonIcons].label);   // 0.1.3.463: PC / Xbox / PS3
+        // 0.1.3.473: the Button Icons row is gone from here; the Controls page's UI Button Prompts
+        // row is the one option now (Automatic / PC / Xbox / PS3, options.inc).
         Add(Kind::Link, static_cast<int>(Page::Gameplay), "Gameplay");   // 0.1.3.399
         Add(Kind::Link, static_cast<int>(Page::Dlc), "Weapon / Suit DLC");
         Add(Kind::Link, static_cast<int>(Page::Curses), "Campaign Curses");

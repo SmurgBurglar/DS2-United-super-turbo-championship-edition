@@ -9,7 +9,11 @@
 // 0.1.3.461: QTE Buttons, how many buttons a grab asks for in a row ([Gameplay] GrabPromptButtons, 1-5).
 enum Setting { QuickTurn, QuickTurnButton, PromptDevice, MasterVolume, RandomQte, RivetShotgun, DetonatorMines, QteButtons, ButtonIcons, SettingCount };
 
-const char* const kDevices[] = {"Automatic", "Keyboard / Mouse", "Controller"};
+// 0.1.3.473 (the user, 16.12.: "the controller ui option shoild be moved and merged with the
+// option in controls"): the Extra page's Button Icons row (PC / Xbox / PS3) is gone; the Controls
+// page's UI Button Prompts row is the one row now: Automatic (UIInputDevice 0), PC (UIInputDevice
+// 1), Xbox and PS3 (UIInputDevice 2 with [Menu] ButtonPrompts xbox / ps3).
+const char* const kDevices[] = {"Automatic", "PC", "Xbox", "PS3"};
 constexpr int kVolumeStep = 5;
 
 struct Option {
@@ -22,7 +26,7 @@ struct Option {
 constexpr Option kOptions[] = {
     {"Aimed Quick Turn", "Controls", "QuickTurn", 0, 4},
     {"Quick Turn Button", "Controls", "QuickTurnButton", 0, 3},
-    {"UI Button Prompts", "Controls", "UIInputDevice", 0, 2},
+    {"UI Button Prompts", "Controls", "UIInputDevice", 0, 3},   // 0.1.3.473: merged with Button Icons (Automatic / PC / Xbox / PS3)
     {"Master Volume", "Audio", "MasterVolume", 100, 100},
     {"Random QTEs", "Gameplay", "GrabPrompt", 1, 1},
     {"Rivet Gun Shotgun", "Loadout", "RivetShotgun", 1, 1},
@@ -109,7 +113,7 @@ void ApplyMasterVolume(int percent, const char* why);   // master_volume.inc
 
 void ApplySetting(int setting) {
     if (setting == QuickTurn || setting == QuickTurnButton) ApplyQuickTurn();
-    else if (setting == PromptDevice) promptDevice.store(values[setting], std::memory_order_relaxed);
+    else if (setting == PromptDevice) promptDevice.store(values[setting] >= 2 ? 2 : values[setting], std::memory_order_relaxed);   // 0.1.3.473: Xbox and PS3 are both the controller device
     else if (setting == RandomQte) grab_prompt::enabled = values[setting] != 0;
     else if (setting == RivetShotgun) rivetShotgunOn.store(values[setting] != 0, std::memory_order_relaxed);
     else if (setting == DetonatorMines) detonatorMinesOn.store(values[setting] != 0, std::memory_order_relaxed);
@@ -147,6 +151,20 @@ void ChangeSetting(int setting, void* descriptor, int direction) {
     else
         next = (old + (left ? option.maximum : 1)) % (option.maximum + 1);
     if (next == old) return;
+    if (setting == PromptDevice) {   // 0.1.3.473: the merged row writes two keys, like Button Icons did
+        const char* device = next == 0 ? "0" : next == 1 ? "1" : "2";
+        if (!WriteUnited("Controls", "UIInputDevice", device) || (next >= 2 && !WriteUnited("Menu", "ButtonPrompts", next == 2 ? "xbox" : "ps3"))) {
+            gate::Event("native settings: failed to save UI Button Prompts (Win32 error %lu)", GetLastError());
+            return;
+        }
+        values[setting] = next;
+        values[ButtonIcons] = IconsFromFile();
+        ApplySetting(setting);
+        ApplyIcons();
+        reinterpret_cast<Row*>(static_cast<uint8_t*>(descriptor) - 0x28)->value = next;
+        gate::Event("native settings: UI Button Prompts=%s (UIInputDevice=%s%s%s)", kDevices[next], device, next >= 2 ? ", ButtonPrompts=" : "", next >= 2 ? (next == 2 ? "xbox" : "ps3") : "");
+        return;
+    }
     if (setting == ButtonIcons) {   // 0.1.3.463: two keys, no key of its own
         const char* device = next == 0 ? "1" : "2";
         if (!WriteUnited("Controls", "UIInputDevice", device) || (next > 0 && !WriteUnited("Menu", "ButtonPrompts", next == 2 ? "ps3" : "xbox"))) {
@@ -170,7 +188,6 @@ void ChangeSetting(int setting, void* descriptor, int direction) {
     }
     values[setting] = next;
     ApplySetting(setting);
-    if (setting == PromptDevice) { values[ButtonIcons] = IconsFromFile(); ApplyIcons(); }   // 0.1.3.463: the Extra row follows
     if (setting == MasterVolume) ApplyMasterVolume(next, "menu");
     auto* row = reinterpret_cast<Row*>(static_cast<uint8_t*>(descriptor) - 0x28);
     row->value = next;
@@ -205,6 +222,11 @@ void ReadOptions() {
         if (i == QuickTurn) values[i] = static_cast<int>(settings_quick_turn::ReadMode(value));
         else if (i == QuickTurnButton) values[i] = static_cast<int>(settings_quick_turn::ReadTrigger(value));
         else if (i == ButtonIcons) values[i] = IconsFromFile();   // 0.1.3.463: after PromptDevice
+        else if (i == PromptDevice) {   // 0.1.3.473: the merged row: UIInputDevice 2 splits by [Menu] ButtonPrompts
+            char prompts[16]{};
+            GetPrivateProfileStringA("Menu", "ButtonPrompts", "ps3", prompts, sizeof(prompts), unitedPath.c_str());
+            values[i] = value >= 2 ? (_stricmp(prompts, "xbox") ? 3 : 2) : std::clamp(value, 0, 1);
+        }
         else values[i] = std::clamp(value, i == QteButtons ? 1 : 0, option.maximum);
     }
     for (int i = 0; i < SettingCount; ++i)
