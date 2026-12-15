@@ -16,6 +16,9 @@
 // 0.1.3.441: that mine is the DS3 bolas now: its stream (DS3-extracted/ds3_bolas.py) gives it the
 // values of DS3's firingmodule_tesla_bolas_bounce projectile (15 m/s, light gravity, spin, bounces,
 // explodes on an enemy or the second bounce, 1 m splash).
+// 0.1.3.448 (the user: the trigger lost its bouncing bolas once the mine became DS3's sticking
+// one): nothing is remapped. The stream now gives the Line Gun's own primary projectile the bounce
+// bolas and the mine (alt fire) DS3's ground bolas, so each button fires its own, as in DS3.
 namespace specials {
 LONG padRemapped = 0;
 volatile LONG padBlanked = 0;
@@ -46,14 +49,7 @@ void PadTick() {
         blankAlt = aim && alt;
     }
     uint16_t out = b;
-    if (kNativeBolas) {   // the trigger, aimed: the mine (alt fire); alt fire stays alt fire
-        if (blank) {
-            out = static_cast<uint16_t>((out & ~bot::kFire) | bot::kAltFire);
-            if (out != b && InterlockedIncrement(&padRemapped) == 1) gate::Event("DS3 weapons: Bolas Gun trigger pressed as the bolas (the mine with DS3 bolas values, aimed alt fire)");
-        }
-        if (out != b) WriteBytes(slot + 0x10, &out, 2);
-        return;
-    }
+    if (kNativeBolas) return;   // 0.1.3.448: trigger and alt fire are the game's own (the stream's two bolas)
     if (blank) out = static_cast<uint16_t>(out & ~bot::kFire);
     if (blankAlt) out = static_cast<uint16_t>(out & ~bot::kAltFire);
     if (out != b && WriteBytes(slot + 0x10, &out, 2)) InterlockedIncrement(&padBlanked);
