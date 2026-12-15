@@ -597,7 +597,7 @@ constexpr uint32_t kProjectileUpdateRva = 0x9DBE30, kPlaceAttachedRva = 0x3D2AC0
 constexpr uint32_t kProjectileFlags = 0x2C0, kProjectileStep = 0x84, kObjectMatrix = 0xD0, kSpecTurnSpeed = 0x14C;
 constexpr uint32_t kParentRef = 0x6C, kOffsetPointer = 0x7C, kStuckOffset = 0x510;
 constexpr uint32_t kFlagGuided = 1, kFlagStuck = 0x80, kFlagGone = 0x80000;
-constexpr float kStuckLift = 0.06f;         // half a weight: they are discs 13 cm thick
+constexpr float kStuckLift = 0.3f;          // 0.1.3.469 (the user: "a foot off of the ground", as DS3 has it; was 0.06)
 constexpr float kWeightOut = 0.6f;          // the weights are at z -0.6 and +0.6 (DS3-extracted/ds3_bolas.py)
 constexpr uint32_t kParentJoint = 0x74;
 constexpr DWORD kRetouchMs = 500;
