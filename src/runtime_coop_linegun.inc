@@ -572,79 +572,132 @@ void BolasTick(DWORD now) {
     BolasHurt(me, stuck, stuckCount, kBolasReach, kBolasTickDamage, "a stuck one", bolasLines);
 }
 
-// 0.1.3.457 (the user: "the bola alt fire when on the ground does not spin"): the projectile's update
-// (0x00DDBE30, the mine class' +0x1F0) turns it by CMD_SetRotationSpeed (0x00DBE1A0) only until it
-// sticks (+0x2C0 bit 7). DS3 has a speed of its own for after that (PostBounceRotationSpeed, 1000
-// deg/s, the same as in flight), which this game does not know. The game's own turn is about the
-// bolas' y, right in flight; but when it sticks the game points its z out of the surface
-// (0x00DBD2D0, ReorientOnStick), so about y it would tumble through the floor. Here it turns about
-// z, flat on whatever it sticks to, at the same speed and with the update's own time, and is placed
-// with the call the game sticks it with (SetMatrix, +0x2C).
-constexpr uint32_t kProjectileUpdateRva = 0x9DBE30, kSetMatrixRva = 0x3D1290, kUpdateSecondsRva = 0x1C4D3E4;
-constexpr uint32_t kProjectileFlags = 0x2C0, kProjectileStep = 0x84, kObjectMatrix = 0xD0, kSpecTurnSpeed = 0x14C;
+// 0.1.3.457, 0.1.3.458 (the user: "the bola alt fire when on the ground does not spin"): the
+// projectile's update (0x00DDBE30, the mine class' +0x1F0) turns it by CMD_SetRotationSpeed
+// (0x00DBE1A0(this, seconds), about its own y) only until it sticks (+0x2C0 bit 7). DS3 has a speed of
+// its own for after that (PostBounceRotationSpeed, 1000 deg/s, the same as in flight), which this
+// game does not know. When it sticks the game points its z, the line through both weights, out of the
+// surface (0x00DBD2D0, ReorientOnStick): one weight in the air, the other in the floor. So a stuck
+// one is first laid flat (y out of the surface, z along it, half a weight's thickness up), and
+// from then on the game's own turn runs before each update. That one also turns the rigid body,
+// which the object's matrix follows: 457 turned the matrix alone, and the body put it back.
+constexpr uint32_t kProjectileUpdateRva = 0x9DBE30, kProjectileTurnRva = 0x9BE1A0, kSetMatrixRva = 0x3D1290, kUpdateSecondsRva = 0x1C4D3E4;
+constexpr uint32_t kBodyListRva = 0x3CF080, kBodyListIndexRva = 0x1CA4662, kBodySetPositionRva = 0x8D410;
+constexpr uint32_t kProjectileFlags = 0x2C0, kProjectileStep = 0x84, kObjectMatrix = 0xD0, kSpecTurnSpeed = 0x14C, kSpecNoBodies = 0x92;
+constexpr uint32_t kBodyPosition = 0x120;   // hkpRigidBody: world transform +0xF0, its place +0x120
 constexpr uint32_t kFlagGuided = 1, kFlagStuck = 0x80, kFlagGone = 0x80000;
+constexpr float kStuckLift = 0.06f;         // the weights are discs 13 cm thick
 safetyhook::InlineHook projectileUpdateHook;
 volatile LONG bolasTurnFaults = 0;
-// Rows x and y turned about z; the place stays.
-void TurnAboutZ(float (&m)[16], float angle) {
-    const float c = std::cos(angle), s = std::sin(angle);
+struct Laid { uint32_t object = 0; float normal[3]{}, line[3]{}; LONG updates = 0, lays = 0, kept = 0; };
+Laid laid[16];
+unsigned laidNext = 0;
+LONG laidLines = 0;
+float Dot3(const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+// Rows x, y, z and the place of a matrix whose z is the surface's normal -> y the normal, z the old x,
+// x = y cross z as the game's turn has it, the place `lift` out of the surface.
+void LayFlat(float (&m)[16], float lift) {
+    const float n[3] = {m[8], m[9], m[10]}, t[3] = {m[0], m[1], m[2]};
+    const float x[3] = {n[1] * t[2] - n[2] * t[1], n[2] * t[0] - n[0] * t[2], n[0] * t[1] - n[1] * t[0]};
     for (int i = 0; i < 3; ++i) {
-        const float x = m[i], y = m[4 + i];
-        m[i] = c * x + s * y;
-        m[4 + i] = c * y - s * x;
+        m[i] = x[i];
+        m[4 + i] = n[i];
+        m[8 + i] = t[i];
+        m[12 + i] += n[i] * lift;
     }
 }
-__declspec(noinline) bool PlaceRaw(uint32_t object, const float* m) {
+__declspec(noinline) bool LayRaw(uint32_t object, const float* m, const float* shift, bool bodies) {
     __try {
         reinterpret_cast<void(__thiscall*)(uint32_t, const float*)>(base + kSetMatrixRva)(object, m);
+        if (!bodies) return true;
+        const uint32_t list = reinterpret_cast<uint32_t(__thiscall*)(uint32_t, uint32_t)>(base + kBodyListRva)(object, *reinterpret_cast<const uint8_t*>(base + kBodyListIndexRva));
+        if (!list) return true;
+        const uint32_t items = *reinterpret_cast<const uint32_t*>(list + 0x18), count = *reinterpret_cast<const uint32_t*>(list + 0x1C);
+        for (uint32_t i = 0; i < count && i < 8; ++i) {
+            const uint32_t body = reinterpret_cast<const uint32_t*>(items)[i];
+            alignas(16) float at[4];
+            for (int k = 0; k < 4; ++k) at[k] = reinterpret_cast<const float*>(body + kBodyPosition)[k] + (k < 3 ? shift[k] : 0.0f);
+            reinterpret_cast<void(__thiscall*)(uint32_t, const float*)>(base + kBodySetPositionRva)(body, at);
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+__declspec(noinline) bool TurnRaw(uint32_t object, float seconds) {
+    __try {
+        reinterpret_cast<void(__thiscall*)(uint32_t, float)>(base + kProjectileTurnRva)(object, seconds);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 void TurnStuckBolas(uint32_t object) {
+    Laid* e = nullptr;
+    for (Laid& l : laid) if (l.object == object) e = &l;
     uint32_t flags = 0, spec = 0, vt = 0, place = 0;
     float step = 0.0f, unit = 0.0f, speed = 0.0f;
-    if (!Read(object + kProjectileFlags, &flags, 4) || (flags & (kFlagGuided | kFlagStuck | kFlagGone)) != kFlagStuck) return;
+    if (!Read(object + kProjectileFlags, &flags, 4) || (flags & (kFlagGuided | kFlagStuck | kFlagGone)) != kFlagStuck) {
+        if (e) e->object = 0;   // flying (a new one at an old one's address) or on its way out
+        return;
+    }
     if (bolasTurnFaults >= 3 || !IsBolas(object)) return;
     if (!Read(object, &vt, 4) || !Read(vt + 0x2C, &place, 4) || place != base + kSetMatrixRva) return;
+    uint8_t noBodies = 0;
     if (!Read(object + kObjectSpec, &spec, 4) || !Read(spec + kSpecTurnSpeed, &speed, 4) || !Read(object + kProjectileStep, &step, 4) ||
-        !Read(base + kUpdateSecondsRva, &unit, 4)) return;
+        !Read(base + kUpdateSecondsRva, &unit, 4) || !Read(spec + kSpecNoBodies, &noBodies, 1)) return;
     const float seconds = step * unit;   // the update's own sum (0x00DDBE7F)
     if (!(speed > 0.0f && speed < 100.0f) || !(seconds > 0.0f && seconds < 0.5f)) return;
     alignas(16) float m[16]{};
     if (!Read(object + kObjectMatrix, m, sizeof(m))) return;
     for (float v : m) if (!std::isfinite(v)) return;
-    // the log: the first update of each, and whether the turn was still there at its second
-    static uint32_t last = 0;
-    static LONG lines = 0, updates = 0;
-    static float set[3]{};
-    if (object != last) { last = object; updates = 0; }
-    ++updates;
-    if (updates == 2 && ++lines <= 10) {
-        const float c = set[0] * m[0] + set[1] * m[1] + set[2] * m[2];
-        gate::Event("linegun: bolas: %08X spins where it stuck, %.0f deg/s (%.1f deg this update, axis %.2f %.2f %.2f); the last turn was %s", object,
-                    speed * 57.29578f, speed * seconds * 57.29578f, m[8], m[9], m[10], c > 0.999f ? "kept" : "UNDONE by the game");
+    if (!e) {
+        e = &laid[laidNext++ % std::size(laid)];
+        *e = Laid{};
+        e->object = object;
+        std::memcpy(e->normal, m + 8, sizeof(e->normal));
     }
-    TurnAboutZ(m, speed * seconds);
-    if (!PlaceRaw(object, m)) {
-        if (InterlockedIncrement(&bolasTurnFaults) == 3) gate::Event("linegun: bolas: turning a stuck one faulted three times: off");
+    if (e->updates && Dot3(e->line, m + 8) > 0.999f) ++e->kept;
+    // stuck just now, or stuck again by another touch: the game has stood it up
+    if (Dot3(m + 4, e->normal) < 0.95f) {
+        if (e->lays && Dot3(m + 8, e->normal) < 0.95f) std::memcpy(e->normal, m + 8, sizeof(e->normal));   // on another surface
+        const float shift[3] = {m[8] * kStuckLift, m[9] * kStuckLift, m[10] * kStuckLift};
+        ++e->lays;
+        LayFlat(m, kStuckLift);
+        if (!LayRaw(object, m, shift, !noBodies)) {
+            InterlockedIncrement(&bolasTurnFaults);
+            gate::Event("linegun: bolas: laying a stuck one flat faulted (%ld)", bolasTurnFaults);
+            return;
+        }
+    }
+    if (!TurnRaw(object, seconds)) {
+        InterlockedIncrement(&bolasTurnFaults);
+        gate::Event("linegun: bolas: turning a stuck one faulted (%ld)", bolasTurnFaults);
         return;
     }
-    std::memcpy(set, m, sizeof(set));
+    Read(object + kObjectMatrix + 0x20, e->line, sizeof(e->line));
+    if (++e->updates == 30 && ++laidLines <= 12)
+        gate::Event("linegun: bolas: %08X on the ground, 30 updates: laid flat %ld time(s), %ld of 29 turns kept, %.0f deg/s (%.1f deg now), surface %.2f %.2f %.2f, its line %.2f %.2f %.2f, at %.2f %.2f %.2f",
+                    object, e->lays, e->kept, speed * 57.29578f, speed * seconds * 57.29578f, e->normal[0], e->normal[1], e->normal[2],
+                    e->line[0], e->line[1], e->line[2], m[12], m[13], m[14]);
 }
 void __fastcall OnProjectileUpdate(uint32_t object, void*) {
     TurnStuckBolas(object);
     projectileUpdateHook.thiscall<void>(object);
 }
 void InstallBolasSpin(FILE* log) {
-    // SetMatrix: mov eax,[esp+4] / movss xmm2,[eax] / movss xmm1,[eax+4] / movss xmm0,[eax+8]
-    static const unsigned char kPlace[] = {0x8B, 0x44, 0x24, 0x04, 0xF3, 0x0F, 0x10, 0x10, 0xF3, 0x0F, 0x10, 0x48, 0x04, 0xF3, 0x0F, 0x10, 0x40, 0x08};
+    struct Site { uint32_t rva; unsigned size; unsigned char bytes[21]; const char* name; };
+    static const Site kCalls[] = {
+        {kProjectileTurnRva, 21, {0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0, 0x81, 0xEC, 0x88, 0, 0, 0, 0x56, 0x8B, 0xF1, 0x8B, 0x86, 0x3C, 0x02, 0, 0}, "turn"},
+        {kSetMatrixRva, 18, {0x8B, 0x44, 0x24, 0x04, 0xF3, 0x0F, 0x10, 0x10, 0xF3, 0x0F, 0x10, 0x48, 0x04, 0xF3, 0x0F, 0x10, 0x40, 0x08}, "SetMatrix"},
+        {kBodyListRva, 14, {0x8B, 0x51, 0x48, 0x33, 0xC0, 0x85, 0xD2, 0x74, 0x0F, 0x8B, 0x41, 0x44, 0x8B, 0x4C}, "body list"},
+        {kBodySetPositionRva, 16, {0x8B, 0x54, 0x24, 0x04, 0x56, 0x8B, 0xF1, 0x8B, 0x86, 0xE0, 0, 0, 0, 0x8B, 0x40, 0x30}, "body place"},
+    };
+    for (const Site& c : kCalls) {
+        unsigned char now[21]{};
+        if (!Read(base + c.rva, now, c.size) || std::memcmp(now, c.bytes, c.size)) {
+            std::fprintf(log, "DS3 Bolas Gun ground spin: the game's %s is not where expected: off\n", c.name);
+            return;
+        }
+    }
     // the update: push ebp / mov ebp,esp / and esp,-10h / sub esp,24h / push ebx / push esi / mov esi,ecx / mov eax,[esi+2C0h]
     static const unsigned char kSite[] = {0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0, 0x83, 0xEC, 0x24, 0x53, 0x56, 0x8B, 0xF1, 0x8B, 0x86, 0xC0, 0x02, 0x00, 0x00};
-    unsigned char now[sizeof(kPlace)]{};
-    if (!Read(base + kSetMatrixRva, now, sizeof(now)) || (std::memcmp(now, kPlace, sizeof(kPlace)) && now[0] != 0xE9)) {
-        std::fprintf(log, "DS3 Bolas Gun ground spin: SetMatrix is not where expected: off\n");
-        return;
-    }
     hook_site::Install(log, "DS3 Bolas Gun ground spin", base + kProjectileUpdateRva, kSite, sizeof(kSite), reinterpret_cast<void*>(OnProjectileUpdate), projectileUpdateHook);
 }
 
