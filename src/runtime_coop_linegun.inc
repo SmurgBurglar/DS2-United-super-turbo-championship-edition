@@ -262,7 +262,8 @@ void UpdateRadiusScale(uint32_t me) {
 // sets it from the gun's Duration while Isaac holds the Line Gun, so every mine he lays lasts
 // linegun_field::LifeSeconds: 5 s with no node, LineGunMineLifeHalf (8) half upgraded,
 // LineGunMineLifeFull (12) fully upgraded (0.1.3.467, the user: "make it 5 8 12"; was 5 to 15).
-// Works with or without the bench Special. [Loadout] LineGunDurationLife (1; 0 = the 0.1.3.377
+// 0.1.3.468 (the user: "only apply with the special upgrade active"): only with the bench Special
+// filled; without it every mine lasts 5 s. [Loadout] LineGunDurationLife (1; 0 = the 0.1.3.377
 // fixed 5 s), the two lives 5-120. The reach of 0.1.3.377 still grows with the same nodes
 // while LineGunDurationRadius is on. Log: "linegun: mine life".
 bool durationLife = true;
@@ -289,10 +290,11 @@ void UpdateLife(uint32_t me, DWORD now) {
     if (!Read(me + bot::kActiveItem, &ref, 4) || ref <= 0x10010 || !Read(ref - 0x10 + kGunDuration, &duration, 4) ||
         !std::isfinite(duration) || duration < 0.1f || duration > 30.0f)
         return;
-    const float life = linegun_field::LifeSeconds(duration, lifeHalf, lifeFull);
+    const bool special = rigSpecial::lineOwned || force;
+    const float life = special ? linegun_field::LifeSeconds(duration, lifeHalf, lifeFull) : 5.0f;
     if (std::fabs(life - mineFuse) > 0.01f) {
         mineFuse = life;
-        Line("mine life: the gun's Duration is %.2f s -> every mine laid lasts %.1f s (half %.0f s, fully upgraded %.0f s)", duration, life, lifeHalf, lifeFull);
+        Line("mine life: the gun's Duration is %.2f s -> every mine laid lasts %.1f s (the Special is %s; half %.0f s, fully upgraded %.0f s)", duration, life, special ? "filled" : "not filled: 5 s", lifeHalf, lifeFull);
     }
 }
 // The 0.1.3.339 arm hold (runtime_detonator_mines.inc: no trigger for 10 s after a mine stands)
@@ -530,6 +532,7 @@ void BolasShots(uint32_t me) {
     BolasSay("a shot sent %08X, %s (flight effect %08X-%08X)", fired - 0x10, IsBolas(fired - 0x10) ? "a bolas" : "NOT a bolas", fly[0], fly[3]);
 }
 
+bool PlantedAt(uint32_t object, float (&p)[3]);   // 0.1.3.468, below: where the still weight of a spinning one is
 void BolasTick(DWORD now) {
     if (!specials::available || !inLevel) { bolasCount = bolasStuckCount = 0; return; }
     const uint32_t me = LocalCampaignPlayer();
@@ -545,7 +548,10 @@ void BolasTick(DWORD now) {
         for (unsigned i = 0; i < seenCount; ++i) if (seen[i].object == o) return;
         float p[3]{};
         if (!ObjectPos(o, p)) return;
+        // 0.1.3.468: a stuck one circles its still weight, so its own place moves: it counts from that weight
+        const bool planted = PlantedAt(o, p);
         seen[seenCount++] = Mine{o, p[0], p[1], p[2]};
+        if (planted) { stuck[stuckCount++] = seen[seenCount - 1]; return; }
         bool before = false;
         for (unsigned i = 0; i < bolasCount; ++i) before = before || bolas[i].object == o;
         if (!before) BolasSay("%08X in flight at %.1f %.1f %.1f", o, p[0], p[1], p[2]);
@@ -584,14 +590,20 @@ void BolasTick(DWORD now) {
 // 0x007D2AC0, what it calls after attaching) places the object.
 // It sticks with its z, the line through both weights, out of the surface (0x00DBD2D0, ReorientOnStick).
 // Laid flat the rows go round: y the old z (the surface's normal), z the old x, x the old y.
+// 0.1.3.468 (the user: "one side of the bola should be stationary and the other side should spin"):
+// it turns about the weight at z -0.6, which stays where the bolas hit; its middle goes round 0.6 m
+// from there and the other weight 1.2 m. A touch of the same thing on the way round does not lay it again.
 constexpr uint32_t kProjectileUpdateRva = 0x9DBE30, kPlaceAttachedRva = 0x3D2AC0, kUpdateSecondsRva = 0x1C4D3E4;
 constexpr uint32_t kProjectileFlags = 0x2C0, kProjectileStep = 0x84, kObjectMatrix = 0xD0, kSpecTurnSpeed = 0x14C;
 constexpr uint32_t kParentRef = 0x6C, kOffsetPointer = 0x7C, kStuckOffset = 0x510;
 constexpr uint32_t kFlagGuided = 1, kFlagStuck = 0x80, kFlagGone = 0x80000;
 constexpr float kStuckLift = 0.06f;         // half a weight: they are discs 13 cm thick
+constexpr float kWeightOut = 0.6f;          // the weights are at z -0.6 and +0.6 (DS3-extracted/ds3_bolas.py)
+constexpr uint32_t kParentJoint = 0x74;
+constexpr DWORD kRetouchMs = 500;
 safetyhook::InlineHook projectileUpdateHook;
 volatile LONG bolasTurnFaults = 0;
-struct Laid { uint32_t object = 0; float flat[16]{}, set[16]{}, line[3]{}, angle = 0.0f; LONG updates = 0, lays = 0, kept = 0; };
+struct Laid { uint32_t object = 0, parent = 0, joint = 0; DWORD at = 0; float flat[16]{}, set[16]{}, line[3]{}, planted[3]{}, angle = 0.0f; LONG updates = 0, lays = 0, kept = 0, retouched = 0; };
 Laid laid[16];
 unsigned laidNext = 0;
 LONG laidLines = 0, looseLines = 0;
@@ -603,17 +615,28 @@ __declspec(noinline) bool PlaceRaw(uint32_t object, const float* offset) {
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
+bool PlantedAt(uint32_t object, float (&p)[3]) {
+    uint32_t flags = 0;
+    for (const Laid& l : laid) {
+        if (l.object != object || !l.updates) continue;
+        if (!Read(object + kProjectileFlags, &flags, 4) || !(flags & kFlagStuck)) return false;
+        std::memcpy(p, l.planted, sizeof(p));
+        return true;
+    }
+    return false;
+}
 void TurnStuckBolas(uint32_t object) {
     Laid* e = nullptr;
     for (Laid& l : laid) if (l.object == object) e = &l;
-    uint32_t flags = 0, spec = 0, vt = 0, place = 0, parent = 0, offset = 0;
+    uint32_t flags = 0, spec = 0, vt = 0, place = 0, parent = 0, joint = 0, offset = 0;
     float step = 0.0f, unit = 0.0f, speed = 0.0f;
     if (!Read(object + kProjectileFlags, &flags, 4) || (flags & (kFlagGuided | kFlagStuck | kFlagGone)) != kFlagStuck) {
         if (e) e->object = 0;   // flying (a new one at an old one's address) or on its way out
         return;
     }
     if (bolasTurnFaults >= 3 || !IsBolas(object)) return;
-    if (!Read(object, &vt, 4) || !Read(vt + 0x84, &place, 4) || !Read(object + kParentRef, &parent, 4) || !Read(object + kOffsetPointer, &offset, 4)) return;
+    if (!Read(object, &vt, 4) || !Read(vt + 0x84, &place, 4) || !Read(object + kParentRef, &parent, 4) || !Read(object + kOffsetPointer, &offset, 4) ||
+        !Read(object + kParentJoint, &joint, 4)) return;
     if (place != base + kPlaceAttachedRva || parent <= 0x10010 || offset != object + kStuckOffset) {
         if (++looseLines <= 5) gate::Event("linegun: bolas: %08X is stuck but not attached (parent %08X, offset %08X, call %08X): no spin", object, parent, offset, place);
         return;
@@ -630,9 +653,16 @@ void TurnStuckBolas(uint32_t object) {
         *e = Laid{};
         e->object = object;
     }
-    // not the matrix of the last turn: it stuck just now, or again at another touch, standing on end
-    if (!e->lays || std::memcmp(m, e->set, sizeof(m))) {
+    const DWORD now = GetTickCount();
+    const bool ours = e->lays && !std::memcmp(m, e->set, sizeof(m));
+    // not the matrix of the last turn: it stuck just now, or to something else, standing on end. The same
+    // thing touched again on the way round: it stays planted where it was.
+    const bool retouch = !ours && e->lays && e->parent == parent && e->joint == joint && now - e->at < kRetouchMs;
+    if (retouch) ++e->retouched;
+    if (!ours && !retouch) {
         ++e->lays;
+        e->parent = parent;
+        e->joint = joint;
         e->angle = 0.0f;
         std::memcpy(e->flat, m, sizeof(m));
         for (int i = 0; i < 3; ++i) {
@@ -641,16 +671,18 @@ void TurnStuckBolas(uint32_t object) {
             e->flat[8 + i] = m[i];
             e->flat[12 + i] = m[12 + i] + m[8 + i] * kStuckLift;
         }
-    } else {
+    } else if (ours) {
         float line[3]{};
         if (Read(object + kObjectMatrix + 0x20, line, sizeof(line)) && Dot3(line, e->line) > 0.999f) ++e->kept;
     }
+    e->at = now;
     e->angle = std::fmod(e->angle + speed * seconds, 6.2831853f);
     const float c = std::cos(e->angle), n = std::sin(e->angle);
     std::memcpy(e->set, e->flat, sizeof(e->set));
     for (int i = 0; i < 3; ++i) {
         e->set[i] = c * e->flat[i] - n * e->flat[8 + i];
         e->set[8 + i] = c * e->flat[8 + i] + n * e->flat[i];
+        e->set[12 + i] = e->flat[12 + i] + e->set[8 + i] * kWeightOut;   // the weight at -0.6 stays put
     }
     if (!PlaceRaw(object, e->set)) {
         InterlockedIncrement(&bolasTurnFaults);
@@ -660,11 +692,12 @@ void TurnStuckBolas(uint32_t object) {
     float world[16]{};
     if (!Read(object + kObjectMatrix, world, sizeof(world))) return;
     std::memcpy(e->line, world + 8, sizeof(e->line));
+    for (int i = 0; i < 3; ++i) e->planted[i] = world[12 + i] - world[8 + i] * kWeightOut;
     ++e->updates;
     if ((e->updates == 2 || e->updates == 30) && ++laidLines <= 24)
-        gate::Event("linegun: bolas: %08X stuck to %08X, %ld updates: laid flat %ld time(s), %ld turns kept, %.0f deg/s (%.1f deg now), up %.2f %.2f %.2f, its line %.2f %.2f %.2f, at %.2f %.2f %.2f",
+        gate::Event("linegun: bolas: %08X stuck to %08X, %ld updates: laid flat %ld time(s), %ld turns kept, %.0f deg/s (%.1f deg now), up %.2f %.2f %.2f, its line %.2f %.2f %.2f, planted at %.2f %.2f %.2f, its middle at %.2f %.2f %.2f, %ld touch(es) on the way",
                     object, parent - 0x10, e->updates, e->lays, e->kept, speed * 57.29578f, speed * seconds * 57.29578f, world[4], world[5], world[6],
-                    world[8], world[9], world[10], world[12], world[13], world[14]);
+                    world[8], world[9], world[10], e->planted[0], e->planted[1], e->planted[2], world[12], world[13], world[14], e->retouched);
 }
 void __fastcall OnProjectileUpdate(uint32_t object, void*) {
     TurnStuckBolas(object);

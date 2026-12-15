@@ -13,6 +13,7 @@ constexpr uint32_t rivetStart = 0xEAF23E36u;
 // Width: authored in the LineGun tree only (generated_bench_catalog.h). The LineGun
 // tree has no catalog start point, so the cell's own start flag roots the search.
 constexpr uint32_t lineWidth = 0xD9DDF326u;
+constexpr uint32_t lineDuration = 0x7A15CB34u;   // the LineGun tree's one Duration node, far right (8,2)
 struct Cell {
     uint32_t key, x, y, links[4], navigation[4], fill;
     float amount;
@@ -41,7 +42,7 @@ void LogTree(uint32_t key, uint32_t count, const Cell* c) {
 // so the new cell cannot extend past the bench panel. backKey links the new
 // cell to its anchor (the final Damage for the RIG, the final rivet upgrade).
 bool Link(uint32_t tree, const uint32_t* ptr, Cell* c, int count,
-          int anchorIdx, uint32_t backKey, const char* what) {
+          int anchorIdx, uint32_t backKey, const char* what, bool above = false) {   // above: only the cell over the anchor (y goes up)
     const Cell& p = c[anchorIdx];
     int xmin = 99, xmax = 0, ymin = 99, ymax = 0;
     for (int i = 0; i < count; ++i) {
@@ -52,6 +53,7 @@ bool Link(uint32_t tree, const uint32_t* ptr, Cell* c, int count,
         if (ai == bi) continue;
         int dx = int(c[bi].x) - int(c[ai].x), dy = int(c[bi].y) - int(c[ai].y);
         if (abs(dx) + abs(dy) != 1) continue;
+        if (above && (dx != 0 || dy != 1)) continue;
         int x = int(p.x) + dx, y = int(p.y) + dy;
         if (x < xmin || x > xmax || y < ymin || y > ymax) continue;
         bool empty = true;
@@ -158,6 +160,15 @@ void Extend(uint32_t tree) {
     return;
     }
 
+    // 0.1.3.468 (the user: "the line gun special should be above the far right duration upgrade"):
+    // there first; the search below (which put it beside AltDamage, 4,1) only if that fails.
+    for (int i = 0; i < int(count); ++i) {
+        if (c[i].key != lineDuration) continue;
+        if (Link(tree, ptr, c, int(count), i, lineDuration, "line gun special above Duration", true)) {
+            InterlockedExchange(&lineKey, LONG(key));
+            return;
+        }
+    }
     // LineGun: root the search at the tree's own start cell (the Cell.start flag);
     // if none carries it, fall back to Width. The final upgrade is a deepest cell,
     // but which one has room for a new neighbour varies, so try the deepest few.
@@ -334,7 +345,7 @@ void Tick(DWORD now) {
     if (now - checked < 200) return;
     checked = now;
     Scan(&lineKey, &lineOwned, lineState, "LINE LASERS", "Mine lasers active",
-         "Line Lasers: fill SP at the final line gun upgrade", survival_buffs::Color(survival_buffs::kSuperKinesis),
+         "Line Lasers: fill SP above the far right Duration", survival_buffs::Color(survival_buffs::kSuperKinesis),
          false);   // 0.1.3.375 (the user): no top-right notice for the Line Gun or Rivet Gun Specials
     if (survival) {
         static bool said = false;
