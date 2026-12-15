@@ -9,7 +9,12 @@
 // press fires the DS3 shot. Alt fire without aim is the stomp and stays the game's.
 // 0.1.3.439: only the Bolas Gun. The Devil Horns' stream now carries the Hand Cannon's gun
 // definition (DS3-extracted/ds3_devil_hand.py), so the game fires it as a Hand Cannon.
+// 0.1.3.440 (the user: the bolas "fires nothing", its hits inconsistent): the Bolas Gun's
+// trigger, aimed, is pressed as aimed alt fire, the Line Gun's own mine: a real projectile that
+// sticks and goes off, with its sound and effects, and synced in co-op like any shot. The DS3
+// auto-aimed shot (Tick) is off.
 namespace specials {
+LONG padRemapped = 0;
 volatile LONG padBlanked = 0;
 void PadTick() {
     static LONG lastFrame = -1;
@@ -31,13 +36,21 @@ void PadTick() {
         lastFrame = frame;
         lastAt = now;
         const bool aim = (b & bot::kAim) != 0, fire = (b & bot::kFire) != 0, alt = (b & bot::kAltFire) != 0;
-        if (aim && ((fire && !prevFire) || (alt && !prevAlt))) InterlockedIncrement(&padShots);
+        if (!kNativeBolas && aim && ((fire && !prevFire) || (alt && !prevAlt))) InterlockedIncrement(&padShots);
         prevFire = fire;
         prevAlt = alt;
         blank = aim && fire;
         blankAlt = aim && alt;
     }
     uint16_t out = b;
+    if (kNativeBolas) {   // the trigger, aimed: the mine (alt fire); alt fire stays alt fire
+        if (blank) {
+            out = static_cast<uint16_t>((out & ~bot::kFire) | bot::kAltFire);
+            if (out != b && InterlockedIncrement(&padRemapped) == 1) gate::Event("DS3 weapons: Bolas Gun trigger pressed as the Line Gun mine (aimed alt fire)");
+        }
+        if (out != b) WriteBytes(slot + 0x10, &out, 2);
+        return;
+    }
     if (blank) out = static_cast<uint16_t>(out & ~bot::kFire);
     if (blankAlt) out = static_cast<uint16_t>(out & ~bot::kAltFire);
     if (out != b && WriteBytes(slot + 0x10, &out, 2)) InterlockedIncrement(&padBlanked);

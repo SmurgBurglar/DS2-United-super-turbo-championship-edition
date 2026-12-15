@@ -47,6 +47,7 @@ Inbox inbox[16]{};
 SRWLOCK netLock=SRWLOCK_INIT;
 coop_ds3::State timers[16]{};
 uint32_t shotSerial=0;
+constexpr bool kNativeBolas=true;   // 0.1.3.440: the Bolas Gun fires the Line Gun mine (runtime_ds3_weapons_pad.inc)
 volatile LONG padShots=0;   // trigger presses from the input filter (runtime_ds3_weapons_pad.inc)
 bool Receive(const void* bytes, int size, uint32_t machine, uint32_t token, bool fromHost, DWORD now) {
     if (!available || size!=sizeof(Wire)) return false;
@@ -258,6 +259,7 @@ void Tick(uint32_t player, uint32_t sim, bool play, bool world) {
     }
     state.slot=Equipped(player);
     if (state.slot==1) state.slot=0;   // 0.1.3.439: the Devil Horns fire as the Hand Cannon (the game's own shot)
+    if (state.slot==2 && kNativeBolas) state.slot=0;   // 0.1.3.440: the Bolas Gun fires the Line Gun mine (runtime_ds3_weapons_pad.inc)
     if (view.slot!=state.slot) view.count=0;
     view.slot=state.slot;
     coop_marks::Camera camera{};
