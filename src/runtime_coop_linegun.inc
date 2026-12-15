@@ -572,6 +572,82 @@ void BolasTick(DWORD now) {
     BolasHurt(me, stuck, stuckCount, kBolasReach, kBolasTickDamage, "a stuck one", bolasLines);
 }
 
+// 0.1.3.457 (the user: "the bola alt fire when on the ground does not spin"): the projectile's update
+// (0x00DDBE30, the mine class' +0x1F0) turns it by CMD_SetRotationSpeed (0x00DBE1A0) only until it
+// sticks (+0x2C0 bit 7). DS3 has a speed of its own for after that (PostBounceRotationSpeed, 1000
+// deg/s, the same as in flight), which this game does not know. The game's own turn is about the
+// bolas' y, right in flight; but when it sticks the game points its z out of the surface
+// (0x00DBD2D0, ReorientOnStick), so about y it would tumble through the floor. Here it turns about
+// z, flat on whatever it sticks to, at the same speed and with the update's own time, and is placed
+// with the call the game sticks it with (SetMatrix, +0x2C).
+constexpr uint32_t kProjectileUpdateRva = 0x9DBE30, kSetMatrixRva = 0x3D1290, kUpdateSecondsRva = 0x1C4D3E4;
+constexpr uint32_t kProjectileFlags = 0x2C0, kProjectileStep = 0x84, kObjectMatrix = 0xD0, kSpecTurnSpeed = 0x14C;
+constexpr uint32_t kFlagGuided = 1, kFlagStuck = 0x80, kFlagGone = 0x80000;
+safetyhook::InlineHook projectileUpdateHook;
+volatile LONG bolasTurnFaults = 0;
+// Rows x and y turned about z; the place stays.
+void TurnAboutZ(float (&m)[16], float angle) {
+    const float c = std::cos(angle), s = std::sin(angle);
+    for (int i = 0; i < 3; ++i) {
+        const float x = m[i], y = m[4 + i];
+        m[i] = c * x + s * y;
+        m[4 + i] = c * y - s * x;
+    }
+}
+__declspec(noinline) bool PlaceRaw(uint32_t object, const float* m) {
+    __try {
+        reinterpret_cast<void(__thiscall*)(uint32_t, const float*)>(base + kSetMatrixRva)(object, m);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+void TurnStuckBolas(uint32_t object) {
+    uint32_t flags = 0, spec = 0, vt = 0, place = 0;
+    float step = 0.0f, unit = 0.0f, speed = 0.0f;
+    if (!Read(object + kProjectileFlags, &flags, 4) || (flags & (kFlagGuided | kFlagStuck | kFlagGone)) != kFlagStuck) return;
+    if (bolasTurnFaults >= 3 || !IsBolas(object)) return;
+    if (!Read(object, &vt, 4) || !Read(vt + 0x2C, &place, 4) || place != base + kSetMatrixRva) return;
+    if (!Read(object + kObjectSpec, &spec, 4) || !Read(spec + kSpecTurnSpeed, &speed, 4) || !Read(object + kProjectileStep, &step, 4) ||
+        !Read(base + kUpdateSecondsRva, &unit, 4)) return;
+    const float seconds = step * unit;   // the update's own sum (0x00DDBE7F)
+    if (!(speed > 0.0f && speed < 100.0f) || !(seconds > 0.0f && seconds < 0.5f)) return;
+    alignas(16) float m[16]{};
+    if (!Read(object + kObjectMatrix, m, sizeof(m))) return;
+    for (float v : m) if (!std::isfinite(v)) return;
+    // the log: the first update of each, and whether the turn was still there at its second
+    static uint32_t last = 0;
+    static LONG lines = 0, updates = 0;
+    static float set[3]{};
+    if (object != last) { last = object; updates = 0; }
+    ++updates;
+    if (updates == 2 && ++lines <= 10) {
+        const float c = set[0] * m[0] + set[1] * m[1] + set[2] * m[2];
+        gate::Event("linegun: bolas: %08X spins where it stuck, %.0f deg/s (%.1f deg this update, axis %.2f %.2f %.2f); the last turn was %s", object,
+                    speed * 57.29578f, speed * seconds * 57.29578f, m[8], m[9], m[10], c > 0.999f ? "kept" : "UNDONE by the game");
+    }
+    TurnAboutZ(m, speed * seconds);
+    if (!PlaceRaw(object, m)) {
+        if (InterlockedIncrement(&bolasTurnFaults) == 3) gate::Event("linegun: bolas: turning a stuck one faulted three times: off");
+        return;
+    }
+    std::memcpy(set, m, sizeof(set));
+}
+void __fastcall OnProjectileUpdate(uint32_t object, void*) {
+    TurnStuckBolas(object);
+    projectileUpdateHook.thiscall<void>(object);
+}
+void InstallBolasSpin(FILE* log) {
+    // SetMatrix: mov eax,[esp+4] / movss xmm2,[eax] / movss xmm1,[eax+4] / movss xmm0,[eax+8]
+    static const unsigned char kPlace[] = {0x8B, 0x44, 0x24, 0x04, 0xF3, 0x0F, 0x10, 0x10, 0xF3, 0x0F, 0x10, 0x48, 0x04, 0xF3, 0x0F, 0x10, 0x40, 0x08};
+    // the update: push ebp / mov ebp,esp / and esp,-10h / sub esp,24h / push ebx / push esi / mov esi,ecx / mov eax,[esi+2C0h]
+    static const unsigned char kSite[] = {0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0, 0x83, 0xEC, 0x24, 0x53, 0x56, 0x8B, 0xF1, 0x8B, 0x86, 0xC0, 0x02, 0x00, 0x00};
+    unsigned char now[sizeof(kPlace)]{};
+    if (!Read(base + kSetMatrixRva, now, sizeof(now)) || (std::memcmp(now, kPlace, sizeof(kPlace)) && now[0] != 0xE9)) {
+        std::fprintf(log, "DS3 Bolas Gun ground spin: SetMatrix is not where expected: off\n");
+        return;
+    }
+    hook_site::Install(log, "DS3 Bolas Gun ground spin", base + kProjectileUpdateRva, kSite, sizeof(kSite), reinterpret_cast<void*>(OnProjectileUpdate), projectileUpdateHook);
+}
+
 // --- the pull (0.1.3.347, the user: "special final linegun node upgrade makes it's mines pull
 // enemys toward them"): the mines drag ---
 // While the bench Special is filled (rigSpecial::lineOwned, or the TEST tab's force), every living

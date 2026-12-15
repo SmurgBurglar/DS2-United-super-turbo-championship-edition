@@ -557,7 +557,7 @@ void Rebuild(uint32_t player) {
                 for (int i = 1; i <= 2; ++i) {
                     Item* it = Add(Kind::SpecialWeapon, i, specials::Name(i), 0);
                     if (!it) break;
-                    std::snprintf(it->detail, sizeof(it->detail), "Free slot required. Equip and press K for special fire.");
+                    std::snprintf(it->detail, sizeof(it->detail), i == 1 ? "Free slot required. Uses no ammo." : "Free slot required. Uses Line Gun ammo; alt fire sticks and spins.");
                     if (specials::Owns(player,i)) coop_shop::Refuse(*it,"CARRIED");
                     else if (pendingGun.idx>=0) coop_shop::Refuse(*it,"LOADING");
                     else if (!gunsOk || !specials::Ready()) coop_shop::Refuse(*it, "UNAVAILABLE");
@@ -1357,6 +1357,7 @@ bool Install(FILE* log, const std::string& ini) {
     if (specials::available) ds3SpecialPad = specials::PadTick;   // the trigger fires them (0.1.3.435)
     if (specials::available) specials::InstallReload(log);   // 0.1.3.451: the reload button moves the Devil Horns
     if (specials::available) specials::InstallFireLine(log);   // 0.1.3.456: the bolas leaves from the middle of the gun
+    if (specials::available) buffs::lineLasers::InstallBolasSpin(log);   // 0.1.3.457: the stuck bolas spins
     key = GetPrivateProfileIntA("Shop", "Key", 'V', ini.c_str());
     if (key <= 0 || key > 255) key = 'V';
     campaignAllowed = GetPrivateProfileIntA("Shop", "Campaign", 0, ini.c_str()) != 0;

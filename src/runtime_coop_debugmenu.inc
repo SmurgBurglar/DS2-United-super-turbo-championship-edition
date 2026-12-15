@@ -2005,7 +2005,7 @@ void RowText(int tab, int row, uint32_t player, DWORD now, coop_shop::Row& r, ch
             const char* reason=shop::SpecialBlock(player,slot);
             std::snprintf(r.label,sizeof(r.label),"%s",specials::Name(slot));
             std::snprintf(r.right,sizeof(r.right),"%s",reason ? "LOCKED" : "GIVE");
-            std::snprintf(detail,detailSize,"%s",reason ? reason : "Give to a free inventory slot. Equip and press K for special fire.");
+            std::snprintf(detail,detailSize,"%s",reason ? reason : "Give to a free inventory slot.");
             if (reason) r.style=coop_shop::kRowUnavailable;
             return;
         }

@@ -2520,6 +2520,7 @@ namespace overlay { void ShowHint(const char* what, const char* why, const char*
 namespace lobby { int SurvivalCheck(const char* map, int mode, char (&why)[240], char (&fix)[200]); }   // runtime_coop_lobby.inc
 #include "runtime_coop_notice.inc"
 namespace mirror { void OnLocalDirect(uint32_t hash, const void* message, uint32_t target); void OnLocalCall(const uint32_t* guid, uint32_t callId, uint32_t a0, uint32_t a1, const char* what, bool anyMachine, bool journal); }
+namespace buffs { namespace lineLasers { void InstallBolasSpin(FILE* log); } }   // runtime_coop_linegun.inc: the stuck bolas spins (0.1.3.457)
 namespace buffs { namespace probe { void Message(uint32_t hash, uint32_t target); } }   // runtime_coop_buffs.inc: [Buffs] AirProbe
 #include "runtime_coop_ghosttrigger.inc"
 #include "runtime_coop_guidfix.inc"
