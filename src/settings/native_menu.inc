@@ -1,5 +1,6 @@
 // Dead Space 2 United by Richard Hafer.
 #include "viewport.h"
+#include "page_press.h"   // 0.1.3.475: A and B on the Extra page
 
 namespace gamemode::native { bool SettingsMenuExpanded(); bool SettingsArchivesReady(); }
 namespace grab_prompt { extern bool enabled; extern int buttons; }   // buttons: [Gameplay] GrabPromptButtons (0.1.3.461, the Gameplay page's QTE Buttons)

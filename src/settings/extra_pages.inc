@@ -84,6 +84,8 @@
 // (ExtraTick). 0.1.3.471 (the user, 16.12.: "the new submenus accessed with A and exited with B
 // not dpad right and left"): dpad / arrow left and right no longer open or leave a page, and the
 // pad's B button, the B key or Escape on any sub page goes back to its parent from any row.
+// 0.1.3.475: the game's own accept / cancel events count too and no longer close the menu from a
+// sub page (the guards in extra_tab.inc, page_press.h). B on the Main page still closes it.
 // Seed: left / right step it by one; X (pad) or the X key draws a random one; Enter / A starts
 // typing (number keys, Backspace), Enter / A again or leaving the row saves it. While typing,
 // left / right do nothing (0.1.3.388: they threw the typed digits away).
@@ -106,6 +108,7 @@ Item items[kExtraSlots]{};
 int itemCount = 0;
 uintptr_t extraScreen = 0;     // the Controls screen built as the Extra page, 0 when it is not
 DWORD pageOpenedAt = 0;
+DWORD wentUpAt = 0;            // 0.1.3.475: when B or a Back row last went up a page
 char slotText[kExtraSlots][coop_browser_menu::kValueSize]{};   // 0.1.3.408: 64 cut the longest game rows
 volatile LONG pageOpens = 0, dlcChanges = 0, chanceChanges = 0, randomizerChanges = 0, seedRolls = 0;
 std::string survivalPath, randomizerPath;
@@ -873,8 +876,10 @@ int RowOf(Page parent, Page page) {
 }
 void GoBack(Page page) {
     const Page parent = ParentOf(page);
-    OpenPage(parent, RowOf(parent, page));
+    if (OpenPage(parent, RowOf(parent, page))) wentUpAt = GetTickCount() | 1;
 }
+bool ExtraOnMain() { return extraPage == Page::Main; }
+bool ExtraJustWentUp() { return wentUpAt && GetTickCount() - wentUpAt < 300; }
 
 // 0.1.3.399: the header, "///extra", a sub page one slash more for each step down
 // ("////gameplay", "/////necromorphs"), and " 2/3" when the page has more than one window.
@@ -1296,6 +1301,8 @@ void ExtraTick(DWORD now) {
     static bool keyWas[256]{};
     static WORD padWas = 0;
     static int lastSelection = -1;
+    static settings_press::PagePress acceptPress, cancelPress;   // 0.1.3.475
+    const bool gameA = gameAccept.exchange(false), gameB = gameCancel.exchange(false);
     const uintptr_t screen = extraWanted.load() ? LiveExtraScreen() : 0;
     const bool focused = necro::GameWindowFocused();
     WORD pad = 0;
@@ -1309,6 +1316,8 @@ void ExtraTick(DWORD now) {
         for (int vk = 1; vk < 256; ++vk) keyWas[vk] = screen && keyDown(vk);
         padWas = pad;
         lastSelection = -1;
+        acceptPress.Reset();
+        cancelPress.Reset();
         return;
     }
     Row first{};
@@ -1336,9 +1345,12 @@ void ExtraTick(DWORD now) {
     // 0.1.3.471: the B key or Escape, read every tick like the others, is the pad's B button's
     // twin: both leave a sub page for its parent (ExtraTick, below).
     const bool cancel = pressed(VK_ESCAPE) || pressed('B');
-    const bool select = enter || (padEdge & kPadA);
+    // 0.1.3.475: or the game's own A / B (extra_tab.inc). While the button is still down here the
+    // game's event is that same press, or a repeat of it.
+    const bool holdA = keyWas[VK_RETURN] || (pad & kPadA), holdB = keyWas[VK_ESCAPE] || (pad & kPadB);
+    const bool select = acceptPress.Take(enter || (padEdge & kPadA), gameA && !holdA, now);
     const bool roll = xKey || (padEdge & kPadX);
-    const bool leave = cancel || (padEdge & kPadB);
+    const bool leave = cancelPress.Take(cancel || (padEdge & kPadB), gameB && !holdB, now);
     // 0.1.3.408: while the overlay panel, a field being typed in or the lobby-screen browser has
     // the keys, this page leaves them alone (the presses above are still read, so none comes back
     // as a new press once it closes). Before, Enter in the overlay's password box started the same
@@ -1354,19 +1366,23 @@ void ExtraTick(DWORD now) {
         else if (seedTyping) FinishSeed("left the row");
         lastSelection = selection;
     }
-    if (selection < 0 || selection >= itemCount) return;
-    const Item item = items[selection];
     // a press the game may have handled as left/right on the same row just opened a page
     if (pageOpenedAt && now - pageOpenedAt < 300) return;
     // 0.1.3.471: B (pad), the B key or Escape leaves any sub page for the page above it, wherever
     // the cursor is; while a seed is typed it is saved first. Main is the top: the game's own
     // cancel closes Extra, and A on a sub page's Back row still works as before.
     if (leave && extraPage != Page::Main) {
-        if (seedTyping) { FinishSeed("B"); RedrawSlot(selection); return; }
+        if (seedTyping) {
+            FinishSeed("B");
+            if (selection >= 0 && selection < itemCount) RedrawSlot(selection);
+            return;
+        }
         gate::Event("native settings: Extra: B left the %s page", PageTitle(extraPage));
         GoBack(extraPage);
         return;
     }
+    if (selection < 0 || selection >= itemCount) return;   // 0.1.3.475: below B, which needs no row
+    const Item item = items[selection];
     if (item.kind == Kind::Seed) {
         if (roll) {
             seedTyping = false;
@@ -1396,7 +1412,10 @@ void ExtraTick(DWORD now) {
         RedrawSlot(selection);
         return;
     }
-    if (select && item.kind == Kind::Link) OpenPage(static_cast<Page>(item.arg), 0);
+    if (select && item.kind == Kind::Link) {
+        gate::Event("native settings: Extra: A opened the %s page", PageTitle(static_cast<Page>(item.arg)));
+        OpenPage(static_cast<Page>(item.arg), 0);
+    }
     else if (select && item.kind == Kind::Back) GoBack(static_cast<Page>(item.arg));
 }
 

@@ -95,30 +95,64 @@ bool __fastcall ExtraSelect(void* screen, void*, int row) {
 // page. The guard swallows A on the Extra page - ExtraTick's A / Enter opens the row's page - and
 // passes every other screen through. The exe's .text is protected on disk, so the site is read
 // from the vtable at run time and hooked with safetyhook directly (no retail byte pattern).
+// 0.1.3.475 (the user, 16.12.: "pressing a back out the menu", "pressing a should bring it down one
+// page and b up"): the screens' button handler (0x00A6AEF0) sends A to +0x80, guarded above, and B
+// to slot +0x84 (0x010EFE60: close the screen), which nothing guarded: B on a sub page went up a
+// page (ExtraTick) and closed the menu as well. The click handler (0x010989C0) has a third way out:
+// the bar's Accept button ('acpt') runs slot +0xBC (0x010EFB30: apply, then close the screen).
+// All three are guarded now:
+//   accept (+0x80, +0xBC)  never the game's on the Extra page; it counts as A for ExtraTick
+//   cancel (+0x84)         the game's on the Main page only; on a sub page it counts as B
+// ExtraTick pairs these events with the keys and pad it reads itself (page_press.h), so a press
+// counts once and a pad or mouse only the game sees works too.
 bool ExtraScreenShown(uintptr_t screen);   // extra_pages.inc
-safetyhook::InlineHook controlsConfirmHook;
+bool ExtraOnMain();
+bool ExtraJustWentUp();
+safetyhook::InlineHook controlsConfirmHook, controlsAcceptHook, controlsCancelHook;
+std::atomic<bool> gameAccept{false}, gameCancel{false};   // the game's A / B on the Extra page, taken by ExtraTick
 
 bool __fastcall ExtraConfirmGuard(void* screen, void*, int row) {
     if (!ExtraScreenShown(reinterpret_cast<uintptr_t>(screen))) return controlsConfirmHook.thiscall<bool>(screen, row);
+    gameAccept.store(true);
     return true;   // the Extra page's rows act on A through ExtraTick, not through the game
 }
+bool __fastcall ExtraAcceptGuard(void* screen, void*) {
+    if (!ExtraScreenShown(reinterpret_cast<uintptr_t>(screen))) return controlsAcceptHook.thiscall<bool>(screen);
+    gate::Event("native settings: Extra: the Accept button acts on the row, the menu stays open");
+    gameAccept.store(true);
+    return true;
+}
+bool __fastcall ExtraCancelGuard(void* screen, void*) {
+    if (!ExtraScreenShown(reinterpret_cast<uintptr_t>(screen))) return controlsCancelHook.thiscall<bool>(screen);
+    switch (settings_press::OnCancel(ExtraOnMain(), ExtraJustWentUp())) {
+    case settings_press::Cancel::Up: gameCancel.store(true); return true;
+    case settings_press::Cancel::Drop: return true;
+    default: break;
+    }
+    gate::Event("native settings: Extra: B on the main page closes the menu");
+    return controlsCancelHook.thiscall<bool>(screen);
+}
 
-void InstallExtraConfirmGuard(FILE* log) {
-    uintptr_t sel = 0;
-    if (!Read(base + 0x177BC58 + 0x80, &sel, sizeof(sel)) || sel < base || sel > base + 0x02000000) {
-        std::fprintf(log, "native settings: Extra: the PC07 confirm slot (%08X) is not readable; A on the page stays the game's\n",
-                     static_cast<unsigned>(base + 0x177BC58 + 0x80));
-        std::fflush(log);
-        return;
+bool InstallExtraGuard(FILE* log, const char* what, uintptr_t slot, void* guard, safetyhook::InlineHook& hook) {
+    uintptr_t site = 0;
+    if (!Read(base + 0x177BC58 + slot, &site, sizeof(site)) || site < base || site > base + 0x02000000) {
+        std::fprintf(log, "native settings: Extra: the PC07 %s slot (%08X) is not readable; %s on the page stays the game's\n", what,
+                     static_cast<unsigned>(base + 0x177BC58 + slot), what);
+        return false;
     }
-    auto result = safetyhook::InlineHook::create(reinterpret_cast<void*>(sel), reinterpret_cast<void*>(ExtraConfirmGuard));
+    auto result = safetyhook::InlineHook::create(reinterpret_cast<void*>(site), guard);
     if (!result) {
-        std::fprintf(log, "native settings: Extra: the PC07 confirm hook failed (%s)\n", hook_site::ErrorName(result.error()));
-        std::fflush(log);
-        return;
+        std::fprintf(log, "native settings: Extra: the PC07 %s hook failed (%s)\n", what, hook_site::ErrorName(result.error()));
+        return false;
     }
-    controlsConfirmHook = std::move(*result);
-    std::fprintf(log, "native settings: Extra: the game's confirm handler on the Extra page is swallowed (site %08X)\n", static_cast<unsigned>(sel));
+    hook = std::move(*result);
+    std::fprintf(log, "native settings: Extra: the game's %s handler is guarded on the Extra page (site %08X)\n", what, static_cast<unsigned>(site));
+    return true;
+}
+void InstallExtraConfirmGuard(FILE* log) {
+    InstallExtraGuard(log, "confirm", 0x80, reinterpret_cast<void*>(ExtraConfirmGuard), controlsConfirmHook);
+    InstallExtraGuard(log, "accept", 0xBC, reinterpret_cast<void*>(ExtraAcceptGuard), controlsAcceptHook);
+    InstallExtraGuard(log, "cancel", 0x84, reinterpret_cast<void*>(ExtraCancelGuard), controlsCancelHook);
     std::fflush(log);
 }
 
