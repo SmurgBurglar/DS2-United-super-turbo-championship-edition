@@ -1,6 +1,7 @@
 // Dead Space 2 United by Richard Hafer.
 #include "viewport.h"
 #include "page_press.h"   // 0.1.3.475: A and B on the Extra page
+#include "page_open.h"    // 0.1.3.476: whether the Extra page is on screen
 
 namespace gamemode::native { bool SettingsMenuExpanded(); bool SettingsArchivesReady(); }
 namespace grab_prompt { extern bool enabled; extern int buttons; }   // buttons: [Gameplay] GrabPromptButtons (0.1.3.461, the Gameplay page's QTE Buttons)
@@ -44,6 +45,7 @@ constexpr uintptr_t kIteratorOffset = 0x5C;
 constexpr uintptr_t kScreenNameOffset = 0x1A2;
 constexpr uintptr_t kRowListOffset = 0x220;
 constexpr uintptr_t kLabelTextOffset = 0x210, kValueTextOffset = 0x21C;
+constexpr uintptr_t kIteratorList = 0x04;   // the list the cursor walks: 0 once the game unloaded the screen (0x015E88E0)
 constexpr uintptr_t kIteratorDrawSlot = 0x24, kIteratorSelection = 0x28;
 constexpr uintptr_t kIteratorLastSlot = 0x40;
 struct RowList {
@@ -408,9 +410,14 @@ void __fastcall BuildControls(void* screen, void*) {
     ShowControlsPageRows(screen);
 }
 
-safetyhook::MidHook controlsOpenHook;
+// The Controls screen's vtable slots +0x4C (0x010D7290) and +0x50 (0x010D72D0): the game shows and hides it.
 void OnControlsOpen(SafetyHookContext& ctx) {
+    controlsShown.Show(ctx.ecx);
     ShowControlsPageRows(reinterpret_cast<void*>(ctx.ecx));
+}
+void OnControlsHide(SafetyHookContext& ctx) {
+    if (ExtraScreenShown(ctx.ecx)) gate::Event("native settings: Extra: the game hid the page; it takes no more keys");
+    controlsShown.Hide(ctx.ecx);
 }
 
 void __fastcall BuildAudio(void* screen, void*) {
@@ -492,8 +499,14 @@ void Install(FILE* log, const std::string& ini) {
         static const unsigned char kControlsOpen[] = {0x56, 0x6A, 0x01, 0x6A, 0x00, 0x8B, 0xF1};
         if (hook_site::Install(log, "native settings Controls rows", base + 0xCD6BC0,
                                kControlsBuild, sizeof(kControlsBuild), reinterpret_cast<void*>(BuildControls), controlsBuilder))
-            hook_site::InstallMid(log, "native settings Controls open", base + 0xCD7290,
-                                  kControlsOpen, sizeof(kControlsOpen), OnControlsOpen, controlsOpenHook);
+        {
+            static const unsigned char kControlsHide[] = {0x56, 0x8B, 0xF1, 0x57, 0x85, 0xF6, 0x74, 0x05, 0x8D, 0x46, 0x10};
+            const bool open = hook_site::InstallMid(log, "native settings Controls open", base + 0xCD7290,
+                                                    kControlsOpen, sizeof(kControlsOpen), OnControlsOpen, controlsOpenHook);
+            const bool hide = hook_site::InstallMid(log, "native settings Controls hide", base + 0xCD72D0,
+                                                    kControlsHide, sizeof(kControlsHide), OnControlsHide, controlsHideHook);
+            controlsTracked = open && hide;
+        }
     }
     static const unsigned char kAudioReserve[] = {0x51, 0xE8, 0xA0, 0x83, 0xFE, 0xFF, 0x83, 0xC4, 0x14};
     static const unsigned char kAudioBuild[] = {0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8, 0x83, 0xEC, 0x50};

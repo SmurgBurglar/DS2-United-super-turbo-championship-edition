@@ -827,10 +827,21 @@ void UpdateExtraTitle(int first);   // below
 void SetSlotRow(Row& row, int slot);   // below, with the slot tables
 using FixedSelect = void(__thiscall*)(void*, int);
 
-// The Extra page's screen if it is still the one built as the Extra page, else 0.
+// 0.1.3.476 (the user, 16.12.: "pressing b in the native ingame store crashed the game"): a screen
+// that only reads like the Extra page is not enough (page_open.h). The pause menu had built one,
+// still on the Marker Patch page; B in the store went "up a page" there and selected a row on a
+// cursor without a list (exe+11E91B6). The same stale page took A, X and Enter during play.
+settings_open::ShownScreen controlsShown;
+safetyhook::MidHook controlsOpenHook, controlsHideHook;
+bool controlsTracked = false;   // both hooks are in (native_menu.inc, Install)
+
+// The Extra page's screen while it is on the player's screen, else 0.
 uintptr_t LiveExtraScreen() {
     const uintptr_t screen = extraScreen;
     if (!screen || VisibleSlots(screen) != kControlsRows) return 0;
+    uintptr_t cursorList = 0;
+    if (!Read(screen + kIteratorOffset + kIteratorList, &cursorList, sizeof(cursorList)) ||
+        !controlsShown.TakesKeys(screen, cursorList, controlsTracked)) return 0;
     RowList list{};
     if (!Read(screen + kRowListOffset, &list, sizeof(list)) || !list.rows || list.capacity < kControlsRows + kExtraSlots) return 0;
     return screen;
